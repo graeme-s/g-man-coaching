@@ -6,6 +6,7 @@ import { buildSnapshot, getLatest, mapActivity, sortNewestFirst } from "./snapsh
 import { stripEmpty } from "./clean";
 import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
+import { settingsFromActivities } from "./settings";
 import { getReadiness } from "./readiness";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
@@ -79,6 +80,29 @@ const readinessSchema = z.object({
   }).optional(),
 });
 
+const zoneBand = z.object({ zone: z.number(), from: z.number(), to: z.number().optional().describe("Omitted = no upper limit") });
+const sportSettings = z.object({
+  ftp: num.describe("W"),
+  lthr: num.describe("bpm"),
+  max_hr: num.describe("bpm"),
+  resting_hr: num.describe("bpm"),
+  weight: num.describe("kg"),
+  hr_zones: z.array(zoneBand).optional().describe("Heart-rate zones in bpm (from/to)"),
+  power_zones: z.array(z.object({
+    zone: z.number(),
+    from_pct: z.number().describe("% of FTP"),
+    to_pct: z.number().optional().describe("% of FTP; omitted = no upper limit"),
+    from_watts: num.describe("W, from this sport's FTP"),
+    to_watts: num.describe("W"),
+  })).optional(),
+  source_activity: z.object({ id: z.union([z.string(), z.number()]).optional(), date: z.string().optional() }).describe("The activity these settings were read from"),
+});
+const settingsSchema = z.object({
+  weight: num.describe("kg; icu_weight of the most recent source activity"),
+  sports: z.object({ VirtualRide: sportSettings.optional(), Ride: sportSettings.optional(), Run: sportSettings.optional() }).optional().describe("Omitted if no sport has recent activity"),
+  missing_sports: z.array(z.string()).optional().describe("Sports with no activity in the last 14 days, so no settings (absent from `sports`)"),
+});
+
 export const snapshotOutput = {
   as_of: AS_OF,
   date: z.string().describe("Today, YYYY-MM-DD (athlete's timezone)"),
@@ -106,6 +130,10 @@ export const snapshotOutput = {
     atl: num.describe("fatigue"),
     rampRate: num,
   }).optional().describe("Omitted if there is no fitness data"),
+  settings: settingsSchema.describe(
+    "Athlete settings (FTP, LTHR, max HR, zones, weight) per sport, read from the latest non-duplicate activity of each sport in the last 14 days " +
+    "(each activity records the settings in force for it); sports with no recent activity are in missing_sports. Zone boundaries are upper bounds read as contiguous zones.",
+  ),
   readiness: readinessSchema.describe("Is today OK for a test or hard session? Computed from the last 60 days of wellness data"),
   recentActivities: z.array(activitySchema).describe("Last 14 days of activities, newest first, probable duplicates left out; [] if none"),
   possible_duplicates: z.array(z.object({
@@ -191,6 +219,8 @@ export const toolDescriptions = {
     "possible_duplicates with the load each adds; duplicate_load_7d is their total load over the last 7 days. " +
     "LIMITATION: CTL, ATL and form come from intervals.icu and STILL INCLUDE duplicate load, so fatigue can look inflated by about duplicate_load_7d. " +
     "The fix is to delete the duplicate in intervals.icu; nothing is deleted automatically. " +
+    "`settings` = FTP, LTHR, max HR, resting HR, HR zones (bpm) and power zones (% of FTP and watts) per sport (VirtualRide, Ride, Run), plus current weight; " +
+    "they come from the latest non-duplicate activity of each sport in the last 14 days, so a sport with no recent activity is listed in settings.missing_sports. " +
     "`readiness` is the green/amber/red answer to 'does a test or hard session go ahead today?': USE IT whenever deciding that. " +
     "It compares today's HRV and resting HR with 60-day baselines (hrv normal range = mean +/- 1 SD) and raises flags: " +
     "hrv_low, rhr_up (5+ bpm above baseline two days running), short_sleep (under 6 h last night), form_high_risk (form zone is high_risk: form below -30 as a PERCENTAGE OF CTL by default, i.e. (CTL - ATL) / CTL below -30%; or below -30 points if the worker is set to absolute mode). " +
@@ -267,6 +297,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
     return ok(env, now, {
       ...snapshot,
       readiness,
+      settings: settingsFromActivities(rawActivities),
       recentActivities: kept.map(toolActivity),
       possible_duplicates,
       duplicate_load_7d,

@@ -33,7 +33,7 @@ Every response has `as_of` (Europe/London time with offset, e.g. `2026-11-30T21:
 
 | Tool | What it does |
 | --- | --- |
-| `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities (probable duplicates left out). Also `possible_duplicates` and `duplicate_load_7d`, see below, and `readiness`, see below. |
+| `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities (probable duplicates left out). Also `possible_duplicates` and `duplicate_load_7d`, see below, `readiness`, see below, and `settings` (FTP, LTHR, max HR, resting HR, HR and power zones with watts, weight, per sport VirtualRide / Ride / Run). Settings come from the latest non-duplicate activity of each sport in the last 14 days; a sport with no recent activity is listed in `settings.missing_sports`. |
 | `get_latest_activity` | The most recent activity from the last 14 days, or no `activity` field if there is none. |
 | `list_activities` | Activities for the last `days` days (1 to 90, default 14). Probable duplicates are left out unless `include_duplicates` is true. |
 | `get_trends` | Direction of travel for weight, HRV, resting HR, sleep, eFTP, fitness (CTL), fatigue (ATL), form (`form`, points) and form as a percentage of CTL (`form_pct`) over the last `days` days (1 to 365, default 90). Optional `metrics` list. |
