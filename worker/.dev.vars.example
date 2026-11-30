@@ -1,0 +1,3 @@
+# Copy to .dev.vars for local development (.dev.vars is git-ignored). Placeholders only.
+INTERVALS_API_KEY=your-intervals-icu-api-key
+INTERVALS_ATHLETE_ID=i12345

@@ -1,0 +1,7 @@
+# Cloudflare Worker config. The name must stay "g-man-coaching" so we never touch other Workers.
+name = "g-man-coaching"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+
+# Secrets (INTERVALS_API_KEY, INTERVALS_ATHLETE_ID) are NOT listed here.
+# Set them with: npx wrangler secret put <NAME>
