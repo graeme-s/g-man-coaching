@@ -1,0 +1,221 @@
+import { describe, expect, it } from "vitest";
+import { computeReadiness, getReadiness } from "../src/readiness";
+import { shiftDate } from "../src/intervals";
+import { snapshotTool } from "../src/tools";
+
+const TODAY = "2026-06-15";
+const day = (n: number) => shiftDate(TODAY, -n); // n days ago
+
+// 60 days of records. Overrides by "days ago": { 0: {...today}, 1: {...yesterday} }.
+// Default day: hrv alternates 58/62 (mean 60, SD ~2), RHR 50, sleep 7 h, ctl 50 / atl 60 (form -10).
+function make(over: Record<number, any> = {}, base: any = {}) {
+  const out: any[] = [];
+  for (let n = 59; n >= 0; n--) {
+    out.push({ id: day(n), hrv: n % 2 ? 58 : 62, restingHR: 50, sleepSecs: 7 * 3600, ctl: 50, atl: 60, ...base, ...(over[n] ?? {}) });
+  }
+  return out;
+}
+const flags = (days: any[]) => computeReadiness(days, TODAY).flags;
+
+describe("baselines", () => {
+  it("computes HRV mean, sample SD, normal range and averages", () => {
+    const r = computeReadiness(make(), TODAY);
+    expect(r.hrv.mean).toBe(60);
+    expect(r.hrv.sd).toBeCloseTo(2.0, 0); // sample SD of 30x58 and 30x62
+    expect(r.hrv.low).toBe(58);
+    expect(r.hrv.high).toBe(62);
+    expect(r.hrv.today).toBe(62); // n = 0 is even
+    expect(r.hrv.avg7).toBeCloseTo(60, 0);
+    expect(r.restingHR).toMatchObject({ mean: 50, today: 50, avg7: 50, days: 60 });
+  });
+  it("needs at least 14 days of data for a baseline", () => {
+    const sparse = (k: number) => make().slice(60 - k); // only the last k days
+    const few = computeReadiness(sparse(13), TODAY);
+    expect(few.hrv.mean).toBeNull();
+    expect(few.hrv.reason).toMatch(/need 14/);
+    expect(few.restingHR.mean).toBeNull();
+    expect(few.flags.hrv_low).toBeNull();
+    expect(few.flags.rhr_up).toBeNull();
+    const enough = computeReadiness(sparse(14), TODAY);
+    expect(enough.hrv.mean).not.toBeNull();
+    expect(enough.hrv.reason).toBeUndefined();
+  });
+  it("ignores records outside the 60 days and without an id", () => {
+    const r = computeReadiness([...make(), { id: day(61), restingHR: 200 }, { restingHR: 200 }], TODAY);
+    expect(r.restingHR.mean).toBe(50);
+  });
+});
+
+describe("hrv_low", () => {
+  it("is true only strictly below the normal range", () => {
+    const { low } = computeReadiness(make(), TODAY).hrv;
+    expect(low).toBe(58);
+    expect(flags(make({ 0: { hrv: 57 } })).hrv_low).toBe(true);
+    expect(flags(make({ 0: { hrv: 58 } })).hrv_low).toBe(false);
+    expect(flags(make({ 0: { hrv: 70 } })).hrv_low).toBe(false);
+  });
+  it("is null when today has no HRV", () => {
+    expect(flags(make({ 0: { hrv: null } })).hrv_low).toBeNull();
+  });
+  it("uses the fallback HRV field names", () => {
+    const days = make({}, { hrv: undefined, hrv4TrainingHRV: 60 });
+    expect(computeReadiness(days, TODAY).hrv.mean).toBe(60);
+  });
+});
+
+describe("rhr_up", () => {
+  // Today and yesterday are part of the 60-day mean, so offset them with two low days (45, 45):
+  // the mean is then exactly 50 and the limit exactly 55.
+  const withMean50 = (t: number, y: number) =>
+    make({ 0: { restingHR: t }, 1: { restingHR: y }, 2: { restingHR: 45 }, 3: { restingHR: 45 } });
+  it("is true when both today and yesterday are 5+ bpm above the mean", () => {
+    expect(flags(make({ 0: { restingHR: 60 }, 1: { restingHR: 60 } })).rhr_up).toBe(true);
+  });
+  it("counts exactly 5 bpm above the mean, not 4.9", () => {
+    expect(computeReadiness(withMean50(55, 55), TODAY).restingHR.mean).toBe(50);
+    expect(flags(withMean50(55, 55)).rhr_up).toBe(true);
+    expect(flags(withMean50(54.9, 55)).rhr_up).toBe(false);
+    expect(flags(withMean50(55, 54.9)).rhr_up).toBe(false);
+  });
+  it("is false when only one of the two days is high", () => {
+    expect(flags(make({ 0: { restingHR: 62 } })).rhr_up).toBe(false);
+    expect(flags(make({ 1: { restingHR: 62 } })).rhr_up).toBe(false);
+  });
+  it("is false when a known day is below the line, null when it cannot be known", () => {
+    expect(flags(make({ 0: { restingHR: 62 }, 1: { restingHR: null } })).rhr_up).toBeNull();
+    expect(flags(make({ 0: { restingHR: 50 }, 1: { restingHR: null } })).rhr_up).toBe(false);
+    expect(flags(make({ 0: { restingHR: null }, 1: { restingHR: null } })).rhr_up).toBeNull();
+  });
+});
+
+describe("short_sleep", () => {
+  it("is true under 6 h, false at exactly 6 h", () => {
+    expect(flags(make({ 0: { sleepSecs: 6 * 3600 - 1 } })).short_sleep).toBe(true);
+    expect(flags(make({ 0: { sleepSecs: 6 * 3600 } })).short_sleep).toBe(false);
+    expect(flags(make({ 0: { sleepSecs: 8 * 3600 } })).short_sleep).toBe(false);
+  });
+  it("is null when sleep is missing or 0", () => {
+    expect(flags(make({ 0: { sleepSecs: null } })).short_sleep).toBeNull();
+    expect(flags(make({ 0: { sleepSecs: 0 } })).short_sleep).toBeNull();
+  });
+  it("reports last night's hours", () => {
+    expect(computeReadiness(make({ 0: { sleepSecs: 5.5 * 3600 } }), TODAY).sleep.last_night_hours).toBe(5.5);
+  });
+});
+
+describe("form_high_risk", () => {
+  const hr = (over: any, mode?: any) => computeReadiness(make({ 0: over }), TODAY, mode).flags.form_high_risk;
+  it("percent mode (default): true below -30% of CTL, false at exactly -30%", () => {
+    expect(hr({ ctl: 100, atl: 130.5 })).toBe(true);
+    expect(hr({ ctl: 100, atl: 130 })).toBe(false);
+    expect(hr({ ctl: 50, atl: 45 })).toBe(false);
+    // -20 points on CTL 50 is -40%: high risk in percent mode, fine in absolute mode.
+    expect(hr({ ctl: 50, atl: 70 })).toBe(true);
+    expect(hr({ ctl: 50, atl: 70 }, "absolute")).toBe(false);
+  });
+  it("absolute mode: true below -30 points, false at exactly -30", () => {
+    expect(hr({ ctl: 40, atl: 70.5 }, "absolute")).toBe(true);
+    expect(hr({ ctl: 40, atl: 70 }, "absolute")).toBe(false);
+  });
+  it("CTL 30 / ATL 45: -15 points is optimal in absolute mode, -50% is high_risk in percent mode", () => {
+    const abs = computeReadiness(make({ 0: { ctl: 30, atl: 45 } }), TODAY, "absolute");
+    expect(abs.form).toEqual({ value: -15, date: TODAY, percent: -50, zone: "optimal", mode: "absolute" });
+    expect(abs.flags.form_high_risk).toBe(false);
+    const pct = computeReadiness(make({ 0: { ctl: 30, atl: 45 } }), TODAY, "percent");
+    expect(pct.form).toEqual({ value: -15, date: TODAY, percent: -50, zone: "high_risk", mode: "percent" });
+    expect(pct.flags.form_high_risk).toBe(true);
+    expect(pct.status).toBe("red");
+  });
+  it("uses the latest day that has both CTL and ATL", () => {
+    const r = computeReadiness(make({ 0: { ctl: null, atl: null }, 1: { ctl: 40, atl: 80 } }), TODAY);
+    expect(r.form).toEqual({ value: -40, date: day(1), percent: -100, zone: "high_risk", mode: "percent" });
+    expect(r.flags.form_high_risk).toBe(true);
+  });
+  it("is null with no fitness data, and unknown in percent mode when CTL is 0", () => {
+    expect(flags(make({}, { ctl: null, atl: null })).form_high_risk).toBeNull();
+    const zero = computeReadiness(make({}, { ctl: 0, atl: 10 }), TODAY);
+    expect(zero.form).toMatchObject({ value: -10, percent: null, zone: null });
+    expect(zero.flags.form_high_risk).toBeNull();
+    expect(computeReadiness(make({}, { ctl: 0, atl: 40 }), TODAY, "absolute").flags.form_high_risk).toBe(true);
+  });
+  it("getReadiness reads FORM_BAND_MODE (default percent)", async () => {
+    const f: any = async () => new Response(JSON.stringify(make({ 0: { ctl: 30, atl: 45 } })));
+    const e = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
+    const NOW = new Date(`${TODAY}T12:00:00Z`);
+    expect((await getReadiness(e, NOW, f)).form.mode).toBe("percent");
+    expect((await getReadiness({ ...e, FORM_BAND_MODE: "absolute" }, NOW, f)).form.zone).toBe("optimal");
+  });
+});
+
+describe("status", () => {
+  const bad = {
+    hrv: { hrv: 40 }, rhr: { restingHR: 70 }, sleep: { sleepSecs: 4 * 3600 }, form: { ctl: 30, atl: 70 },
+  };
+  it("green with no flags", () => {
+    const r = computeReadiness(make(), TODAY);
+    expect(r.status).toBe("green");
+    expect(r.unknown_flags).toBe(0);
+  });
+  it("amber with exactly one flag", () => {
+    const r = computeReadiness(make({ 0: bad.sleep }), TODAY);
+    expect(r.status).toBe("amber");
+  });
+  it("red with two flags", () => {
+    expect(computeReadiness(make({ 0: { ...bad.sleep, ...bad.hrv } }), TODAY).status).toBe("red");
+  });
+  it("red with form_high_risk alone", () => {
+    const r = computeReadiness(make({ 0: bad.form }), TODAY);
+    expect(r.flags).toMatchObject({ form_high_risk: true, short_sleep: false });
+    expect(r.status).toBe("red");
+  });
+  it("uses known flags only and counts the unknown ones", () => {
+    const r = computeReadiness(make({ 0: { ...bad.sleep, hrv: null } }), TODAY);
+    expect(r.flags.hrv_low).toBeNull();
+    expect(r.unknown_flags).toBe(1);
+    expect(r.status).toBe("amber");
+    expect(r.summary).toContain("1 of 4 flags unknown");
+    expect(r.summary).toContain("short_sleep");
+  });
+  it("is green with 4 unknown flags when there is no data at all", () => {
+    const r = computeReadiness([], TODAY);
+    expect(r.status).toBe("green");
+    expect(r.unknown_flags).toBe(4);
+    expect(r.flags).toEqual({ hrv_low: null, rhr_up: null, short_sleep: null, form_high_risk: null });
+  });
+});
+
+describe("getReadiness", () => {
+  it("makes ONE wellness call for the 60 days ending today (local)", async () => {
+    const urls: string[] = [];
+    const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
+    // 23:30 UTC on 14 June is already 15 June in London (summer).
+    const r = await getReadiness(env, new Date("2026-06-14T23:30:00Z"), async (u) => {
+      urls.push(u);
+      return new Response(JSON.stringify(make()));
+    });
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain(`oldest=${day(59)}&newest=${TODAY}`);
+    expect(r.status).toBe("green");
+  });
+});
+
+describe("get_snapshot readiness", () => {
+  it("includes readiness, with unknown flags omitted from the output", async () => {
+    const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
+    const now = new Date("2026-06-15T12:00:00Z");
+    const wellness = make({ 0: { sleepSecs: 5 * 3600, hrv: null } });
+    const f = async (url: string) => {
+      let body: any = [];
+      if (url.includes("/wellness/")) body = wellness[59];
+      else if (url.includes("/wellness?")) body = wellness;
+      return new Response(JSON.stringify(body));
+    };
+    const res: any = await snapshotTool(env, f, now);
+    expect(res.isError).toBeUndefined();
+    const r = res.structuredContent.readiness;
+    expect(r.status).toBe("amber");
+    expect(r.flags).toEqual({ rhr_up: false, short_sleep: true, form_high_risk: false });
+    expect(r.unknown_flags).toBe(1);
+    expect(r.hrv.mean).toBeGreaterThan(0);
+  });
+});

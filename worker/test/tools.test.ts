@@ -4,7 +4,10 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   latestActivityTool, latestOutput, listActivitiesTool, listOutput, snapshotOutput, snapshotTool, toolDescriptions,
+  trendsOutput, trendsTool,
 } from "../src/tools";
+import { asOf, isoWithOffset, toLocalTimestamp } from "../src/time";
+import { stripEmpty } from "../src/clean";
 
 const NOW = new Date("2026-06-15T12:00:00Z");
 const fakeEnv = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
@@ -71,10 +74,10 @@ describe("get_latest_activity", () => {
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toContain("intervals.icu returned 500");
   });
-  it("returns {activity: null} when there are none", async () => {
+  it("omits activity (no null) when there are none", async () => {
     const res: any = await latestActivityTool(fakeEnv, fake({ acts: [] }).fn, NOW);
     expectValid(res, latestOutput);
-    expect(res.structuredContent).toEqual({ activity: null });
+    expect(res.structuredContent).toEqual({ as_of: "2026-06-15T13:00:00+01:00" });
   });
 });
 
@@ -89,11 +92,11 @@ describe("list_activities", () => {
     });
     expect(f.urls[0]).toContain("oldest=2026-06-01&newest=2026-06-15");
   });
-  it("lists newest first, with missing fields as null", async () => {
+  it("lists newest first, leaving missing fields out", async () => {
     const res: any = await listActivitiesTool(fakeEnv, {}, fake({ acts: [...activities].reverse() }).fn, NOW);
     expectValid(res, listOutput);
     expect(res.structuredContent.activities.map((a: any) => a.date)).toEqual(["2026-06-14", "2026-06-10"]);
-    expect(res.structuredContent.activities[1].avgHR).toBeNull();
+    expect("avgHR" in res.structuredContent.activities[1]).toBe(false);
   });
   it("uses the athlete's timezone for the window (23:30 UTC in summer is the next day)", async () => {
     const res: any = await listActivitiesTool(fakeEnv, { days: 7 }, fake().fn, new Date("2026-06-15T23:30:00Z"));
@@ -124,5 +127,113 @@ describe("descriptions", () => {
         expect(d).toContain(word);
       }
     }
+  });
+});
+
+// Walks any JSON and fails if it finds a null.
+const hasNull = (v: any): boolean =>
+  v === null || (typeof v === "object" && v !== null && Object.values(v).some(hasNull));
+
+describe("as_of and local time", () => {
+  it("uses +00:00 in winter and +01:00 in summer (BST)", () => {
+    expect(isoWithOffset(new Date("2026-11-30T21:40:00Z"))).toBe("2026-11-30T21:40:00+00:00");
+    expect(isoWithOffset(new Date("2026-06-15T12:00:00Z"))).toBe("2026-06-15T13:00:00+01:00");
+    // Clocks go forward at 01:00 UTC on 29 Mar 2026 and back on 25 Oct 2026.
+    expect(isoWithOffset(new Date("2026-03-29T00:59:59Z"))).toBe("2026-03-29T00:59:59+00:00");
+    expect(isoWithOffset(new Date("2026-03-29T01:00:00Z"))).toBe("2026-03-29T02:00:00+01:00");
+    expect(isoWithOffset(new Date("2026-10-25T01:00:00Z"))).toBe("2026-10-25T01:00:00+00:00");
+    expect(asOf(new Date("2026-06-15T23:30:00Z"))).toBe("2026-06-16T00:30:00+01:00");
+  });
+  it("honours the TIMEZONE var", () => {
+    expect(asOf(new Date("2026-11-30T12:00:00Z"), "Europe/Paris")).toBe("2026-11-30T13:00:00+01:00");
+  });
+  it("converts UTC stamps to local and leaves other text alone", () => {
+    expect(toLocalTimestamp("2026-06-14T06:30:00Z")).toBe("2026-06-14T07:30:00+01:00");
+    expect(toLocalTimestamp("2026-06-14T06:30:00.123+00:00")).toBe("2026-06-14T07:30:00+01:00");
+    expect(toLocalTimestamp("2026-12-14T06:30:00")).toBe("2026-12-14T06:30:00+00:00"); // no zone = assumed UTC
+    expect(toLocalTimestamp("2026-06-14")).toBe("2026-06-14");
+    expect(toLocalTimestamp(5)).toBe(5);
+  });
+  it("is on every tool response", async () => {
+    const f = fake().fn;
+    const trendsFetch = async (url: string) =>
+      new Response(JSON.stringify(url.includes("wellness") ? [{ id: "2026-06-14", ctl: 40, atl: 45 }] : []));
+    const results: any[] = [
+      await snapshotTool(fakeEnv, f, NOW),
+      await latestActivityTool(fakeEnv, f, NOW),
+      await listActivitiesTool(fakeEnv, {}, f, NOW),
+      await trendsTool(fakeEnv, { days: 7, metrics: ["ctl"] }, trendsFetch, NOW),
+    ];
+    for (const r of results) {
+      expect(r.isError).toBeUndefined();
+      expect(r.structuredContent.as_of).toBe("2026-06-15T13:00:00+01:00");
+      expect(JSON.parse(r.content[0].text).as_of).toBe("2026-06-15T13:00:00+01:00");
+    }
+    expectValid(results[3], trendsOutput);
+    expect(hasNull(results[3].structuredContent)).toBe(false);
+  });
+  it("shows activity start times as local time", async () => {
+    const list: any = await listActivitiesTool(fakeEnv, {}, fake().fn, NOW);
+    expect(list.structuredContent.activities[0].startLocal).toBe("2026-06-14T07:30:00");
+    const acts = [{ name: "x", start_date_local: "2026-06-14T07:30:00", start_date: "2026-06-14T06:30:00Z", icu_sync_date: "2026-06-14T08:00:00Z" }];
+    const latest: any = await latestActivityTool(fakeEnv, fake({ acts }).fn, NOW);
+    expect(latest.structuredContent.activity).toMatchObject({
+      start_date_local: "2026-06-14T07:30:00", start_date: "2026-06-14T07:30:00+01:00", icu_sync_date: "2026-06-14T09:00:00+01:00",
+    });
+  });
+});
+
+describe("empty fields are stripped from tool output", () => {
+  it("removes null, '' and {} and [] but keeps 0, false and list concepts", () => {
+    expect(stripEmpty({ a: null, b: "", c: {}, d: [], e: 0, f: false, g: { h: null }, activities: [], i: [1, 0] }, new Set(["activities"])))
+      .toEqual({ e: 0, f: false, activities: [], i: [1, 0] });
+  });
+  it("has no nulls in the snapshot, but keeps an empty activities list", async () => {
+    const res: any = await snapshotTool(fakeEnv, fake({ acts: [] }).fn, NOW);
+    expectValid(res, snapshotOutput);
+    expect(hasNull(res.structuredContent)).toBe(false);
+    expect(res.structuredContent.recentActivities).toEqual([]);
+    const list: any = await listActivitiesTool(fakeEnv, {}, fake({ acts: [] }).fn, NOW);
+    expect(list.structuredContent.activities).toEqual([]);
+  });
+  it("strips raw-record nulls in get_latest_activity", async () => {
+    const res: any = await latestActivityTool(fakeEnv, fake({ acts: [{ name: "x", start_date_local: "2026-06-14T07:00:00", foo: null, bar: [] }] }).fn, NOW);
+    expect(res.structuredContent.activity).toEqual({ name: "x", start_date_local: "2026-06-14T07:00:00" });
+  });
+});
+
+describe("snapshot sync freshness", () => {
+  const withWellness = (wellnessRange: any[], acts: any[]) => async (url: string) => {
+    let body: any = acts;
+    if (url.includes("/wellness/")) body = { id: "2026-06-15", weight: 80 };
+    else if (url.includes("/wellness?")) body = wellnessRange;
+    return new Response(JSON.stringify(body));
+  };
+  it("uses the real sync fields (converted to local) when present", async () => {
+    const acts = [
+      { start_date_local: "2026-06-14T07:30:00", icu_sync_date: "2026-06-14T08:00:00Z" },
+      { start_date_local: "2026-06-13T07:30:00", icu_sync_date: "2026-06-13T20:00:00Z" },
+    ];
+    const res: any = await snapshotTool(fakeEnv, withWellness([{ id: "2026-06-14", ctl: 1, updated: "2026-06-15T05:00:00Z" }], acts), NOW);
+    expectValid(res, snapshotOutput);
+    expect(res.structuredContent).toMatchObject({
+      last_activity_sync: "2026-06-14T09:00:00+01:00",
+      last_wellness_sync: "2026-06-15T06:00:00+01:00",
+      sync_source: { activity: "icu_sync_date", wellness: "updated" },
+    });
+  });
+  it("falls back to the newest record and says it is a proxy", async () => {
+    const acts = [{ start_date_local: "2026-06-13T07:30:00" }, { start_date_local: "2026-06-14T07:30:00" }];
+    const res: any = await snapshotTool(fakeEnv, withWellness([{ id: "2026-06-12", ctl: 1 }, { id: "2026-06-14" }], acts), NOW);
+    expect(res.structuredContent.last_activity_sync).toBe("2026-06-14T07:30:00");
+    expect(res.structuredContent.last_wellness_sync).toBe("2026-06-15"); // today's record has weight
+    expect(res.structuredContent.sync_source.activity).toContain("proxy");
+    expect(res.structuredContent.sync_source.wellness).toContain("proxy");
+  });
+  it("omits the sync fields when there is no data at all", async () => {
+    const res: any = await snapshotTool(fakeEnv, async (u: string) => new Response(JSON.stringify(u.includes("/wellness/") ? {} : [])), NOW);
+    expectValid(res, snapshotOutput);
+    expect(res.structuredContent.last_activity_sync).toBeUndefined();
+    expect(res.structuredContent.last_wellness_sync).toBeUndefined();
   });
 });

@@ -9,6 +9,7 @@ import {
   shiftDate,
   todayFor,
 } from "./intervals";
+import { type FormMode, type FormZone, formPercent, parseFormMode, zoneFor } from "./form";
 
 export const DEFAULT_TREND_DAYS = 90;
 export const MAX_TREND_DAYS = 365;
@@ -20,11 +21,11 @@ const CACHE_SECONDS = 60 * 60; // responses are cached for 1 hour
 // If a metric comes back empty, check the name here first.
 //   weight, restingHR, sleepSecs, ctl, atl: assumed to be wellness fields with these exact names.
 //   hrv: HRV_FIELDS from intervals.ts (hrv, then hrv4TrainingHRV, then hrvSDNN), shared with the snapshot.
-//   form: not an intervals.icu field; computed as ctl - atl.
+//   form: not an intervals.icu field; computed as ctl - atl. form_pct = (ctl - atl) / ctl * 100 (see form.ts).
 //   eftp: assumed to be inside the wellness `sportInfo` array, entries like { type, eftp }.
 //         We prefer the entry with type "Ride", otherwise the first entry with a numeric eftp.
 // ---------------------------------------------------------------------------------------------
-const FIELDS = {
+export const FIELDS = {
   weight: ["weight"],
   restingHR: ["restingHR"],
   sleepSecs: ["sleepSecs"],
@@ -34,7 +35,7 @@ const FIELDS = {
 } as const;
 const EFTP_PREFERRED_TYPE = "Ride";
 
-export const METRICS = ["weight", "hrv", "restingHR", "sleepSecs", "eftp", "ctl", "atl", "form"] as const;
+export const METRICS = ["weight", "hrv", "restingHR", "sleepSecs", "eftp", "ctl", "atl", "form", "form_pct"] as const;
 export type Metric = (typeof METRICS)[number];
 
 // Metrics that are noisy day to day, so they also get a 7-day rolling average.
@@ -52,6 +53,7 @@ export const FLAT_THRESHOLDS: Record<Metric, { amount: number; relative?: boolea
   ctl: { amount: 3 },
   atl: { amount: 5 },
   form: { amount: 5 },
+  form_pct: { amount: 5 }, // percentage points
 };
 
 const MIN_ROLLING_VALUES = 4; // a 7-day average needs at least 4 days of data
@@ -66,6 +68,7 @@ export interface MetricTrend {
   change7d: number | null;
   change28d: number | null;
   direction: Direction | null;
+  zone?: FormZone | null; // form and form_pct only: band of the latest day, under FORM_BAND_MODE
 }
 export interface TrendsResult {
   days: number;
@@ -130,7 +133,7 @@ export function direction(metric: Metric, change28d: number | null, value28dAgo:
 export const computeForm = (ctl: number | null, atl: number | null) => (ctl === null || atl === null ? null : round2(ctl - atl));
 
 // First numeric field from a record, in the order given (used for the hrv fallback).
-function firstNumber(rec: any, names: readonly string[]): number | null {
+export function firstNumber(rec: any, names: readonly string[]): number | null {
   for (const n of names) {
     const v = asNum(rec?.[n]);
     if (v !== null) return v;
@@ -193,7 +196,7 @@ export const clampDays = (d: unknown) => {
 
 // Turn raw wellness records into trends. `now` and the records are passed in, so this is easy to test.
 // Dates are counted back from "today" in the athlete's timezone.
-export function computeTrends(records: any[], days: number, metrics: Metric[], now: Date, timeZone?: string): TrendsResult {
+export function computeTrends(records: any[], days: number, metrics: Metric[], now: Date, timeZone?: string, mode: FormMode = "percent"): TrendsResult {
   const PAD = 7; // extra days before the window so the first rolling averages are valid
   const dates: string[] = [];
   const today = localDate(now, timeZone);
@@ -213,11 +216,21 @@ export function computeTrends(records: any[], days: number, metrics: Metric[], n
     atl: daily((r) => firstNumber(r, FIELDS.atl)),
     eftp: daily((r) => extractEftp(r.sportInfo)),
     form: [],
+    form_pct: [],
   };
   raw.form = raw.ctl.map((c, i) => computeForm(c, raw.atl[i]));
+  raw.form_pct = raw.ctl.map((c, i) => formPercent(c, raw.atl[i]));
 
   const result: TrendsResult = { days, from: dates[PAD], to: dates[dates.length - 1], metrics: {} };
-  for (const m of metrics) result.metrics[m] = buildMetric(m, dates, raw[m], PAD);
+  for (const m of metrics) {
+    result.metrics[m] = buildMetric(m, dates, raw[m], PAD);
+    if (m === "form" || m === "form_pct") {
+      // Zone of the latest day that has both CTL and ATL, read as % of CTL or absolute points per `mode`.
+      let i = raw.form.length - 1;
+      while (i >= 0 && raw.form[i] === null) i--;
+      result.metrics[m]!.zone = i < 0 ? null : zoneFor(raw.ctl[i], raw.atl[i], mode);
+    }
+  }
   return result;
 }
 
@@ -237,8 +250,9 @@ export async function getTrends(
 ): Promise<TrendsResult> {
   const days = clampDays(args.days);
   const metrics = parseMetrics(args.metrics);
+  const mode = parseFormMode(env.FORM_BAND_MODE);
 
-  const key = new Request(`https://trends.cache.invalid/?days=${days}&metrics=${[...metrics].sort().join(",")}`);
+  const key = new Request(`https://trends.cache.invalid/?days=${days}&mode=${mode}&metrics=${[...metrics].sort().join(",")}`);
   const hit = await cache?.match(key);
   if (hit) return hit.json();
 
@@ -246,7 +260,7 @@ export async function getTrends(
   const oldest = shiftDate(today, -(days - 1 + 7));
   const records = await getWellnessRange(env, oldest, today, fetchFn);
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
-  const result = computeTrends(records, days, metrics, now, env.TIMEZONE || undefined);
+  const result = computeTrends(records, days, metrics, now, env.TIMEZONE || undefined, mode);
 
   await cache?.put(
     key,
