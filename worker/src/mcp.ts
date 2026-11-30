@@ -3,8 +3,9 @@ import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Env } from "./index";
 import {
-  latestActivityTool,
-  latestOutput,
+  activityInput,
+  activityOutput,
+  activityTool,
   listActivitiesTool,
   listInput,
   listOutput,
@@ -29,9 +30,14 @@ export class GManMCP extends McpAgent<Env> {
       () => snapshotTool(this.env),
     );
     this.server.registerTool(
-      "get_latest_activity",
-      { description: toolDescriptions.get_latest_activity, outputSchema: latestOutput, annotations: readOnly },
-      () => latestActivityTool(this.env),
+      "get_activity",
+      {
+        description: toolDescriptions.get_activity,
+        inputSchema: activityInput,
+        outputSchema: activityOutput,
+        annotations: readOnly,
+      },
+      (args) => activityTool(this.env, args),
     );
     this.server.registerTool(
       "list_activities",

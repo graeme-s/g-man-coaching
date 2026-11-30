@@ -49,6 +49,18 @@ export async function intervalsGet(
   return res.json();
 }
 
+// GET a path at the API root (not under /athlete/<id>/), e.g. `activity/123`.
+// ASSUMPTION: single-activity endpoints live at the root. Same error handling as intervalsGet.
+export async function intervalsGetRoot(
+  env: IntervalsEnv,
+  path: string,
+  fetchFn: FetchFn = (input, init) => fetch(input, init),
+): Promise<any> {
+  const res = await fetchFn(`${BASE}/${path}`, { headers: authHeaders(env) });
+  if (!res.ok) throw new IntervalsError(res.status);
+  return res.json();
+}
+
 // Format a Date as YYYY-MM-DD (UTC), the date format intervals.icu expects.
 export function isoDate(d: Date): string {
   return d.toISOString().split("T")[0];

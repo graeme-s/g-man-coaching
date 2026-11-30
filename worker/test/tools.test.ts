@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
-  latestActivityTool, latestOutput, listActivitiesTool, listOutput, snapshotOutput, snapshotTool, toolDescriptions,
+  activityTool, activityOutput, listActivitiesTool, listOutput, snapshotOutput, snapshotTool, toolDescriptions,
   trendsOutput, trendsTool,
 } from "../src/tools";
 import { asOf, isoWithOffset, toLocalTimestamp } from "../src/time";
@@ -56,28 +56,6 @@ describe("get_snapshot", () => {
     const res: any = await snapshotTool(fakeEnv, async () => { throw new Error("boom"); }, NOW);
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toContain("boom");
-  });
-});
-
-describe("get_latest_activity", () => {
-  it("returns the first activity wrapped as {activity}", async () => {
-    const res: any = await latestActivityTool(fakeEnv, fake().fn, NOW);
-    expectValid(res, latestOutput);
-    expect(res.structuredContent.activity.name).toBe("Morning Run");
-  });
-  it("returns the newest activity even when listed oldest first", async () => {
-    const res: any = await latestActivityTool(fakeEnv, fake({ acts: [...activities].reverse() }).fn, NOW);
-    expect(res.structuredContent.activity.name).toBe("Morning Run");
-  });
-  it("reports an intervals.icu error status as isError", async () => {
-    const res: any = await latestActivityTool(fakeEnv, async () => new Response("x", { status: 500 }), NOW);
-    expect(res.isError).toBe(true);
-    expect(res.content[0].text).toContain("intervals.icu returned 500");
-  });
-  it("omits activity (no null) when there are none", async () => {
-    const res: any = await latestActivityTool(fakeEnv, fake({ acts: [] }).fn, NOW);
-    expectValid(res, latestOutput);
-    expect(res.structuredContent).toEqual({ as_of: "2026-06-15T13:00:00+01:00" });
   });
 });
 
@@ -160,7 +138,7 @@ describe("as_of and local time", () => {
       new Response(JSON.stringify(url.includes("wellness") ? [{ id: "2026-06-14", ctl: 40, atl: 45 }] : []));
     const results: any[] = [
       await snapshotTool(fakeEnv, f, NOW),
-      await latestActivityTool(fakeEnv, f, NOW),
+      await activityTool(fakeEnv, { id: "latest" }, f, NOW),
       await listActivitiesTool(fakeEnv, {}, f, NOW),
       await trendsTool(fakeEnv, { days: 7, metrics: ["ctl"] }, trendsFetch, NOW),
     ];
@@ -176,7 +154,7 @@ describe("as_of and local time", () => {
     const list: any = await listActivitiesTool(fakeEnv, {}, fake().fn, NOW);
     expect(list.structuredContent.activities[0].startLocal).toBe("2026-06-14T07:30:00");
     const acts = [{ name: "x", start_date_local: "2026-06-14T07:30:00", start_date: "2026-06-14T06:30:00Z", icu_sync_date: "2026-06-14T08:00:00Z" }];
-    const latest: any = await latestActivityTool(fakeEnv, fake({ acts }).fn, NOW);
+    const latest: any = await activityTool(fakeEnv, { id: "latest", detail: "full" }, fake({ acts }).fn, NOW);
     expect(latest.structuredContent.activity).toMatchObject({
       start_date_local: "2026-06-14T07:30:00", start_date: "2026-06-14T07:30:00+01:00", icu_sync_date: "2026-06-14T09:00:00+01:00",
     });
@@ -196,8 +174,8 @@ describe("empty fields are stripped from tool output", () => {
     const list: any = await listActivitiesTool(fakeEnv, {}, fake({ acts: [] }).fn, NOW);
     expect(list.structuredContent.activities).toEqual([]);
   });
-  it("strips raw-record nulls in get_latest_activity", async () => {
-    const res: any = await latestActivityTool(fakeEnv, fake({ acts: [{ name: "x", start_date_local: "2026-06-14T07:00:00", foo: null, bar: [] }] }).fn, NOW);
+  it("strips raw-record nulls in get_activity full", async () => {
+    const res: any = await activityTool(fakeEnv, { id: "latest", detail: "full" }, fake({ acts: [{ name: "x", start_date_local: "2026-06-14T07:00:00", foo: null, bar: [] }] }).fn, NOW);
     expect(res.structuredContent.activity).toEqual({ name: "x", start_date_local: "2026-06-14T07:00:00" });
   });
 });
