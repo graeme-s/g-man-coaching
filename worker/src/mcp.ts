@@ -16,6 +16,9 @@ import {
   powerCurveOutput,
   powerCurveTool,
   trendsInput,
+  windowInput,
+  windowOutput,
+  windowTool,
   trendsOutput,
   trendsTool,
   weeklyInput,
@@ -84,6 +87,16 @@ export class GManMCP extends McpAgent<Env> {
         annotations: readOnly,
       },
       (args) => powerCurveTool(this.env, args),
+    );
+    this.server.registerTool(
+      "get_activity_window",
+      {
+        description: toolDescriptions.get_activity_window,
+        inputSchema: windowInput,
+        outputSchema: windowOutput,
+        annotations: readOnly,
+      },
+      (args) => windowTool(this.env, args),
     );
   }
 }

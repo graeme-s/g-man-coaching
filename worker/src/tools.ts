@@ -11,6 +11,7 @@ import { settingsFromActivities } from "./settings";
 import { getReadiness } from "./readiness";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
+import { getActivityWindow } from "./window";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
 export const DEFAULT_DAYS = 14;
@@ -272,7 +273,44 @@ export const powerCurveOutput = {
   excluded_efforts: z.number().optional().describe("Bests set by an activity that is a duplicate or has no power, left out"),
 };
 
+export const windowInput = {
+  id: z.string().describe("Activity id (get_activity with \"latest\" or list_activities gives it)"),
+  start: z.number().min(0).optional().describe("Window start: seconds from the start of the ride, or metres if unit is \"metres\" (default 0)"),
+  end: z.number().min(0).optional().describe("Window end, same unit as start (default: the end of the ride)"),
+  unit: z.enum(["seconds", "metres"]).optional().describe("What start and end mean (default seconds)"),
+};
+const windowNum = (d: string) => z.number().optional().describe(d);
+export const windowOutput = {
+  as_of: AS_OF,
+  id: z.string(),
+  unit: z.enum(["seconds", "metres"]),
+  start_secs: windowNum("Window start, seconds from the start of the ride"),
+  end_secs: windowNum("Window end, seconds from the start of the ride"),
+  duration_secs: windowNum("Length of the window in seconds"),
+  start_metres: windowNum("Distance at the window start (needs a distance stream)"),
+  end_metres: windowNum("Distance at the window end"),
+  distance_metres: windowNum("Distance covered in the window"),
+  ride_duration_secs: windowNum("Length of the whole ride in seconds"),
+  ride_distance_metres: windowNum("Length of the whole ride in metres"),
+  avg_power_w: windowNum("Average power (W); omitted without a power stream"),
+  normalised_power_w: windowNum("Normalised power (W): 30 s rolling average, 4th-power mean, 4th root"),
+  avg_hr: windowNum("Average heart rate (bpm)"),
+  max_hr: windowNum("Highest heart rate (bpm)"),
+  power_hr: windowNum("Power:HR = average power / average HR (W per bpm)"),
+  first_half_power_hr: windowNum("Power:HR of the first half of the window"),
+  second_half_power_hr: windowNum("Power:HR of the second half of the window"),
+  decoupling_pct: windowNum("(first half - second half) / first half x 100 of Power:HR; positive = drift (HR rising for the same power)"),
+};
+
 export const toolDescriptions = {
+  get_activity_window:
+    "Stats for PART of one ride, picked by id. start and end are seconds from the start of the ride (unit \"seconds\", the default) or metres from the start (unit \"metres\"); " +
+    "end is optional and defaults to the end of the ride. Returns duration, average and normalised power (30 s rolling average, 4th power), average and max HR, " +
+    "power_hr (average power / average HR) and decoupling_pct for that window only. " +
+    "Decoupling compares Power:HR of the first half of the window with the second half: (first - second) / first x 100. Positive = drift (HR rose for the same power, i.e. fatigue or heat); about 0 or negative = steady. " +
+    "Use it to (1) read decoupling WITHOUT a post-race cooldown or warm-up: set end (or start) to clip it out, and (2) split out a climb or a hard section for a race debrief, by seconds or by a distance range. " +
+    "Power fields are left out if the ride has no power; a window in metres needs a distance stream. " +
+    "Errors: window outside the ride, end not after start, or shorter than 60 s. Cached for 1 hour. " + GLOSSARY,
   get_power_curve:
     `Best power (watts) for each window in days (default ${DEFAULT_WINDOWS.join(" and ")}, each ending today, Europe/London dates) at each duration ` +
     `(default 5 s, 1, 5, 20 and 60 min), with the local date and activity id where each best was set. Use get_activity with that id for detail. ` +
@@ -480,6 +518,20 @@ export async function powerCurveTool(
 ) {
   try {
     return ok(env, now, await getPowerCurve(env, args, now, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function windowTool(
+  env: IntervalsEnv,
+  args: { id: string; start?: number; end?: number; unit?: "seconds" | "metres" },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof getActivityWindow>[3],
+) {
+  try {
+    return ok(env, now, await getActivityWindow(env, args, fetchFn, cache));
   } catch (err) {
     return fail(err);
   }
