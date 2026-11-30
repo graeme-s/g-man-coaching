@@ -1,6 +1,6 @@
 # g-man-coaching Worker
 
-Cloudflare Worker (name: `g-man-coaching`) that will hold the intervals.icu API key and serve data to the page and to Claude. Currently it only provides `GET /health` and CORS.
+Cloudflare Worker (name: `g-man-coaching`) that will hold the intervals.icu API key and serve data to the page and to Claude. Provides `GET /health`, CORS, and the data endpoint `GET /?mode=snapshot` / `GET /?mode=latest` (same output as the old Val Town val).
 
 ## Local development
 

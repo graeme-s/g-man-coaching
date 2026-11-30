@@ -1,4 +1,5 @@
 // Entry point of the g-man-coaching Worker.
+import { getLatest, getSnapshot } from "./snapshot";
 
 export interface Env {
   // Secrets, set with `wrangler secret put` (never stored in the repo).
@@ -37,7 +38,7 @@ function json(request: Request, body: unknown, status = 200): Response {
 }
 
 export default {
-  async fetch(request: Request, _env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     // Browser "preflight" check before cross-origin requests.
@@ -48,6 +49,25 @@ export default {
     // Simple liveness check.
     if (url.pathname === "/health" && request.method === "GET") {
       return json(request, { ok: true });
+    }
+
+    // Data endpoint used by index.html: GET /?mode=snapshot or /?mode=latest (same as the old val).
+    if (url.pathname === "/" && request.method === "GET") {
+      const mode = url.searchParams.get("mode");
+      try {
+        if (mode === "snapshot") return json(request, await getSnapshot(env));
+        if (mode === "latest") {
+          // No activities gives an empty 200 body, matching the old val.
+          const latest = await getLatest(env);
+          if (latest === undefined) {
+            return new Response("", { headers: { "Content-Type": "application/json", ...corsHeaders(request) } });
+          }
+          return json(request, latest);
+        }
+        return json(request, { error: "Use ?mode=snapshot or ?mode=latest" }, 400);
+      } catch (err) {
+        return json(request, { error: (err as Error).message }, 500);
+      }
     }
 
     return json(request, { error: "not found" }, 404);
