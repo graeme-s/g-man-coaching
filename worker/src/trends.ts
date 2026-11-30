@@ -1,8 +1,15 @@
 // Trends: turns daily intervals.icu wellness records into series, rolling averages and "direction of travel".
 // The maths is in small pure functions (easy to test); getTrends() does the one intervals.icu call.
-import { type FetchFn, type IntervalsEnv, getWellnessRange, isoDate } from "./intervals";
+import {
+  HRV_FIELDS,
+  type FetchFn,
+  type IntervalsEnv,
+  getWellnessRange,
+  localDate,
+  shiftDate,
+  todayFor,
+} from "./intervals";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_TREND_DAYS = 90;
 export const MAX_TREND_DAYS = 365;
 const CACHE_SECONDS = 60 * 60; // responses are cached for 1 hour
@@ -12,7 +19,7 @@ const CACHE_SECONDS = 60 * 60; // responses are cached for 1 hour
 // ASSUMPTION: these names were NOT checked against a real response (no access when written).
 // If a metric comes back empty, check the name here first.
 //   weight, restingHR, sleepSecs, ctl, atl: assumed to be wellness fields with these exact names.
-//   hrv: assumed `hrv`, falling back to `hrvSDNN` when `hrv` is missing.
+//   hrv: HRV_FIELDS from intervals.ts (hrv, then hrv4TrainingHRV, then hrvSDNN), shared with the snapshot.
 //   form: not an intervals.icu field; computed as ctl - atl.
 //   eftp: assumed to be inside the wellness `sportInfo` array, entries like { type, eftp }.
 //         We prefer the entry with type "Ride", otherwise the first entry with a numeric eftp.
@@ -21,7 +28,7 @@ const FIELDS = {
   weight: ["weight"],
   restingHR: ["restingHR"],
   sleepSecs: ["sleepSecs"],
-  hrv: ["hrv", "hrvSDNN"], // tried in order
+  hrv: HRV_FIELDS, // tried in order
   ctl: ["ctl"],
   atl: ["atl"],
 } as const;
@@ -185,10 +192,12 @@ export const clampDays = (d: unknown) => {
 };
 
 // Turn raw wellness records into trends. `now` and the records are passed in, so this is easy to test.
-export function computeTrends(records: any[], days: number, metrics: Metric[], now: Date): TrendsResult {
+// Dates are counted back from "today" in the athlete's timezone.
+export function computeTrends(records: any[], days: number, metrics: Metric[], now: Date, timeZone?: string): TrendsResult {
   const PAD = 7; // extra days before the window so the first rolling averages are valid
   const dates: string[] = [];
-  for (let i = days - 1 + PAD; i >= 0; i--) dates.push(isoDate(new Date(now.getTime() - i * DAY_MS)));
+  const today = localDate(now, timeZone);
+  for (let i = days - 1 + PAD; i >= 0; i--) dates.push(shiftDate(today, -i));
   const byDate = new Map<string, any>();
   for (const r of Array.isArray(records) ? records : []) {
     if (typeof r?.id === "string") byDate.set(r.id.slice(0, 10), r);
@@ -233,10 +242,11 @@ export async function getTrends(
   const hit = await cache?.match(key);
   if (hit) return hit.json();
 
-  const oldest = isoDate(new Date(now.getTime() - (days - 1 + 7) * DAY_MS));
-  const records = await getWellnessRange(env, oldest, isoDate(now), fetchFn);
+  const today = todayFor(env, now);
+  const oldest = shiftDate(today, -(days - 1 + 7));
+  const records = await getWellnessRange(env, oldest, today, fetchFn);
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
-  const result = computeTrends(records, days, metrics, now);
+  const result = computeTrends(records, days, metrics, now, env.TIMEZONE || undefined);
 
   await cache?.put(
     key,

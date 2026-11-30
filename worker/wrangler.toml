@@ -20,6 +20,8 @@ new_sqlite_classes = ["GManMCP"]
 # Login (issue #9). /mcp requires an OAuth token; only this GitHub account can get one.
 [vars]
 ALLOWED_GITHUB_LOGIN = "graeme-s"
+# Athlete timezone, used to work out "today" and the date windows (issue #14).
+TIMEZONE = "Europe/London"
 
 # Secrets for the GitHub login (set with `npx wrangler secret put <NAME>`, never commit them):
 #   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY

@@ -1,6 +1,7 @@
 // Entry point of the g-man-coaching Worker.
 import OAuthProvider, { type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { handleAuthRoutes } from "./auth";
+import { IntervalsError } from "./intervals";
 import { GManMCP } from "./mcp";
 import { getLatest, getSnapshot } from "./snapshot";
 import { TrendsInputError, clampDays, getTrends } from "./trends";
@@ -12,6 +13,8 @@ export interface Env {
   // Secrets, set with `wrangler secret put` (never stored in the repo).
   INTERVALS_API_KEY: string;
   INTERVALS_ATHLETE_ID: string;
+  // Athlete's timezone for "today" (plain var in wrangler.toml; defaults to Europe/London).
+  TIMEZONE?: string;
   // Durable Object namespace for MCP sessions (see wrangler.toml).
   MCP_OBJECT: DurableObjectNamespace;
   // Login (see auth.ts). Secrets: set with `wrangler secret put`.
@@ -90,11 +93,8 @@ const appHandler = {
       try {
         if (mode === "snapshot") return json(request, await getSnapshot(env));
         if (mode === "latest") {
-          // No activities gives an empty 200 body, matching the old val.
           const latest = await getLatest(env);
-          if (latest === undefined) {
-            return new Response("", { headers: { "Content-Type": "application/json", ...corsHeaders(request) } });
-          }
+          if (latest === undefined) return json(request, { error: "no recent activities" }, 404);
           return json(request, latest);
         }
         if (mode === "trends") {
@@ -106,6 +106,8 @@ const appHandler = {
         return json(request, { error: "Use ?mode=snapshot or ?mode=latest" }, 400);
       } catch (err) {
         if (err instanceof TrendsInputError) return json(request, { error: err.message }, 400);
+        // intervals.icu itself failed (bad key, outage...): 502, message holds only the status code.
+        if (err instanceof IntervalsError) return json(request, { error: err.message }, 502);
         return json(request, { error: (err as Error).message }, 500);
       }
     }

@@ -12,6 +12,18 @@ npm run dev                      # http://localhost:8787/health
 npm test                         # run the tests
 ```
 
+## Changes from the Val Town version
+
+The Worker first copied the val exactly; issue #14 then fixed these on purpose (all unverified against real intervals.icu data, which could not be reached when written):
+
+- `?mode=latest` and `get_latest_activity` return the activity with the newest start time (`start_date_local`, else `start_date`), not just the first one listed. `recentActivities` and `list_activities` are sorted newest first.
+- HRV tries `hrv`, then `hrv4TrainingHRV`, then `hrvSDNN` (the list `HRV_FIELDS` in `src/intervals.ts`), in both the snapshot and trends.
+- If intervals.icu answers with an error status, the Worker returns 502 `{ "error": "intervals.icu returned <status>" }` (MCP tools return an error). The API key is never included.
+- Missing wellness and activity fields are `null`, not left out.
+- `?mode=latest` with no activities returns 404 `{ "error": "no recent activities" }` (the MCP tool still returns `{ "activity": null }`).
+- "Today" and the date windows use the athlete's timezone: the `TIMEZONE` var in `wrangler.toml` (default `Europe/London`), not UTC.
+- Fitness (CTL/ATL/rampRate) comes from the last day that actually has a `ctl` value (missing counts as no value).
+
 ## Trends (`GET /?mode=trends`)
 
 `GET /?mode=trends&days=90&metrics=weight,hrv` returns the direction of travel for weight, hrv, restingHR, sleepSecs, eftp, ctl, atl and form (code: `src/trends.ts`). `days` defaults to 90 and is clamped to 1-365. `metrics` is a comma-separated list (default: all); an unknown name gives 400 `{ "error": ... }`. Same CORS as the other modes.

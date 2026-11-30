@@ -1,11 +1,10 @@
 // The three MCP tools: schemas, descriptions and handler functions.
 // Handlers are plain functions (env in, result out) so tests can call them without an MCP connection.
 import { z } from "zod";
-import { type FetchFn, type IntervalsEnv, getActivities, isoDate } from "./intervals";
-import { getLatest, getSnapshot, mapActivity } from "./snapshot";
+import { type FetchFn, type IntervalsEnv, getActivities, shiftDate, todayFor } from "./intervals";
+import { getLatest, getSnapshot, mapActivity, sortNewestFirst } from "./snapshot";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_DAYS = 14;
 export const MAX_DAYS = 90;
 
@@ -23,7 +22,7 @@ const GLOSSARY =
 // Fields may be missing in intervals.icu data, so most are nullable/optional.
 const num = z.number().nullable().optional();
 const activitySchema = z.object({
-  date: z.string().optional().describe("Local date, YYYY-MM-DD"),
+  date: z.string().nullable().optional().describe("Local date, YYYY-MM-DD"),
   name: z.string().nullable().optional(),
   type: z.string().nullable().optional().describe("e.g. Run, Ride"),
   movingTimeSecs: num.describe("seconds"),
@@ -37,7 +36,7 @@ const activitySchema = z.object({
 });
 
 export const snapshotOutput = {
-  date: z.string().describe("Today, YYYY-MM-DD (UTC)"),
+  date: z.string().describe("Today, YYYY-MM-DD (athlete's timezone)"),
   wellness: z.object({
     weight: num.describe("kg"),
     restingHR: num.describe("bpm"),
@@ -50,7 +49,7 @@ export const snapshotOutput = {
     atl: num.describe("fatigue"),
     rampRate: num,
   }),
-  recentActivities: z.array(activitySchema).describe("Last 14 days of activities"),
+  recentActivities: z.array(activitySchema).describe("Last 14 days of activities, newest first"),
 };
 
 export const latestOutput = {
@@ -65,7 +64,7 @@ export const listOutput = {
   from: z.string().describe("YYYY-MM-DD"),
   to: z.string().describe("YYYY-MM-DD"),
   count: z.number(),
-  activities: z.array(activitySchema),
+  activities: z.array(activitySchema).describe("Newest first"),
 };
 
 export const listInput = {
@@ -115,7 +114,7 @@ export const toolDescriptions = {
     "The most recent activity from the last 14 days, as the raw intervals.icu record (field names are intervals.icu's own). " +
     GLOSSARY,
   list_activities:
-    `List activities for the last N days (default ${DEFAULT_DAYS}, max ${MAX_DAYS}), in the order intervals.icu returns them. ` +
+    `List activities for the last N days (default ${DEFAULT_DAYS}, max ${MAX_DAYS}), newest first. ` +
     GLOSSARY,
   get_trends:
     `Direction of travel over the last N days (default ${DEFAULT_TREND_DAYS}, max ${MAX_TREND_DAYS}) for the chosen metrics (default: all). ` +
@@ -168,11 +167,11 @@ export async function listActivitiesTool(
 ) {
   try {
     const days = Math.min(Math.max(Math.floor(args.days ?? DEFAULT_DAYS), 1), MAX_DAYS);
-    const from = isoDate(new Date(now.getTime() - days * DAY_MS));
-    const to = isoDate(now);
+    const to = todayFor(env, now);
+    const from = shiftDate(to, -days);
     const data = await getActivities(env, from, to, fetchFn);
     if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
-    return ok({ days, from, to, count: data.length, activities: data.map(mapActivity) });
+    return ok({ days, from, to, count: data.length, activities: sortNewestFirst(data).map(mapActivity) });
   } catch (err) {
     return fail(err);
   }

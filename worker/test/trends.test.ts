@@ -138,6 +138,22 @@ describe("getTrends", () => {
     expect(t.metrics.eftp!.current).toBe(250);
     expect(t.metrics.eftp!.series[0].value).toBeNull(); // nothing known yet at the start
   });
+  it("hrv uses hrv first, then hrv4TrainingHRV, then hrvSDNN (same order as the snapshot)", async () => {
+    const hrvOf = async (rec: any) =>
+      (await getTrends(fakeEnv, { days: 3, metrics: ["hrv"] }, NOW, fakeFetch([{ id: "2026-06-15", ...rec }]).fn, null))
+        .metrics.hrv!.current;
+    expect(await hrvOf({ hrv: 80, hrv4TrainingHRV: 70, hrvSDNN: 60 })).toBe(80);
+    expect(await hrvOf({ hrv4TrainingHRV: 70, hrvSDNN: 60 })).toBe(70);
+    expect(await hrvOf({ hrvSDNN: 60 })).toBe(60);
+  });
+  it("counts days in the athlete's timezone (23:30 UTC in summer is the next day in London)", async () => {
+    const f = fakeFetch([]);
+    const t = await getTrends(fakeEnv, { days: 3 }, new Date("2026-06-15T23:30:00Z"), f.fn, null);
+    expect(t.to).toBe("2026-06-16");
+    expect(f.urls[0]).toContain("newest=2026-06-16");
+    const winter = await getTrends(fakeEnv, { days: 3 }, new Date("2026-01-15T23:30:00Z"), fakeFetch([]).fn, null);
+    expect(winter.to).toBe("2026-01-15");
+  });
   it("clamps days and defaults to 90", async () => {
     expect((await getTrends(fakeEnv, { days: 9999 }, NOW, fakeFetch().fn, null)).days).toBe(365);
     expect((await getTrends(fakeEnv, {}, NOW, fakeFetch().fn, null)).days).toBe(90);
@@ -183,6 +199,12 @@ describe("GET /?mode=trends", () => {
     expect(await days("&days=0")).toBe(1);
     expect(await days("&days=9999")).toBe(365);
     expect(await days("")).toBe(90);
+  });
+  it("returns 502 when intervals.icu fails", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("x", { status: 500 }));
+    const res = await call("/?mode=trends&metrics=ctl&days=5");
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "intervals.icu returned 500" });
   });
   it("returns 400 for an unknown metric", async () => {
     const res = await call("/?mode=trends&metrics=weight,bogus");
