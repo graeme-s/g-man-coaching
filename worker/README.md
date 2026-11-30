@@ -28,6 +28,8 @@ Note: the config needs the `nodejs_compat` flag and a Durable Object binding (`M
 
 ## Authentication
 
+To add the connector in Claude and for troubleshooting, see [docs/claude-connector.md](../docs/claude-connector.md).
+
 The MCP endpoint serves personal health data, so it is locked down with OAuth, using `@cloudflare/workers-oauth-provider` (code: `src/index.ts` wiring, `src/auth.ts` login). GitHub is only used to prove who you are.
 
 How it works:
