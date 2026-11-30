@@ -70,7 +70,7 @@ const streamsOf = (a: any): string[] | undefined => {
   return Array.isArray(s) ? s : undefined;
 };
 
-function hasPower(a: any): boolean {
+export function hasPower(a: any): boolean {
   const streams = streamsOf(a);
   if (streams?.includes(ASSUMPTIONS.streams.watts) || a?.[ASSUMPTIONS.power.deviceWatts] === true) return true;
   return !streams && ASSUMPTIONS.power.averages.some((f) => positive(a?.[f]));
@@ -130,6 +130,36 @@ export function isProbableDuplicate(x: any, y: any): boolean {
   return isHrOnly(x) && (hasPower(y) || hasGps(y));
 }
 
+// For each activity (by position in `order`), the positions of the activities whose time range overlaps it,
+// ascending. A sweep: sort by start, and compare each activity only with the later starts that begin before
+// it ends. That is about n log n for normal data instead of comparing every pair. overlapShare() still makes
+// the final call, so this only has to be a superset of the true overlaps.
+// overlapShare reads UTC start times, or local ones when either activity of a pair lacks UTC, so two sweeps:
+// one on UTC (all pairs), one on local (only pairs where someone lacks UTC).
+function overlapCandidates(order: any[]): number[][] {
+  const out: Set<number>[] = order.map(() => new Set<number>());
+  const sweep = (local: boolean, keepPair: (i: number, j: number) => boolean) => {
+    const items: { i: number; start: number; end: number }[] = [];
+    order.forEach((a, i) => {
+      const start = startMs(a, local);
+      const dur = durationMs(a);
+      if (!Number.isNaN(start) && !Number.isNaN(dur)) items.push({ i, start, end: start + dur });
+    });
+    items.sort((a, b) => a.start - b.start);
+    for (let k = 0; k < items.length; k++) {
+      for (let m = k + 1; m < items.length && items[m].start < items[k].end; m++) {
+        if (!keepPair(items[k].i, items[m].i)) continue;
+        out[items[k].i].add(items[m].i);
+        out[items[m].i].add(items[k].i);
+      }
+    }
+  };
+  const hasUtc = order.map((a) => !Number.isNaN(startMs(a, false)));
+  sweep(false, () => true);
+  sweep(true, (i, j) => !hasUtc[i] || !hasUtc[j]);
+  return out.map((s) => [...s].sort((a, b) => a - b));
+}
+
 // Splits activities into the ones to keep and the flagged copies (with the activity each copies).
 // A pair is never flagged both ways: an original is never flagged, and a flagged copy is never an original.
 export function splitDuplicates(activities: any[]) {
@@ -141,12 +171,15 @@ export function splitDuplicates(activities: any[]) {
   );
   const flagged = new Map<any, { original: any; reason: string }>();
   const originals = new Set<any>();
-  for (const x of order) {
+  const candidates = overlapCandidates(order);
+  for (let xi = 0; xi < order.length; xi++) {
+    const x = order[xi];
     if (originals.has(x)) continue;
-    // Best original = the candidate that overlaps X most.
+    // Best original = the candidate that overlaps X most (ties: the earliest in `order`).
     let best: any;
     let bestShare = 0;
-    for (const y of order) {
+    for (const yi of candidates[xi]) {
+      const y = order[yi];
       if (flagged.has(y) || !isProbableDuplicate(x, y)) continue;
       const share = overlapShare(x, y);
       if (share > bestShare) { best = y; bestShare = share; }

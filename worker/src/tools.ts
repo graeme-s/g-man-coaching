@@ -9,6 +9,7 @@ import { asOf, toLocalTimestamp } from "./time";
 import { getActivityData, getSegments, summariseActivity } from "./activity";
 import { settingsFromActivities } from "./settings";
 import { getReadiness } from "./readiness";
+import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
 export const DEFAULT_DAYS = 14;
@@ -183,18 +184,22 @@ export const listInput = {
     .max(MAX_DAYS)
     .default(DEFAULT_DAYS)
     .describe(`How many days back to look (default ${DEFAULT_DAYS}, max ${MAX_DAYS})`),
+  type: z.union([z.string(), z.array(z.string())]).optional().describe(
+    'Only this activity type, exactly as intervals.icu names it, case-insensitive, e.g. "Ride", "VirtualRide", "Run"; or a list of types',
+  ),
   include_duplicates: z.boolean().optional().describe("true = also list probable duplicates (default false: they are left out)"),
 };
 
 const point = z.object({ date: z.string(), value: z.number().optional() });
 const metricTrend = z.object({
   series: z.array(point).describe("Daily values, oldest first; a day with no data has no `value`"),
-  rolling7: z.array(point).optional().describe("7-day rolling average (only weight, hrv, restingHR, sleepSecs)"),
+  rolling7: z.array(point).optional().describe("7-day rolling average (only weight, hrv, restingHR, sleepSecs, steps)"),
   current: z.number().optional().describe("Latest value; omitted if no data"),
   avg7: z.number().optional().describe("Latest 7-day average"),
   change7d: z.number().optional().describe("Change over 7 days, same unit as the metric"),
   change28d: z.number().optional().describe("Change over 28 days, same unit as the metric"),
   direction: z.enum(["up", "down", "flat"]).optional().describe("28-day direction; flat = within the metric's threshold; omitted if not enough data"),
+  source: z.string().optional().describe("eftp only: where the values came from; activities.icu_rolling_ftp normally, or a FALLBACK note"),
   zone: formZoneSchema.optional().describe("form and form_pct only: band of the latest day, read as % of CTL or absolute points per FORM_BAND_MODE"),
 });
 
@@ -215,6 +220,34 @@ export const trendsOutput = {
   from: z.string().describe("YYYY-MM-DD"),
   to: z.string().describe("YYYY-MM-DD"),
   metrics: z.record(z.string(), metricTrend).describe("One entry per requested metric"),
+};
+
+export const weeklyInput = {
+  weeks: z.number().int().min(1).max(MAX_WEEKS).optional().describe(`How many ISO weeks (Monday to Sunday), the current one included (default ${DEFAULT_WEEKS}, max ${MAX_WEEKS})`),
+  target: z.number().min(0).optional().describe(`Sessions per week to count as a hit (default ${DEFAULT_TARGET})`),
+};
+
+const sportTotals = z.object({ hours: z.number(), distance_km: z.number(), load: z.number().describe("icu_training_load") });
+const weekSchema = z.object({
+  week_start: z.string().describe("Monday, YYYY-MM-DD"),
+  in_progress: z.boolean().describe("true for the current week, which is not finished"),
+  sessions: z.number().describe("Rides + runs + strength sessions of 15+ min; duplicates and walks excluded"),
+  target: z.number(),
+  hit: z.boolean().describe("sessions >= target"),
+  counts_by_type: z.record(z.string(), z.number()).optional().describe("All non-duplicate activities by intervals.icu type, walks and short strength included; omitted for an empty week"),
+  by_sport: z.object({ ride: sportTotals, run: sportTotals, strength: sportTotals }).describe("Counted sessions only"),
+  strength_sessions: z.number().describe("Strength sessions of 15+ min"),
+  time_in_zone: z.object({
+    power_secs: z.array(z.number()).optional().describe("Seconds in power zones 1.. (indoor rides, i.e. rides with a power stream); omitted if none"),
+    hr_secs: z.array(z.number()).optional().describe("Seconds in HR zones 1.. (outdoor rides and runs); omitted if none"),
+  }).optional().describe("Omitted when the week has no zone time"),
+});
+export const weeklyOutput = {
+  as_of: AS_OF,
+  target: z.number(),
+  current_streak: z.number().describe("Completed weeks in a row that hit the target, plus the in-progress week if it has already hit"),
+  this_week: z.object({ sessions: z.number(), target: z.number(), remaining: z.number() }),
+  weeks: z.array(weekSchema).describe("Oldest first; every week is present, with zeros when empty"),
 };
 
 export const toolDescriptions = {
@@ -247,24 +280,37 @@ export const toolDescriptions = {
   list_activities:
     `List activities for the last N days (default ${DEFAULT_DAYS}, max ${MAX_DAYS}), newest first. ` +
     "Probable duplicates (e.g. a HealthFit copy of a Zwift or Garmin ride) are left out unless include_duplicates is true. " +
+    'Optional `type` keeps only that intervals.icu activity type (exact name, case-insensitive, e.g. "Ride", "VirtualRide", "Run"; a list of types also works). ' +
     GLOSSARY,
+  get_weekly_summary:
+    `Consistency per ISO week (Monday to Sunday, Europe/London) for the last N weeks (default ${DEFAULT_WEEKS}, max ${MAX_WEEKS}), oldest first; the current week is included with in_progress true. ` +
+    `Optional target = sessions per week that count as a hit (default ${DEFAULT_TARGET}). ` +
+    "SESSION COUNT RULES (report them this way): a session is a ride (Ride, VirtualRide, GravelRide etc.), a run (Run, VirtualRun, TrailRun; parkrun is a run) " +
+    "or a strength session (type WeightTraining) of 15 minutes or more. Walks and hikes do NOT count, a strength session under 15 minutes does NOT count, and flagged duplicates (e.g. HealthFit copies) are left out of everything. " +
+    "counts_by_type lists every non-duplicate activity by type, including the ones that do not count. " +
+    "Per week: week_start, sessions, target, hit (sessions >= target), by_sport {ride, run, strength} each with hours, distance_km and load (icu_training_load; counted sessions only), strength_sessions, " +
+    "and time_in_zone: power_secs (seconds in power zones 1.., indoor rides) and hr_secs (seconds in HR zones 1.., outdoor rides and runs). " +
+    "Indoor or outdoor is decided from the recording's streams only: a ride with a power (watts) stream is indoor, because the athlete has no outdoor power meter (Zwift rides also carry a virtual latlng stream, so GPS can't be used); the type name and trainer flag are never used. " +
+    "Empty weeks are present with zeros. current_streak = completed weeks in a row (most recent first) that hit the target; the in-progress week adds 1 only once it has hit, and a week still short of target does not break the streak. " +
+    "this_week = {sessions, target, remaining}. The streak can only look back as far as the weeks requested, so ask for more weeks for a long streak. " + GLOSSARY,
   get_trends:
     `Direction of travel over the last N days (default ${DEFAULT_TREND_DAYS}, max ${MAX_TREND_DAYS}) for the chosen metrics (default: all). ` +
     "Metrics: weight (kg), hrv (ms), restingHR (bpm), sleepSecs (seconds), eftp (W, estimated FTP), " +
-    "ctl (fitness), atl (fatigue), form (CTL - ATL in points, so negative = tired, positive = fresh), form_pct ((CTL - ATL) / CTL * 100; form as a percentage of fitness). " +
+    "ctl (fitness), atl (fatigue), ramp (rampRate: CTL points per week), steps (per day), form (CTL - ATL in points, so negative = tired, positive = fresh), form_pct ((CTL - ATL) / CTL * 100; form as a percentage of fitness). " +
     "form and form_pct also carry zone for the latest day (transition, fresh, grey, optimal, high_risk), read as percent of CTL or points per the worker's FORM_BAND_MODE (default percent). " +
-    "weight, hrv, restingHR and sleepSecs are noisy, so they also include rolling7 (a 7-day rolling average; needs at least 4 days of data) next to the raw daily series. " +
+    "weight, hrv, restingHR, sleepSecs and steps are noisy, so they also include rolling7 (a 7-day rolling average; needs at least 4 days of data) next to the raw daily series. " +
     "ctl and atl are already smoothed by intervals.icu (42-day and 7-day weighting), so they are raw daily values with no extra smoothing. " +
     "eftp is a step series: it only changes occasionally, so days without a new value repeat the last known one. " +
+    "eftp comes from the activities' icu_rolling_ftp (latest non-duplicate Ride or VirtualRide of each day); `source` says so, or flags the wellness sportInfo fallback. " +
     "A day with no data has no value (never 0). " +
     "Per metric: current (latest value), avg7 (latest 7-day average), change7d and change28d (current vs 7 / 28 days earlier; for the noisy metrics this compares 7-day averages), " +
     "and direction: up, down or flat, based on change28d. flat means the change is inside a small per-metric threshold " +
-    "(weight 0.5 kg, hrv 3 ms, restingHR 2 bpm, sleepSecs 20 minutes, eftp 2%, ctl 3, atl 5, form 5 points, form_pct 5 percentage points), so it is not a real trend. " +
+    "(weight 0.5 kg, hrv 3 ms, restingHR 2 bpm, sleepSecs 20 minutes, eftp 2%, ctl 3, atl 5, form 5 points, form_pct 5 percentage points, ramp 1 CTL point/week, steps 1,000/day on the 7-day average), so it is not a real trend. " +
     "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " + GLOSSARY,
 };
 
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.
-const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates"]);
+const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks"]);
 
 // Wrap a result as an MCP tool response: structured data plus the same JSON as text.
 // Adds as_of (local time) and strips empty fields with the one shared helper (clean.ts).
@@ -347,7 +393,7 @@ export async function activityTool(
 
 export async function listActivitiesTool(
   env: IntervalsEnv,
-  args: { days?: number; include_duplicates?: boolean },
+  args: { days?: number; type?: string | string[]; include_duplicates?: boolean },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
@@ -358,9 +404,12 @@ export async function listActivitiesTool(
     const data = await getActivities(env, from, to, fetchFn);
     if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
     const { kept, duplicates } = args.include_duplicates ? { kept: data, duplicates: [] } : splitDuplicates(data);
+    // Duplicates are found on the full list first (a copy can carry a different type), then the type filter applies.
+    const wanted = (Array.isArray(args.type) ? args.type : args.type ? [args.type] : []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+    const shown = wanted.length ? kept.filter((a: any) => wanted.includes(String(a?.type ?? "").toLowerCase())) : kept;
     return ok(env, now, {
-      days, from, to, count: kept.length, duplicates_excluded: duplicates.length,
-      activities: sortNewestFirst(kept).map(toolActivity),
+      days, from, to, count: shown.length, duplicates_excluded: duplicates.length,
+      activities: sortNewestFirst(shown).map(toolActivity),
     });
   } catch (err) {
     return fail(err);
@@ -376,6 +425,19 @@ export async function trendsTool(
 ) {
   try {
     return ok(env, now, await getTrends(env, args, now, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function weeklyTool(
+  env: IntervalsEnv,
+  args: { weeks?: number; target?: number },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+) {
+  try {
+    return ok(env, now, await getWeeklySummary(env, args, now, fetchFn));
   } catch (err) {
     return fail(err);
   }

@@ -2,6 +2,7 @@
 // The maths is in small pure functions (easy to test); getTrends() does the one intervals.icu call.
 import {
   HRV_FIELDS,
+  getActivities,
   type FetchFn,
   type IntervalsEnv,
   getWellnessRange,
@@ -9,6 +10,7 @@ import {
   shiftDate,
   todayFor,
 } from "./intervals";
+import { splitDuplicates } from "./duplicates";
 import { type FormMode, type FormZone, formPercent, parseFormMode, zoneFor } from "./form";
 
 export const DEFAULT_TREND_DAYS = 90;
@@ -22,8 +24,12 @@ const CACHE_SECONDS = 60 * 60; // responses are cached for 1 hour
 //   weight, restingHR, sleepSecs, ctl, atl: assumed to be wellness fields with these exact names.
 //   hrv: HRV_FIELDS from intervals.ts (hrv, then hrv4TrainingHRV, then hrvSDNN), shared with the snapshot.
 //   form: not an intervals.icu field; computed as ctl - atl. form_pct = (ctl - atl) / ctl * 100 (see form.ts).
-//   eftp: assumed to be inside the wellness `sportInfo` array, entries like { type, eftp }.
-//         We prefer the entry with type "Ride", otherwise the first entry with a numeric eftp.
+//   ramp: wellness `rampRate` (CTL points per week).
+//   steps: wellness `steps` (also shown in the snapshot).
+//   eftp: CONFIRMED by the coach (30 Nov 2026): the activity field `icu_rolling_ftp` (matches the 248 W shown in
+//         intervals.icu). Source = the latest non-duplicate cycling activity (type Ride or VirtualRide) of each day.
+//         FALLBACK only when no activity in the window has it: the wellness `sportInfo` array (entries like
+//         { type, eftp }; ASSUMPTION, never seen in real data). We prefer type "Ride", else the first numeric eftp.
 // ---------------------------------------------------------------------------------------------
 export const FIELDS = {
   weight: ["weight"],
@@ -32,17 +38,23 @@ export const FIELDS = {
   hrv: HRV_FIELDS, // tried in order
   ctl: ["ctl"],
   atl: ["atl"],
+  ramp: ["rampRate"],
+  steps: ["steps"],
 } as const;
 const EFTP_PREFERRED_TYPE = "Ride";
+// Activity side of eFTP (see table above).
+export const EFTP_ACTIVITY = { field: "icu_rolling_ftp", types: ["Ride", "VirtualRide"], date: "start_date_local" } as const;
+export const EFTP_SOURCE_ACTIVITIES = "activities.icu_rolling_ftp";
+export const EFTP_SOURCE_FALLBACK = "FALLBACK wellness.sportInfo (no activity had icu_rolling_ftp)";
 
-export const METRICS = ["weight", "hrv", "restingHR", "sleepSecs", "eftp", "ctl", "atl", "form", "form_pct"] as const;
+export const METRICS = ["weight", "hrv", "restingHR", "sleepSecs", "eftp", "ctl", "atl", "form", "form_pct", "ramp", "steps"] as const;
 export type Metric = (typeof METRICS)[number];
 
 // Metrics that are noisy day to day, so they also get a 7-day rolling average.
-export const ROLLING_METRICS: readonly Metric[] = ["weight", "hrv", "restingHR", "sleepSecs"];
+export const ROLLING_METRICS: readonly Metric[] = ["weight", "hrv", "restingHR", "sleepSecs", "steps"];
 
 // How far change28d may move before direction stops being "flat". Tune here.
-// Units: weight kg, hrv ms, restingHR bpm, sleepSecs seconds, ctl/atl/form points.
+// Units: weight kg, hrv ms, restingHR bpm, sleepSecs seconds, ctl/atl/form points, ramp CTL points/week, steps per day (7-day average).
 // eftp is different: its threshold is relative (0.02 = 2% of the value 28 days ago).
 export const FLAT_THRESHOLDS: Record<Metric, { amount: number; relative?: boolean }> = {
   weight: { amount: 0.5 },
@@ -54,6 +66,8 @@ export const FLAT_THRESHOLDS: Record<Metric, { amount: number; relative?: boolea
   atl: { amount: 5 },
   form: { amount: 5 },
   form_pct: { amount: 5 }, // percentage points
+  ramp: { amount: 1 }, // CTL points per week (confirmed by the coach)
+  steps: { amount: 1000 }, // steps per day, compared on the 7-day average (confirmed by the coach)
 };
 
 const MIN_ROLLING_VALUES = 4; // a 7-day average needs at least 4 days of data
@@ -62,13 +76,14 @@ export type Point = { date: string; value: number | null };
 export type Direction = "up" | "down" | "flat";
 export interface MetricTrend {
   series: Point[];
-  rolling7?: Point[]; // only for weight, hrv, restingHR, sleepSecs
+  rolling7?: Point[]; // only for weight, hrv, restingHR, sleepSecs, steps
   current: number | null;
   avg7: number | null;
   change7d: number | null;
   change28d: number | null;
   direction: Direction | null;
   zone?: FormZone | null; // form and form_pct only: band of the latest day, under FORM_BAND_MODE
+  source?: string; // eftp only: where the values came from (activities, or the sportInfo fallback)
 }
 export interface TrendsResult {
   days: number;
@@ -149,6 +164,24 @@ export function extractEftp(sportInfo: unknown): number | null {
   return pick ? (pick.eftp as number) : null;
 }
 
+// eFTP per day from activities: the latest non-duplicate cycling activity of each day wins.
+// Returns one value per date (null where the day has no cycling activity), plus whether any value was found.
+export function eftpFromActivities(activities: any[], dates: string[]): { values: (number | null)[]; found: boolean } {
+  const { kept } = splitDuplicates(activities);
+  const best = new Map<string, { start: string; value: number }>(); // date -> latest activity that day
+  for (const a of kept) {
+    const value = asNum(a?.[EFTP_ACTIVITY.field]);
+    const start = a?.[EFTP_ACTIVITY.date];
+    if (value === null || typeof start !== "string") continue;
+    if (!(EFTP_ACTIVITY.types as readonly string[]).includes(String(a.type))) continue;
+    const day = start.slice(0, 10);
+    const cur = best.get(day);
+    if (!cur || start > cur.start) best.set(day, { start, value });
+  }
+  const values = dates.map((d) => best.get(d)?.value ?? null);
+  return { values, found: values.some((v) => v !== null) };
+}
+
 // Build one metric's output from its daily values (oldest first). `padding` = number of leading
 // days that are only there to warm up the rolling average and are not returned.
 export function buildMetric(metric: Metric, dates: string[], raw: (number | null)[], padding: number): MetricTrend {
@@ -196,7 +229,7 @@ export const clampDays = (d: unknown) => {
 
 // Turn raw wellness records into trends. `now` and the records are passed in, so this is easy to test.
 // Dates are counted back from "today" in the athlete's timezone.
-export function computeTrends(records: any[], days: number, metrics: Metric[], now: Date, timeZone?: string, mode: FormMode = "percent"): TrendsResult {
+export function computeTrends(records: any[], days: number, metrics: Metric[], now: Date, timeZone?: string, mode: FormMode = "percent", activities: any[] | null = null): TrendsResult {
   const PAD = 7; // extra days before the window so the first rolling averages are valid
   const dates: string[] = [];
   const today = localDate(now, timeZone);
@@ -215,15 +248,22 @@ export function computeTrends(records: any[], days: number, metrics: Metric[], n
     ctl: daily((r) => firstNumber(r, FIELDS.ctl)),
     atl: daily((r) => firstNumber(r, FIELDS.atl)),
     eftp: daily((r) => extractEftp(r.sportInfo)),
+    ramp: daily((r) => firstNumber(r, FIELDS.ramp)),
+    steps: daily((r) => firstNumber(r, FIELDS.steps)),
     form: [],
     form_pct: [],
   };
+  // eFTP: from activities when any has a value, otherwise the sportInfo fallback (flagged in `source`).
+  const fromActivities = Array.isArray(activities) ? eftpFromActivities(activities, dates) : null;
+  const eftpFromActs = !!fromActivities?.found;
+  if (fromActivities?.found) raw.eftp = fromActivities.values;
   raw.form = raw.ctl.map((c, i) => computeForm(c, raw.atl[i]));
   raw.form_pct = raw.ctl.map((c, i) => formPercent(c, raw.atl[i]));
 
   const result: TrendsResult = { days, from: dates[PAD], to: dates[dates.length - 1], metrics: {} };
   for (const m of metrics) {
     result.metrics[m] = buildMetric(m, dates, raw[m], PAD);
+    if (m === "eftp") result.metrics[m]!.source = eftpFromActs ? EFTP_SOURCE_ACTIVITIES : EFTP_SOURCE_FALLBACK;
     if (m === "form" || m === "form_pct") {
       // Zone of the latest day that has both CTL and ATL, read as % of CTL or absolute points per `mode`.
       let i = raw.form.length - 1;
@@ -239,7 +279,7 @@ export function computeTrends(records: any[], days: number, metrics: Metric[], n
 // Where cached responses live. null (tests) switches caching off.
 type CacheLike = Pick<Cache, "match" | "put"> | null;
 
-// Fetch wellness for the window (one call) and compute the trends. Cached for 1 hour in the
+// Fetch wellness for the window (one call; plus one activities call when eftp is asked for, in parallel) and compute the trends. Cached for 1 hour in the
 // Workers Cache API (not KV: KV has a tight free daily write limit).
 export async function getTrends(
   env: IntervalsEnv,
@@ -258,9 +298,13 @@ export async function getTrends(
 
   const today = todayFor(env, now);
   const oldest = shiftDate(today, -(days - 1 + 7));
-  const records = await getWellnessRange(env, oldest, today, fetchFn);
+  const [records, activities] = await Promise.all([
+    getWellnessRange(env, oldest, today, fetchFn),
+    metrics.includes("eftp") ? getActivities(env, oldest, today, fetchFn) : Promise.resolve(null),
+  ]);
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
-  const result = computeTrends(records, days, metrics, now, env.TIMEZONE || undefined, mode);
+  if (activities !== null && !Array.isArray(activities)) throw new Error("Unexpected response from intervals.icu");
+  const result = computeTrends(records, days, metrics, now, env.TIMEZONE || undefined, mode, activities);
 
   await cache?.put(
     key,
