@@ -62,6 +62,15 @@ describe("get_latest_activity", () => {
     expectValid(res, latestOutput);
     expect(res.structuredContent.activity.name).toBe("Morning Run");
   });
+  it("returns the newest activity even when listed oldest first", async () => {
+    const res: any = await latestActivityTool(fakeEnv, fake({ acts: [...activities].reverse() }).fn, NOW);
+    expect(res.structuredContent.activity.name).toBe("Morning Run");
+  });
+  it("reports an intervals.icu error status as isError", async () => {
+    const res: any = await latestActivityTool(fakeEnv, async () => new Response("x", { status: 500 }), NOW);
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toContain("intervals.icu returned 500");
+  });
   it("returns {activity: null} when there are none", async () => {
     const res: any = await latestActivityTool(fakeEnv, fake({ acts: [] }).fn, NOW);
     expectValid(res, latestOutput);
@@ -79,6 +88,21 @@ describe("list_activities", () => {
       date: "2026-06-14", movingTimeSecs: 1800, distanceMetres: 5000, avgHR: 150,
     });
     expect(f.urls[0]).toContain("oldest=2026-06-01&newest=2026-06-15");
+  });
+  it("lists newest first, with missing fields as null", async () => {
+    const res: any = await listActivitiesTool(fakeEnv, {}, fake({ acts: [...activities].reverse() }).fn, NOW);
+    expectValid(res, listOutput);
+    expect(res.structuredContent.activities.map((a: any) => a.date)).toEqual(["2026-06-14", "2026-06-10"]);
+    expect(res.structuredContent.activities[1].avgHR).toBeNull();
+  });
+  it("uses the athlete's timezone for the window (23:30 UTC in summer is the next day)", async () => {
+    const res: any = await listActivitiesTool(fakeEnv, { days: 7 }, fake().fn, new Date("2026-06-15T23:30:00Z"));
+    expect(res.structuredContent).toMatchObject({ from: "2026-06-09", to: "2026-06-16" });
+  });
+  it("reports an intervals.icu error status as isError", async () => {
+    const res: any = await listActivitiesTool(fakeEnv, {}, async () => new Response("x", { status: 401 }), NOW);
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toContain("intervals.icu returned 401");
   });
   it("uses the days argument and caps it at 90", async () => {
     const res: any = await listActivitiesTool(fakeEnv, { days: 500 }, fake().fn, NOW);

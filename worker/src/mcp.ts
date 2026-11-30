@@ -11,6 +11,9 @@ import {
   snapshotOutput,
   snapshotTool,
   toolDescriptions,
+  trendsInput,
+  trendsOutput,
+  trendsTool,
 } from "./tools";
 
 export class GManMCP extends McpAgent<Env> {
@@ -39,6 +42,16 @@ export class GManMCP extends McpAgent<Env> {
         annotations: readOnly,
       },
       (args) => listActivitiesTool(this.env, args),
+    );
+    this.server.registerTool(
+      "get_trends",
+      {
+        description: toolDescriptions.get_trends,
+        inputSchema: trendsInput,
+        outputSchema: trendsOutput,
+        annotations: readOnly,
+      },
+      (args) => trendsTool(this.env, args),
     );
   }
 }

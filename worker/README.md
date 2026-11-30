@@ -1,6 +1,6 @@
 # g-man-coaching Worker
 
-Cloudflare Worker (name: `g-man-coaching`) that holds the intervals.icu API key and serve data to the page and to Claude. Provides `GET /health`, CORS, and the data endpoint `GET /?mode=snapshot` / `GET /?mode=latest` (same output as the old Val Town val).
+Cloudflare Worker (name: `g-man-coaching`) that holds the intervals.icu API key and serve data to the page and to Claude. Provides `GET /health`, CORS, the data endpoint `GET /?mode=snapshot` / `GET /?mode=latest` (same output as the old Val Town val), and `GET /?mode=trends`.
 
 ## Local development
 
@@ -12,6 +12,26 @@ npm run dev                      # http://localhost:8787/health
 npm test                         # run the tests
 ```
 
+## Changes from the Val Town version
+
+The Worker first copied the val exactly; issue #14 then fixed these on purpose (all unverified against real intervals.icu data, which could not be reached when written):
+
+- `?mode=latest` and `get_latest_activity` return the activity with the newest start time (`start_date_local`, else `start_date`), not just the first one listed. `recentActivities` and `list_activities` are sorted newest first.
+- HRV tries `hrv`, then `hrv4TrainingHRV`, then `hrvSDNN` (the list `HRV_FIELDS` in `src/intervals.ts`), in both the snapshot and trends.
+- If intervals.icu answers with an error status, the Worker returns 502 `{ "error": "intervals.icu returned <status>" }` (MCP tools return an error). The API key is never included.
+- Missing wellness and activity fields are `null`, not left out.
+- `?mode=latest` with no activities returns 404 `{ "error": "no recent activities" }` (the MCP tool still returns `{ "activity": null }`).
+- "Today" and the date windows use the athlete's timezone: the `TIMEZONE` var in `wrangler.toml` (default `Europe/London`), not UTC.
+- Fitness (CTL/ATL/rampRate) comes from the last day that actually has a `ctl` value (missing counts as no value).
+
+## Trends (`GET /?mode=trends`)
+
+`GET /?mode=trends&days=90&metrics=weight,hrv` returns the direction of travel for weight, hrv, restingHR, sleepSecs, eftp, ctl, atl and form (code: `src/trends.ts`). `days` defaults to 90 and is clamped to 1-365. `metrics` is a comma-separated list (default: all); an unknown name gives 400 `{ "error": ... }`. Same CORS as the other modes.
+
+Per metric: `series` (daily, missing days `null`), `rolling7` (weight, hrv, restingHR, sleepSecs only; needs 4 of 7 days), `current`, `avg7`, `change7d`, `change28d`, and `direction` (`up` / `down` / `flat`, from `change28d` against the thresholds in `FLAT_THRESHOLDS`). eftp is a step series (carries the last value forward); ctl and atl are already smoothed by intervals.icu; form is `ctl - atl`. One intervals.icu wellness call per request; results are cached for 1 hour with the Workers Cache API (not KV).
+
+The intervals.icu field names are listed in one table at the top of `src/trends.ts`. They were not checked against real data, so verify them if a metric comes back empty.
+
 ## MCP server (`/mcp`)
 
 Streamable HTTP MCP endpoint built with the Cloudflare Agents SDK (`McpAgent`, code in `src/mcp.ts`, tools in `src/tools.ts`). Read-only tools; each returns `structuredContent` (with an `outputSchema`) plus the same JSON as text:
@@ -19,6 +39,7 @@ Streamable HTTP MCP endpoint built with the Cloudflare Agents SDK (`McpAgent`, c
 - `get_snapshot`: today's fitness (CTL/ATL/rampRate), wellness and last 14 days of activities.
 - `get_latest_activity`: `{ activity }`, the newest activity in the last 14 days (raw intervals.icu record), or `null`.
 - `list_activities({ days })`: activities for the last `days` days (default 14, max 90).
+- `get_trends({ days?, metrics? })`: the same JSON as `/?mode=trends` (default 90 days, max 365; metrics default to all).
 
 **SECURITY:** `/mcp` requires a valid OAuth token (see Authentication below). Without one it returns 401. There is no on/off flag and no unauthenticated path to the data via MCP.
 
@@ -27,6 +48,8 @@ Try it locally: put the GitHub values in `.dev.vars` (see `.dev.vars.example`; f
 Note: the config needs the `nodejs_compat` flag and a Durable Object binding (`MCP_OBJECT`, class `GManMCP`) with a migration; both are already in `wrangler.toml`.
 
 ## Authentication
+
+To add the connector in Claude and for troubleshooting, see [docs/claude-connector.md](../docs/claude-connector.md).
 
 The MCP endpoint serves personal health data, so it is locked down with OAuth, using `@cloudflare/workers-oauth-provider` (code: `src/index.ts` wiring, `src/auth.ts` login). GitHub is only used to prove who you are.
 

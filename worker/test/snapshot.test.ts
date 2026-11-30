@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import { IntervalsError } from "../src/intervals";
 import { getLatest, getSnapshot } from "../src/snapshot";
 
 // Fixed "now": 2026-06-15 12:00 UTC, so the 14-day window starts 2026-06-01.
@@ -63,9 +64,12 @@ describe("getSnapshot", () => {
     expect(calls[0].headers.Authorization).toBe("Basic " + btoa("API_KEY:k"));
   });
 
-  it("falls back to hrvSDNN when hrv4TrainingHRV is missing", async () => {
-    const { fn } = fakeFetch({ today: { hrvSDNN: 55 } });
-    expect((await getSnapshot(fakeEnv, NOW, fn)).wellness.hrv).toBe(55);
+  it("hrv uses hrv first, then hrv4TrainingHRV, then hrvSDNN", async () => {
+    const hrvOf = async (today: any) => (await getSnapshot(fakeEnv, NOW, fakeFetch({ today }).fn)).wellness.hrv;
+    expect(await hrvOf({ hrv: 80, hrv4TrainingHRV: 70, hrvSDNN: 60 })).toBe(80);
+    expect(await hrvOf({ hrv: null, hrv4TrainingHRV: 70, hrvSDNN: 60 })).toBe(70);
+    expect(await hrvOf({ hrvSDNN: 55 })).toBe(55);
+    expect(await hrvOf({})).toBeNull();
   });
 
   it("falls back to the most recent weight in the 14 days", async () => {
@@ -78,10 +82,51 @@ describe("getSnapshot", () => {
     expect((await getSnapshot(fakeEnv, NOW, fn)).wellness.weight).toBeNull();
   });
 
-  it("missing wellness fields are left out of the JSON (undefined)", async () => {
+  it("missing wellness fields are null, not left out", async () => {
     const { fn } = fakeFetch({ today: {} });
     const s = await getSnapshot(fakeEnv, NOW, fn);
-    expect(JSON.parse(JSON.stringify(s)).wellness).toEqual({ weight: 80.2 });
+    expect(JSON.parse(JSON.stringify(s)).wellness).toEqual({
+      weight: 80.2, restingHR: null, hrv: null, steps: null, sleepSecs: null,
+    });
+  });
+
+  it("latestFitness skips a day where ctl is undefined (missing)", async () => {
+    const { fn } = fakeFetch({ range: [{ id: "a", ctl: 40, atl: 45, rampRate: 1 }, { id: "b", atl: 99 }] });
+    expect((await getSnapshot(fakeEnv, NOW, fn)).fitness).toEqual({ ctl: 40, atl: 45, rampRate: 1 });
+  });
+
+  it("recentActivities are sorted newest first, whatever order the API returns", async () => {
+    const { fn } = fakeFetch({ acts: [...activities].reverse() });
+    const dates = (await getSnapshot(fakeEnv, NOW, fn)).recentActivities.map((a) => a.date);
+    expect(dates).toEqual(["2026-06-14", "2026-06-10"]);
+  });
+
+  it("uses the athlete's timezone for today: 23:30 UTC is already tomorrow in London in summer (BST)", async () => {
+    const { fn, calls } = fakeFetch();
+    const s = await getSnapshot(fakeEnv, new Date("2026-06-15T23:30:00Z"), fn);
+    expect(s.date).toBe("2026-06-16");
+    expect(calls.map((c) => c.url).join(" ")).toContain("wellness/2026-06-16");
+    expect(calls.map((c) => c.url).join(" ")).toContain("oldest=2026-06-02&newest=2026-06-16");
+  });
+
+  it("23:30 UTC in winter (GMT) is still the same day in London", async () => {
+    const { fn } = fakeFetch();
+    expect((await getSnapshot(fakeEnv, new Date("2026-01-15T23:30:00Z"), fn)).date).toBe("2026-01-15");
+  });
+
+  it("TIMEZONE setting is honoured", async () => {
+    const { fn } = fakeFetch();
+    const tzEnv = { ...fakeEnv, TIMEZONE: "Pacific/Auckland" }; // UTC+12 in June
+    expect((await getSnapshot(tzEnv, new Date("2026-06-15T13:00:00Z"), fn)).date).toBe("2026-06-16");
+  });
+
+  it("a non-OK response from intervals.icu throws an error with the status only", async () => {
+    const fn = async () => new Response("denied", { status: 401 });
+    const err: any = await getSnapshot(fakeEnv, NOW, fn).catch((e) => e);
+    expect(err).toBeInstanceOf(IntervalsError);
+    expect(err.status).toBe(401);
+    expect(err.message).toBe("intervals.icu returned 401");
+    expect(err.message).not.toContain("k");
   });
 
   it("latestFitness is the last day whose ctl is not null", async () => {
@@ -101,17 +146,18 @@ describe("getSnapshot", () => {
     expect(s.recentActivities).toEqual([]);
   });
 
-  it("activity with missing fields maps to undefined", async () => {
+  it("activity with missing fields maps to null", async () => {
     const { fn } = fakeFetch();
     const a = (await getSnapshot(fakeEnv, NOW, fn)).recentActivities[1];
     expect(a.date).toBe("2026-06-10");
-    expect(a.avgHR).toBeUndefined();
-    expect(a.hrZoneTimes).toBeUndefined();
+    expect(a.avgHR).toBeNull();
+    expect(a.hrZoneTimes).toBeNull();
+    expect(a.calories).toBeNull();
   });
 
-  it("activity with no start date gets undefined date", async () => {
+  it("activity with no start date gets a null date", async () => {
     const { fn } = fakeFetch({ acts: [{ name: "x" }] });
-    expect((await getSnapshot(fakeEnv, NOW, fn)).recentActivities[0].date).toBeUndefined();
+    expect((await getSnapshot(fakeEnv, NOW, fn)).recentActivities[0].date).toBeNull();
   });
 
   it("rejects when the network fails", async () => {
@@ -121,7 +167,15 @@ describe("getSnapshot", () => {
 });
 
 describe("getLatest", () => {
-  it("returns the first activity, raw", async () => {
+  it("returns the newest activity even when the API lists oldest first", async () => {
+    const { fn } = fakeFetch({ acts: [...activities].reverse() });
+    expect(await getLatest(fakeEnv, NOW, fn)).toEqual(activities[0]);
+  });
+  it("falls back to start_date when start_date_local is missing", async () => {
+    const acts = [{ name: "old", start_date: "2026-06-03T10:00:00Z" }, { name: "new", start_date: "2026-06-12T10:00:00Z" }];
+    expect((await getLatest(fakeEnv, NOW, fakeFetch({ acts }).fn))?.name).toBe("new");
+  });
+  it("returns the newest activity, raw", async () => {
     const { fn, calls } = fakeFetch();
     expect(await getLatest(fakeEnv, NOW, fn)).toEqual(activities[0]);
     expect(calls).toHaveLength(1);
@@ -131,9 +185,9 @@ describe("getLatest", () => {
     const { fn } = fakeFetch({ acts: [] });
     expect(await getLatest(fakeEnv, NOW, fn)).toBeUndefined();
   });
-  it("passes through a non-array response", async () => {
+  it("throws on a non-array response", async () => {
     const { fn } = fakeFetch({ acts: { error: "nope" } });
-    expect(await getLatest(fakeEnv, NOW, fn)).toEqual({ error: "nope" });
+    await expect(getLatest(fakeEnv, NOW, fn)).rejects.toThrow("Unexpected response");
   });
 });
 
@@ -162,11 +216,27 @@ describe("GET / routes", () => {
     expect(await res.json()).toEqual(activities[0]);
   });
 
-  it("mode=latest with no activities gives an empty 200 body", async () => {
+  it("mode=latest returns the newest activity even when listed oldest first", async () => {
+    mockNetwork({ acts: [...activities].reverse() });
+    expect(await (await call("/?mode=latest")).json()).toEqual(activities[0]);
+  });
+
+  it("mode=latest with no activities gives 404 {error}", async () => {
     mockNetwork({ acts: [] });
     const res = await call("/?mode=latest");
-    expect(res.status).toBe(200);
-    expect(await res.text()).toBe("");
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "no recent activities" });
+  });
+
+  it("an intervals.icu error status gives 502, without leaking the key", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("nope", { status: 401 }));
+    for (const mode of ["snapshot", "latest", "trends"]) {
+      const res = await call(`/?mode=${mode}`);
+      expect(res.status).toBe(502);
+      const text = await res.text();
+      expect(JSON.parse(text)).toEqual({ error: "intervals.icu returned 401" });
+      expect(text).not.toContain("Basic");
+    }
   });
 
   it("missing or bad mode returns 400", async () => {
@@ -182,5 +252,18 @@ describe("GET / routes", () => {
     const res = await call("/?mode=snapshot");
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "network down" });
+  });
+});
+
+describe("today's wellness missing", () => {
+  it("treats a 404 for today's wellness as an empty day, not an error", async () => {
+    const fetchFn = async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (/wellness\/\d{4}-\d{2}-\d{2}$/.test(u)) return new Response("not found", { status: 404 });
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const snap = await getSnapshot(fakeEnv as any, NOW, fetchFn as any);
+    expect(snap.wellness.weight).toBeNull();
+    expect(snap.wellness.hrv).toBeNull();
   });
 });

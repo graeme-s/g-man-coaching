@@ -4,6 +4,8 @@
 
 Page to display intervals.icu data for Claude
 
+To use the data from Claude directly (including the phone app), see [docs/claude-connector.md](docs/claude-connector.md).
+
 ## How changes reach production
 
 The `main` branch is production, so nothing is committed to it directly.

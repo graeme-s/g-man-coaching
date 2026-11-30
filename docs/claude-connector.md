@@ -1,0 +1,84 @@
+# Claude connector: G Man Coaching
+
+This lets Claude (website, Mac app and phone app) read your intervals.icu data directly, by calling the Worker's MCP server. No copy and paste needed.
+
+- Worker: `https://g-man-coaching.graemeshaw.workers.dev`
+- MCP URL: `https://g-man-coaching.graemeshaw.workers.dev/mcp`
+- Connector name: **G Man Coaching** (keep this exact name; the live dashboard in #11 will use it)
+
+## Set-up
+
+Do this once, on the claude.ai website.
+
+1. Go to **Settings → Connectors → Add custom connector**.
+2. Name: **G Man Coaching**. URL: the MCP URL above.
+3. In the dialog, keep the detected defaults:
+   - Authentication: **Sign in now**
+   - OAuth client: **Register automatically** (dynamic client registration)
+4. Do not choose "Use Claude's published identity" (the Worker has that option switched off) or "Use your own OAuth client". The GitHub OAuth app's client ID and secret live only in Cloudflare Worker secrets; you never enter them in Claude.
+5. Click **Add**, then **Connect**. You will see:
+   1. The Worker's consent page. Click **Allow**.
+   2. The GitHub sign-in.
+   3. A redirect back to Claude, with the connector shown as connected.
+
+Only the GitHub login `graeme-s` (`ALLOWED_GITHUB_LOGIN` in `worker/wrangler.toml`) is accepted. Any other account sees "Not authorised" and gets no access.
+
+Once added, the connector syncs to the phone and Mac apps. Enable it per chat (the tools/connectors menu in the chat) before asking questions.
+
+## Tools
+
+All tools are read-only and return data from intervals.icu.
+
+| Tool | What it does |
+| --- | --- |
+| `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities. |
+| `get_latest_activity` | The most recent activity from the last 14 days, or nothing if there is none. |
+| `list_activities` | Activities for the last `days` days (1 to 90, default 14). |
+| `get_trends` | Direction of travel for weight, HRV, resting HR, sleep, eFTP, fitness (CTL), fatigue (ATL) and form over the last `days` days (1 to 365, default 90). Optional `metrics` list. |
+
+## Example prompts
+
+- "How's my form today?"
+- "Summarise my last 2 weeks of training."
+- "What did I do in my last activity and how hard was it?"
+- "How are my weight and HRV trending over the last 3 months?"
+- "Is my fitness going up or down, and am I getting more tired?"
+- "Has my eFTP changed this year?"
+
+## Re-authorising
+
+Remove the connector in Settings → Connectors and add it again. To cut off access completely, also revoke the GitHub OAuth app at GitHub → Settings → Applications.
+
+## Troubleshooting
+
+### "Couldn't register with G Man Coaching's sign-in service"
+
+Usually the Worker returns Cloudflare `error code: 1101`, and the Worker log says `KV put() limit exceeded for the day`.
+
+- Cause: the Cloudflare free plan allows 1,000 KV writes per day across the whole account (shared with your other Workers). The limit resets at 00:00 UTC. Registering a client needs a KV write.
+- Check: Cloudflare dashboard → Workers & Pages → g-man-coaching → Logs.
+- Fix: reduce KV writes from other Workers, wait for the reset, or move to the Workers Paid plan.
+
+To test registration directly (expect HTTP `201`):
+
+```
+curl -s -i -X POST https://g-man-coaching.graemeshaw.workers.dev/register \
+  -H "Content-Type: application/json" \
+  -d '{"client_name":"test","redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"token_endpoint_auth_method":"none"}'
+```
+
+### Blank page when visiting `/mcp` in a browser
+
+Expected. Without a token the endpoint returns 401 with no body.
+
+### "Not authorised" after the GitHub sign-in
+
+You signed in with a GitHub account other than `graeme-s`. Sign out of GitHub (or use the right browser profile) and connect again.
+
+### redirect_uri mismatch at GitHub
+
+The GitHub OAuth App's Authorization callback URL must be exactly `https://g-man-coaching.graemeshaw.workers.dev/callback`.
+
+## Live dashboard (coming in #11)
+
+To follow.

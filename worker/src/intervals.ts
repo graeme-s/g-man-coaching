@@ -3,6 +3,21 @@
 export interface IntervalsEnv {
   INTERVALS_API_KEY: string;
   INTERVALS_ATHLETE_ID: string;
+  // Athlete's timezone for working out "today" (optional; defaults to Europe/London).
+  TIMEZONE?: string;
+}
+
+// HRV field names in wellness records, in priority order. Used by BOTH the snapshot and trends,
+// so the page and Claude's trends always show the same HRV. (Issue #14: field names not yet
+// confirmed against real data; change the order or names here if the HRV tile is empty.)
+export const HRV_FIELDS = ["hrv", "hrv4TrainingHRV", "hrvSDNN"] as const;
+
+// Thrown when intervals.icu answers with an error status (401, 500...). Carries only the
+// status code: never the URL, API key or auth header.
+export class IntervalsError extends Error {
+  constructor(public status: number) {
+    super(`intervals.icu returned ${status}`);
+  }
 }
 
 // The fetch function type, so tests can pass in a fake instead of calling the network.
@@ -19,7 +34,7 @@ function authHeaders(env: IntervalsEnv): Record<string, string> {
 }
 
 // GET a path under /athlete/<id>/ and return the parsed JSON.
-// Like the original val, this does not check the HTTP status: whatever JSON comes back is returned.
+// A non-OK HTTP status throws an IntervalsError (the val used to ignore it and return blank data).
 export async function intervalsGet(
   env: IntervalsEnv,
   path: string,
@@ -28,6 +43,7 @@ export async function intervalsGet(
   const res = await fetchFn(`${BASE}/athlete/${env.INTERVALS_ATHLETE_ID}/${path}`, {
     headers: authHeaders(env),
   });
+  if (!res.ok) throw new IntervalsError(res.status);
   return res.json();
 }
 
@@ -36,9 +52,38 @@ export function isoDate(d: Date): string {
   return d.toISOString().split("T")[0];
 }
 
+export const DEFAULT_TIMEZONE = "Europe/London";
+
+// The calendar date (YYYY-MM-DD) of a moment in the athlete's timezone.
+// Near midnight this can differ from the UTC date (e.g. 23:30 UTC in summer is already tomorrow in London).
+export function localDate(now: Date, timeZone: string = DEFAULT_TIMEZONE): string {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" })
+    .formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)!.value;
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+// Today in the athlete's timezone, from the env setting.
+export const todayFor = (env: IntervalsEnv, now: Date) => localDate(now, env.TIMEZONE || DEFAULT_TIMEZONE);
+
+// Move a YYYY-MM-DD date by a number of whole days (calendar maths, so no daylight-saving surprises).
+export function shiftDate(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return isoDate(d);
+}
+
 // Wellness record for one day.
-export const getWellnessDay = (env: IntervalsEnv, date: string, f?: FetchFn) =>
-  intervalsGet(env, `wellness/${date}`, f);
+// If there is no record yet for that day (e.g. early morning), intervals.icu may answer 404:
+// treat that as an empty day, not an error, so the page still loads.
+export async function getWellnessDay(env: IntervalsEnv, date: string, f?: FetchFn): Promise<any> {
+  try {
+    return await intervalsGet(env, `wellness/${date}`, f);
+  } catch (err) {
+    if (err instanceof IntervalsError && err.status === 404) return {};
+    throw err;
+  }
+}
 
 // Wellness records for a date range (inclusive).
 export const getWellnessRange = (env: IntervalsEnv, oldest: string, newest: string, f?: FetchFn) =>

@@ -73,7 +73,8 @@ h1{font-size:18px;font-weight:600}.sub{font-size:13px;color:var(--t3);margin-bot
 </div>
 <div id="err" class="status err" style="display:none"></div>
 <script>
-const B='https://bigg--95f23416724511f1b4ca1607ee4eb77e.web.val.run';
+// Rollback (temporary until #13): const B='https://bigg--95f23416724511f1b4ca1607ee4eb77e.web.val.run';
+const B='https://g-man-coaching.graemeshaw.workers.dev/';
 let snap=null;
 const ZC=['#2a78d6','#1baf7a','#eda100','#e34948','#4a3aa7','#e87ba4','#eb6834'];
 function f(v,d=1){return v!=null?Number(v).toFixed(d):null}
@@ -160,6 +161,7 @@ async function copyLatest(){
   try{
     const r=await fetch(B+'?mode=latest');
     const d=await r.json();
+    if(d.error)throw new Error(d.error);
     let t='## Latest activity — '+(d.name||d.type)+' ('+(d.start_date_local?.split('T')[0])+')\n\n'+JSON.stringify(d,null,2);
     await navigator.clipboard.writeText(t);
     alert('Copied — paste into Claude');
