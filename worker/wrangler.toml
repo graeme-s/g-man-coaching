@@ -25,7 +25,7 @@ ALLOWED_GITHUB_LOGIN = "graeme-s"
 #   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY
 
 # Where the OAuth library stores clients, grants and tokens.
-# TODO (human): run `npx wrangler kv namespace create OAUTH_KV` and paste the id below.
+# Storage for MCP login tokens (created in Cloudflare as "g-man-coaching-OAUTH_KV").
 [[kv_namespaces]]
 binding = "OAUTH_KV"
 id = "9149ca66c045409788dcdd0c75690624"  # KV namespace "g-man-coaching-OAUTH_KV"
