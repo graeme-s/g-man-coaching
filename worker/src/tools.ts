@@ -6,6 +6,7 @@ import { buildSnapshot, getLatest, mapActivity, sortNewestFirst } from "./snapsh
 import { stripEmpty } from "./clean";
 import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
+import { getReadiness } from "./readiness";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
 export const DEFAULT_DAYS = 14;
@@ -42,6 +43,35 @@ const activitySchema = z.object({
   hrZoneTimes: z.array(z.number()).optional().describe("seconds per HR zone, Zone 1 first"),
 });
 
+const flag = z.boolean().optional();
+const baselineFields = {
+  days: z.number().optional().describe("Days of data in the 60-day window"),
+  mean: num.describe("60-day mean; omitted if too little data"),
+  today: num,
+  avg7: num.describe("7-day average"),
+  reason: z.string().optional().describe("Why there is no baseline"),
+};
+const readinessSchema = z.object({
+  status: z.enum(["green", "amber", "red"]).describe("green = no flags; amber = 1 flag; red = 2+ flags or form_high_risk. Known flags only"),
+  unknown_flags: z.number().describe("How many of the 4 flags could not be worked out (missing data)"),
+  summary: z.string(),
+  flags: z.object({
+    hrv_low: flag.describe("Today's HRV is below the normal range (mean - 1 SD)"),
+    rhr_up: flag.describe("Resting HR 5+ bpm above the 60-day mean on today AND yesterday"),
+    short_sleep: flag.describe("Last night under 6 h"),
+    form_high_risk: flag.describe("Form (CTL - ATL) below -30"),
+  }).optional().describe("A flag that is OMITTED is unknown (data missing), not false; omitted entirely if all four are unknown"),
+  hrv: z.object({
+    ...baselineFields,
+    sd: num.describe("Sample standard deviation, ms"),
+    low: num.describe("Normal range lower bound (mean - 1 SD)"),
+    high: num.describe("Normal range upper bound (mean + 1 SD)"),
+  }).optional(),
+  restingHR: z.object(baselineFields).optional(),
+  sleep: z.object({ last_night_hours: num.describe("Hours, from today's wellness record") }).optional(),
+  form: z.object({ value: num.describe("CTL - ATL"), date: z.string().optional().describe("Day the form value is from") }).optional(),
+});
+
 export const snapshotOutput = {
   as_of: AS_OF,
   date: z.string().describe("Today, YYYY-MM-DD (athlete's timezone)"),
@@ -69,6 +99,7 @@ export const snapshotOutput = {
     atl: num.describe("fatigue"),
     rampRate: num,
   }).optional().describe("Omitted if there is no fitness data"),
+  readiness: readinessSchema.describe("Is today OK for a test or hard session? Computed from the last 60 days of wellness data"),
   recentActivities: z.array(activitySchema).describe("Last 14 days of activities, newest first, probable duplicates left out; [] if none"),
   possible_duplicates: z.array(z.object({
     id: z.union([z.string(), z.number()]).optional(),
@@ -151,7 +182,12 @@ export const toolDescriptions = {
     "Probable duplicate activities (e.g. a HealthFit copy of a Zwift or Garmin ride) are left out of recentActivities and listed in " +
     "possible_duplicates with the load each adds; duplicate_load_7d is their total load over the last 7 days. " +
     "LIMITATION: CTL, ATL and form come from intervals.icu and STILL INCLUDE duplicate load, so fatigue can look inflated by about duplicate_load_7d. " +
-    "The fix is to delete the duplicate in intervals.icu; nothing is deleted automatically. " + GLOSSARY,
+    "The fix is to delete the duplicate in intervals.icu; nothing is deleted automatically. " +
+    "`readiness` is the green/amber/red answer to 'does a test or hard session go ahead today?': USE IT whenever deciding that. " +
+    "It compares today's HRV and resting HR with 60-day baselines (hrv normal range = mean +/- 1 SD) and raises flags: " +
+    "hrv_low, rhr_up (5+ bpm above baseline two days running), short_sleep (under 6 h last night), form_high_risk (form below -30). " +
+    "Red = 2+ flags or form_high_risk; amber = 1 flag; green = none. A flag that is missing from the output is UNKNOWN (no data), not false; " +
+    "unknown_flags counts them, so say when the status rests on incomplete data. " + GLOSSARY,
   get_latest_activity:
     "The most recent activity from the last 14 days, as the raw intervals.icu record (field names are intervals.icu's own). " +
     GLOSSARY,
@@ -205,7 +241,11 @@ function fail(err: unknown) {
 
 export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
   try {
-    const { snapshot, rawActivities, sync } = await buildSnapshot(env, now, fetchFn);
+    // Readiness is one extra wellness call, fetched alongside the existing ones.
+    const [{ snapshot, rawActivities, sync }, readiness] = await Promise.all([
+      buildSnapshot(env, now, fetchFn),
+      getReadiness(env, now, fetchFn),
+    ]);
     // Duplicates are hidden here (tool layer only; the page's ?mode=snapshot JSON is unchanged).
     const { kept, duplicates } = splitDuplicates(rawActivities);
     const possible_duplicates = duplicates.map(({ activity: a, original }) => ({
@@ -216,6 +256,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
     const duplicate_load_7d = possible_duplicates.reduce((t, d) => (d.date && d.date >= since ? t + (d.load ?? 0) : t), 0);
     return ok(env, now, {
       ...snapshot,
+      readiness,
       recentActivities: kept.map(toolActivity),
       possible_duplicates,
       duplicate_load_7d,

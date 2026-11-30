@@ -24,7 +24,7 @@ const CACHE_SECONDS = 60 * 60; // responses are cached for 1 hour
 //   eftp: assumed to be inside the wellness `sportInfo` array, entries like { type, eftp }.
 //         We prefer the entry with type "Ride", otherwise the first entry with a numeric eftp.
 // ---------------------------------------------------------------------------------------------
-const FIELDS = {
+export const FIELDS = {
   weight: ["weight"],
   restingHR: ["restingHR"],
   sleepSecs: ["sleepSecs"],
@@ -130,7 +130,7 @@ export function direction(metric: Metric, change28d: number | null, value28dAgo:
 export const computeForm = (ctl: number | null, atl: number | null) => (ctl === null || atl === null ? null : round2(ctl - atl));
 
 // First numeric field from a record, in the order given (used for the hrv fallback).
-function firstNumber(rec: any, names: readonly string[]): number | null {
+export function firstNumber(rec: any, names: readonly string[]): number | null {
   for (const n of names) {
     const v = asNum(rec?.[n]);
     if (v !== null) return v;

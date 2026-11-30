@@ -33,7 +33,7 @@ Every response has `as_of` (Europe/London time with offset, e.g. `2026-11-30T21:
 
 | Tool | What it does |
 | --- | --- |
-| `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities (probable duplicates left out). Also `possible_duplicates` and `duplicate_load_7d`, see below. |
+| `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities (probable duplicates left out). Also `possible_duplicates` and `duplicate_load_7d`, see below, and `readiness`, see below. |
 | `get_latest_activity` | The most recent activity from the last 14 days, or no `activity` field if there is none. |
 | `list_activities` | Activities for the last `days` days (1 to 90, default 14). Probable duplicates are left out unless `include_duplicates` is true. |
 | `get_trends` | Direction of travel for weight, HRV, resting HR, sleep, eFTP, fitness (CTL), fatigue (ATL) and form over the last `days` days (1 to 365, default 90). Optional `metrics` list. |
@@ -90,3 +90,12 @@ The GitHub OAuth App's Authorization callback URL must be exactly `https://g-man
 ## Live dashboard (coming in #11)
 
 To follow.
+
+## Readiness
+
+`get_snapshot.readiness` answers "does a test or hard session go ahead today?". It is worked out from the last 60 days of intervals.icu wellness data (nothing is stored). Use it whenever that decision comes up.
+
+- Baselines: HRV 60-day mean, sample SD and normal range (mean ± 1 SD), plus the 7-day average and today's value; resting HR 60-day mean, 7-day average and today. A baseline needs at least 14 days of data, otherwise it is left out with a `reason`.
+- Flags: `hrv_low` (today below the normal range), `rhr_up` (resting HR 5+ bpm above the 60-day mean today and yesterday), `short_sleep` (under 6 h last night), `form_high_risk` (form, CTL − ATL, below −30).
+- `status`: red = 2 or more flags, or `form_high_risk`; amber = 1 flag; green = none. Only known flags count. A flag that is missing from the output is unknown (no data), not false; `unknown_flags` says how many, and `summary` is a one-line version.
+- Assumption to check against real data: last night's sleep is read from today's wellness record.

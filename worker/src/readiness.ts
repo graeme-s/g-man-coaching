@@ -1,0 +1,149 @@
+// Readiness: should a test or hard session go ahead today? (spec "Readiness", issue #20)
+// Computed on the fly from ONE 60-day wellness fetch. Nothing is stored.
+// The maths is in the pure function computeReadiness() (easy to test); getReadiness() does the fetch.
+import { type FetchFn, type IntervalsEnv, getWellnessRange, shiftDate, todayFor } from "./intervals";
+import { FIELDS, computeForm, firstNumber } from "./trends";
+
+export const BASELINE_DAYS = 60;
+export const MIN_BASELINE_DAYS = 14; // fewer days of data than this: no baseline (null + a reason)
+const RHR_UP_BPM = 5; // rhr_up: at least this far above the 60-day mean...
+const SHORT_SLEEP_SECS = 6 * 3600; // short_sleep: strictly under 6 h
+const FORM_HIGH_RISK = -30; // form_high_risk: strictly below this
+
+// ASSUMPTION: intervals.icu stores LAST NIGHT'S sleep on TODAY's wellness record (the day you wake up),
+// so short_sleep reads today's sleepSecs. Field names are the shared FIELDS table in trends.ts
+// (hrv via HRV_FIELDS, restingHR, sleepSecs, ctl, atl). Verify all of these against real data.
+
+export interface Baseline {
+  days: number | null; // how many days of data the baseline used (60-day window)
+  mean: number | null;
+  today: number | null;
+  avg7: number | null;
+  reason?: string; // set when there is no baseline (mean is null)
+}
+export interface HrvBaseline extends Baseline {
+  sd: number | null; // SAMPLE standard deviation (n - 1)
+  low: number | null; // normal range = mean - 1 SD ...
+  high: number | null; // ... to mean + 1 SD
+}
+export type Flag = boolean | null; // null = unknown (data missing), never "false"
+export type Status = "green" | "amber" | "red";
+export interface Readiness {
+  status: Status;
+  unknown_flags: number;
+  summary: string;
+  flags: { hrv_low: Flag; rhr_up: Flag; short_sleep: Flag; form_high_risk: Flag };
+  hrv: HrvBaseline;
+  restingHR: Baseline;
+  sleep: { last_night_hours: number | null };
+  form: { value: number | null; date: string | null };
+}
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
+
+// Sample standard deviation (divides by n - 1).
+function sampleSd(v: number[]): number {
+  const m = mean(v);
+  return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1));
+}
+
+// Baseline from daily values (oldest first, null = no data). The 7-day average covers the last 7
+// calendar days and needs at least 4 values (same rule as the trends rolling average).
+function baseline(values: (number | null)[]): Baseline & { known: number[] } {
+  const known = values.filter((v): v is number => v !== null);
+  const last7 = values.slice(-7).filter((v): v is number => v !== null);
+  const out: Baseline & { known: number[] } = {
+    known,
+    days: known.length,
+    mean: null,
+    today: values[values.length - 1] ?? null,
+    avg7: last7.length >= 4 ? round1(mean(last7)) : null,
+  };
+  if (known.length >= MIN_BASELINE_DAYS) out.mean = round1(mean(known));
+  else out.reason = `only ${known.length} of the last ${BASELINE_DAYS} days have data (need ${MIN_BASELINE_DAYS})`;
+  return out;
+}
+
+// Pure: wellness records (any order, `id` = YYYY-MM-DD) + today's date -> readiness.
+export function computeReadiness(wellnessDays: any[], today: string): Readiness {
+  const byDate = new Map<string, any>();
+  for (const r of Array.isArray(wellnessDays) ? wellnessDays : []) {
+    if (typeof r?.id === "string") byDate.set(r.id.slice(0, 10), r);
+  }
+  const dates: string[] = [];
+  for (let i = BASELINE_DAYS - 1; i >= 0; i--) dates.push(shiftDate(today, -i)); // oldest first, ends today
+  const series = (names: readonly string[]) => dates.map((d) => (byDate.has(d) ? firstNumber(byDate.get(d), names) : null));
+
+  const hrvVals = series(FIELDS.hrv);
+  const rhrVals = series(FIELDS.restingHR);
+
+  // HRV: mean, sample SD, normal range = mean +/- 1 SD.
+  const { known: hrvKnown, ...hrvBase } = baseline(hrvVals);
+  const hrv: HrvBaseline = { ...hrvBase, sd: null, low: null, high: null };
+  let exactLow: number | null = null; // flags compare against exact numbers, not the rounded ones shown
+  if (hrv.mean !== null) {
+    const sd = sampleSd(hrvKnown);
+    exactLow = mean(hrvKnown) - sd;
+    hrv.sd = round1(sd);
+    hrv.low = round1(exactLow);
+    hrv.high = round1(mean(hrvKnown) + sd);
+  }
+  const { known: rhrKnown, ...restingHR } = baseline(rhrVals);
+
+  // Flag: HRV low = today below the normal range (strictly).
+  const hrv_low: Flag = hrv.today === null || exactLow === null ? null : hrv.today < exactLow;
+
+  // Flag: resting HR is 5+ bpm above the 60-day mean on today AND yesterday.
+  // One day clearly below the line makes it false even if the other day is missing.
+  let rhr_up: Flag = null;
+  if (restingHR.mean !== null) {
+    const limit = mean(rhrKnown) + RHR_UP_BPM;
+    const two = [rhrVals[rhrVals.length - 1], rhrVals[rhrVals.length - 2]];
+    if (two.some((v) => v !== null && v < limit)) rhr_up = false;
+    else if (two.every((v) => v !== null)) rhr_up = true;
+  }
+
+  // Flag: last night under 6 h. A 0 means "not recorded", so it counts as missing.
+  const sleepToday = series(FIELDS.sleepSecs)[BASELINE_DAYS - 1];
+  const sleepKnown = sleepToday !== null && sleepToday > 0 ? sleepToday : null;
+  const short_sleep: Flag = sleepKnown === null ? null : sleepKnown < SHORT_SLEEP_SECS;
+
+  // Flag: form (CTL - ATL) below -30, from the latest day that has both CTL and ATL.
+  const ctl = series(FIELDS.ctl);
+  const atl = series(FIELDS.atl);
+  let form: number | null = null;
+  let formDate: string | null = null;
+  for (let i = dates.length - 1; i >= 0; i--) {
+    form = computeForm(ctl[i], atl[i]);
+    if (form !== null) { formDate = dates[i]; break; }
+  }
+  const form_high_risk: Flag = form === null ? null : form < FORM_HIGH_RISK;
+
+  const flags = { hrv_low, rhr_up, short_sleep, form_high_risk };
+  const values = Object.values(flags);
+  const trueCount = values.filter((f) => f === true).length;
+  const unknown_flags = values.filter((f) => f === null).length;
+  // Status uses known flags only.
+  const status: Status = form_high_risk === true || trueCount >= 2 ? "red" : trueCount === 1 ? "amber" : "green";
+
+  const raised = Object.entries(flags).filter(([, f]) => f === true).map(([k]) => k);
+  const summary =
+    `${status.toUpperCase()}: ` + (raised.length ? `flags raised: ${raised.join(", ")}` : "no flags raised") +
+    (unknown_flags ? `; ${unknown_flags} of 4 flags unknown (missing data)` : "") + ".";
+
+  return {
+    status, unknown_flags, summary, flags, hrv, restingHR,
+    sleep: { last_night_hours: sleepKnown === null ? null : round2(sleepKnown / 3600) },
+    form: { value: form, date: formDate },
+  };
+}
+
+// One intervals.icu call: the 60 days ending today (athlete's timezone).
+export async function getReadiness(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn): Promise<Readiness> {
+  const today = todayFor(env, now);
+  const records = await getWellnessRange(env, shiftDate(today, -(BASELINE_DAYS - 1)), today, fetchFn);
+  if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
+  return computeReadiness(records, today);
+}
