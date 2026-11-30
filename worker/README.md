@@ -12,6 +12,20 @@ npm run dev                      # http://localhost:8787/health
 npm test                         # run the tests
 ```
 
+## MCP server (`/mcp`)
+
+Streamable HTTP MCP endpoint built with the Cloudflare Agents SDK (`McpAgent`, code in `src/mcp.ts`, tools in `src/tools.ts`). Read-only tools; each returns `structuredContent` (with an `outputSchema`) plus the same JSON as text:
+
+- `get_snapshot`: today's fitness (CTL/ATL/rampRate), wellness and last 14 days of activities.
+- `get_latest_activity`: `{ activity }`, the newest activity in the last 14 days (raw intervals.icu record), or `null`.
+- `list_activities({ days })`: activities for the last `days` days (default 14, max 90).
+
+**SECURITY: `/mcp` is OFF by default.** It serves personal health data and has no login yet. The Worker returns 404 for `/mcp` unless the env var `MCP_ENABLED` is exactly `"true"`. It is deliberately NOT set in `wrangler.toml`. Issue #9 adds GitHub OAuth and will then enable it. Until then, only turn it on locally: put `MCP_ENABLED=true` in `.dev.vars` (git-ignored). Never enable it on the deployed Worker without auth.
+
+Try it locally: set `MCP_ENABLED=true` in `.dev.vars`, run `npm run dev`, then `npx @modelcontextprotocol/inspector` and connect to `http://localhost:8787/mcp` (Streamable HTTP).
+
+Note: the config needs the `nodejs_compat` flag and a Durable Object binding (`MCP_OBJECT`, class `GManMCP`) with a migration; both are already in `wrangler.toml`.
+
 ## Secrets
 
 Never commit secrets. Store them in Cloudflare:

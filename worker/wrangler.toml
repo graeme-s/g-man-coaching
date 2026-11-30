@@ -2,6 +2,20 @@
 name = "g-man-coaching"
 main = "src/index.ts"
 compatibility_date = "2026-08-01"
+# Needed by the Agents SDK (uses node:async_hooks).
+compatibility_flags = ["nodejs_compat"]
 
 # Secrets (INTERVALS_API_KEY, INTERVALS_ATHLETE_ID) are NOT listed here.
 # Set them with: npx wrangler secret put <NAME>
+
+# MCP server: each client session is a Durable Object (class GManMCP in src/mcp.ts).
+[[durable_objects.bindings]]
+name = "MCP_OBJECT"
+class_name = "GManMCP"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GManMCP"]
+
+# SECURITY: /mcp returns 404 unless the env var MCP_ENABLED is "true".
+# Do NOT set it here: the endpoint has no login yet. Issue #9 adds OAuth, then enables it.

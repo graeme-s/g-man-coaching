@@ -1,11 +1,22 @@
 // Entry point of the g-man-coaching Worker.
+import { GManMCP } from "./mcp";
 import { getLatest, getSnapshot } from "./snapshot";
+
+// The Durable Object class must be exported from the Worker entry point.
+export { GManMCP };
 
 export interface Env {
   // Secrets, set with `wrangler secret put` (never stored in the repo).
   INTERVALS_API_KEY: string;
   INTERVALS_ATHLETE_ID: string;
+  // Durable Object namespace for MCP sessions (see wrangler.toml).
+  MCP_OBJECT: DurableObjectNamespace;
+  // Safety switch: /mcp only exists when this is exactly "true". Off until auth (#9) is in place.
+  MCP_ENABLED?: string;
 }
+
+// The MCP handler (Streamable HTTP) mounted at /mcp.
+const mcpHandler = GManMCP.serve("/mcp", { binding: "MCP_OBJECT" });
 
 // Browser origins allowed to call this Worker:
 // the GitHub Pages site for this repo, plus localhost on any port for development.
@@ -38,12 +49,18 @@ function json(request: Request, body: unknown, status = 200): Response {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     // Browser "preflight" check before cross-origin requests.
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
+    }
+
+    // MCP endpoint for Claude. Serves personal health data, so it is a plain 404 unless switched on.
+    if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
+      if (env.MCP_ENABLED !== "true") return json(request, { error: "not found" }, 404);
+      return mcpHandler.fetch(request, env, ctx);
     }
 
     // Simple liveness check.

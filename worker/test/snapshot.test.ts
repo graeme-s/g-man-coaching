@@ -141,7 +141,7 @@ describe("getLatest", () => {
 describe("GET / routes", () => {
   afterEach(() => vi.restoreAllMocks());
   const call = (path: string, init?: RequestInit) =>
-    worker.fetch(new Request(`https://example.com${path}`, init), env as any);
+    worker.fetch(new Request(`https://example.com${path}`, init), env as any, {} as ExecutionContext);
   const mockNetwork = (opts?: Parameters<typeof fakeFetch>[0]) =>
     vi.spyOn(globalThis, "fetch").mockImplementation((u: any, i?: any) => fakeFetch(opts).fn(String(u), i));
 

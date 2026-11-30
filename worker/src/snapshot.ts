@@ -15,6 +15,24 @@ function window14(now: Date) {
   return { today: isoDate(now), ago14: isoDate(new Date(now.getTime() - 14 * DAY_MS)) };
 }
 
+// Rename intervals.icu activity fields to the names the page uses.
+// Shared by the snapshot and the MCP list_activities tool, so both show the same fields.
+export function mapActivity(a: any) {
+  return {
+    date: a.start_date_local?.split("T")[0],
+    name: a.name,
+    type: a.type,
+    movingTimeSecs: a.moving_time,
+    distanceMetres: a.icu_distance,
+    avgHR: a.average_heartrate,
+    hrLoad: a.hr_load,
+    eftp: a.icu_rolling_ftp,
+    calories: a.calories,
+    elevationGain: a.total_elevation_gain,
+    hrZoneTimes: a.icu_hr_zone_times,
+  };
+}
+
 // ?mode=snapshot: today's wellness, latest fitness numbers, and the last 14 days of activities.
 export async function getSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
   const { today, ago14 } = window14(now);
@@ -46,22 +64,7 @@ export async function getSnapshot(env: IntervalsEnv, now: Date = new Date(), fet
       atl: latestFitness?.atl ?? null,
       rampRate: latestFitness?.rampRate ?? null,
     },
-    // Rename intervals.icu activity fields to the names the page uses.
-    recentActivities: Array.isArray(acts)
-      ? acts.map((a: any) => ({
-          date: a.start_date_local?.split("T")[0],
-          name: a.name,
-          type: a.type,
-          movingTimeSecs: a.moving_time,
-          distanceMetres: a.icu_distance,
-          avgHR: a.average_heartrate,
-          hrLoad: a.hr_load,
-          eftp: a.icu_rolling_ftp,
-          calories: a.calories,
-          elevationGain: a.total_elevation_gain,
-          hrZoneTimes: a.icu_hr_zone_times,
-        }))
-      : [],
+    recentActivities: Array.isArray(acts) ? acts.map(mapActivity) : [],
   };
 }
 
