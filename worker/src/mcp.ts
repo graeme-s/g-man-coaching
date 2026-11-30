@@ -15,6 +15,9 @@ import {
   trendsInput,
   trendsOutput,
   trendsTool,
+  weeklyInput,
+  weeklyOutput,
+  weeklyTool,
 } from "./tools";
 
 export class GManMCP extends McpAgent<Env> {
@@ -58,6 +61,16 @@ export class GManMCP extends McpAgent<Env> {
         annotations: readOnly,
       },
       (args) => trendsTool(this.env, args),
+    );
+    this.server.registerTool(
+      "get_weekly_summary",
+      {
+        description: toolDescriptions.get_weekly_summary,
+        inputSchema: weeklyInput,
+        outputSchema: weeklyOutput,
+        annotations: readOnly,
+      },
+      (args) => weeklyTool(this.env, args),
     );
   }
 }

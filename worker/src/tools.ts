@@ -9,6 +9,7 @@ import { asOf, toLocalTimestamp } from "./time";
 import { getActivityData, getSegments, summariseActivity } from "./activity";
 import { settingsFromActivities } from "./settings";
 import { getReadiness } from "./readiness";
+import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
 export const DEFAULT_DAYS = 14;
@@ -221,6 +222,34 @@ export const trendsOutput = {
   metrics: z.record(z.string(), metricTrend).describe("One entry per requested metric"),
 };
 
+export const weeklyInput = {
+  weeks: z.number().int().min(1).max(MAX_WEEKS).optional().describe(`How many ISO weeks (Monday to Sunday), the current one included (default ${DEFAULT_WEEKS}, max ${MAX_WEEKS})`),
+  target: z.number().min(0).optional().describe(`Sessions per week to count as a hit (default ${DEFAULT_TARGET})`),
+};
+
+const sportTotals = z.object({ hours: z.number(), distance_km: z.number(), load: z.number().describe("icu_training_load") });
+const weekSchema = z.object({
+  week_start: z.string().describe("Monday, YYYY-MM-DD"),
+  in_progress: z.boolean().describe("true for the current week, which is not finished"),
+  sessions: z.number().describe("Rides + runs + strength sessions of 15+ min; duplicates and walks excluded"),
+  target: z.number(),
+  hit: z.boolean().describe("sessions >= target"),
+  counts_by_type: z.record(z.string(), z.number()).optional().describe("All non-duplicate activities by intervals.icu type, walks and short strength included; omitted for an empty week"),
+  by_sport: z.object({ ride: sportTotals, run: sportTotals, strength: sportTotals }).describe("Counted sessions only"),
+  strength_sessions: z.number().describe("Strength sessions of 15+ min"),
+  time_in_zone: z.object({
+    power_secs: z.array(z.number()).optional().describe("Seconds in power zones 1.. (indoor rides, i.e. no latlng stream); omitted if none"),
+    hr_secs: z.array(z.number()).optional().describe("Seconds in HR zones 1.. (outdoor rides and runs); omitted if none"),
+  }).optional().describe("Omitted when the week has no zone time"),
+});
+export const weeklyOutput = {
+  as_of: AS_OF,
+  target: z.number(),
+  current_streak: z.number().describe("Completed weeks in a row that hit the target, plus the in-progress week if it has already hit"),
+  this_week: z.object({ sessions: z.number(), target: z.number(), remaining: z.number() }),
+  weeks: z.array(weekSchema).describe("Oldest first; every week is present, with zeros when empty"),
+};
+
 export const toolDescriptions = {
   get_snapshot:
     "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) " +
@@ -253,6 +282,17 @@ export const toolDescriptions = {
     "Probable duplicates (e.g. a HealthFit copy of a Zwift or Garmin ride) are left out unless include_duplicates is true. " +
     'Optional `type` keeps only that intervals.icu activity type (exact name, case-insensitive, e.g. "Ride", "VirtualRide", "Run"; a list of types also works). ' +
     GLOSSARY,
+  get_weekly_summary:
+    `Consistency per ISO week (Monday to Sunday, Europe/London) for the last N weeks (default ${DEFAULT_WEEKS}, max ${MAX_WEEKS}), oldest first; the current week is included with in_progress true. ` +
+    `Optional target = sessions per week that count as a hit (default ${DEFAULT_TARGET}). ` +
+    "SESSION COUNT RULES (report them this way): a session is a ride (Ride, VirtualRide, GravelRide etc.), a run (Run, VirtualRun, TrailRun; parkrun is a run) " +
+    "or a strength session (type WeightTraining) of 15 minutes or more. Walks and hikes do NOT count, a strength session under 15 minutes does NOT count, and flagged duplicates (e.g. HealthFit copies) are left out of everything. " +
+    "counts_by_type lists every non-duplicate activity by type, including the ones that do not count. " +
+    "Per week: week_start, sessions, target, hit (sessions >= target), by_sport {ride, run, strength} each with hours, distance_km and load (icu_training_load; counted sessions only), strength_sessions, " +
+    "and time_in_zone: power_secs (seconds in power zones 1.., indoor rides) and hr_secs (seconds in HR zones 1.., outdoor rides and runs). " +
+    "Indoor or outdoor is decided from the recording's streams only: a ride with a latlng (GPS) stream is outdoor, without one it is indoor; the type name and trainer flag are never used. " +
+    "Empty weeks are present with zeros. current_streak = completed weeks in a row (most recent first) that hit the target; the in-progress week adds 1 only once it has hit, and a week still short of target does not break the streak. " +
+    "this_week = {sessions, target, remaining}. The streak can only look back as far as the weeks requested, so ask for more weeks for a long streak. " + GLOSSARY,
   get_trends:
     `Direction of travel over the last N days (default ${DEFAULT_TREND_DAYS}, max ${MAX_TREND_DAYS}) for the chosen metrics (default: all). ` +
     "Metrics: weight (kg), hrv (ms), restingHR (bpm), sleepSecs (seconds), eftp (W, estimated FTP), " +
@@ -270,7 +310,7 @@ export const toolDescriptions = {
 };
 
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.
-const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates"]);
+const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks"]);
 
 // Wrap a result as an MCP tool response: structured data plus the same JSON as text.
 // Adds as_of (local time) and strips empty fields with the one shared helper (clean.ts).
@@ -385,6 +425,19 @@ export async function trendsTool(
 ) {
   try {
     return ok(env, now, await getTrends(env, args, now, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function weeklyTool(
+  env: IntervalsEnv,
+  args: { weeks?: number; target?: number },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+) {
+  try {
+    return ok(env, now, await getWeeklySummary(env, args, now, fetchFn));
   } catch (err) {
     return fail(err);
   }

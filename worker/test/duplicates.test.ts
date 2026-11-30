@@ -1,6 +1,6 @@
 // Duplicate detection: pure rule tests plus the tool layer (fake data, no network).
 import { describe, expect, it } from "vitest";
-import { findDuplicates, isHealthFit, isProbableDuplicate, splitDuplicates } from "../src/duplicates";
+import { findDuplicates, isHealthFit, isProbableDuplicate, overlapShare, splitDuplicates } from "../src/duplicates";
 import { listActivitiesTool, snapshotTool, toolDescriptions } from "../src/tools";
 import { getSnapshot } from "../src/snapshot";
 
@@ -221,5 +221,62 @@ describe("tool layer", () => {
   it("the get_snapshot description states the CTL/ATL limitation", () => {
     expect(toolDescriptions.get_snapshot).toMatch(/CTL, ATL and form .* STILL INCLUDE duplicate load/);
     expect(toolDescriptions.get_snapshot).toContain("delete the duplicate in intervals.icu");
+  });
+});
+
+// Reference: the original compare-every-pair rule, kept here only to check the faster sweep gives the same answer.
+function naiveFindDuplicates(activities: any[]) {
+  const order = activities.slice().sort(
+    (a, b) => String(a.start_date ?? a.start_date_local ?? "").localeCompare(String(b.start_date ?? b.start_date_local ?? "")) ||
+      String(a.id ?? "").localeCompare(String(b.id ?? "")),
+  );
+  const flagged = new Map<any, any>();
+  const originals = new Set<any>();
+  for (const x of order) {
+    if (originals.has(x)) continue;
+    let best: any;
+    let bestShare = 0;
+    for (const y of order) {
+      if (flagged.has(y) || !isProbableDuplicate(x, y)) continue;
+      const share = overlapShare(x, y);
+      if (share > bestShare) { best = y; bestShare = share; }
+    }
+    if (!best) continue;
+    flagged.set(x, best);
+    originals.add(best);
+  }
+  return order.filter((a) => flagged.has(a)).map((a) => ({ id: a.id, duplicate_of: flagged.get(a).id }));
+}
+
+describe("sweep gives the same answer as comparing every pair", () => {
+  it("matches the naive rule on ~400 activities (copies, clashes, missing times)", () => {
+    let seed = 12345; // small deterministic random generator, so the test never flakes
+    const rnd = () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296);
+    const list: any[] = [];
+    const mk = (id: string, startMs: number, secs: number, extra: any) => {
+      const iso = new Date(startMs).toISOString().slice(0, 19);
+      list.push({ id, name: id, start_date: iso + "Z", start_date_local: iso, elapsed_time: secs, ...extra });
+    };
+    const base = Date.parse("2026-01-01T06:00:00Z");
+    for (let i = 0; i < 260; i++) {
+      const start = base + Math.floor(i / 2) * 3_600_000 * 7 + Math.floor(rnd() * 3_600_000); // clusters, some overlap
+      const secs = 1800 + Math.floor(rnd() * 5400);
+      mk(`o${i}`, start, secs, { source: "GARMIN_CONNECT", stream_types: ["time", "watts", "latlng", "heartrate"] });
+      if (rnd() < 0.6) { // a copy shortly after, sometimes HealthFit, sometimes HR-only
+        const kind = rnd();
+        mk(`c${i}`, start + Math.floor(rnd() * 600_000), secs - 100, kind < 0.5
+          ? { oauth_client_name: "HealthFit", stream_types: ["time", "heartrate"] }
+          : kind < 0.8 ? { stream_types: ["time", "heartrate"] } : { stream_types: ["time", "watts"] });
+      }
+    }
+    // Records with no UTC start (local only) and with no duration must be handled the same way too.
+    list.push({ id: "l1", start_date_local: "2026-01-01T06:05:00", elapsed_time: 3000, oauth_client_name: "HealthFit", stream_types: ["time", "heartrate"] });
+    list.push({ id: "n1", start_date: "2026-01-01T06:00:00Z", start_date_local: "2026-01-01T06:00:00", oauth_client_name: "HealthFit" });
+    expect(list.length).toBeGreaterThan(400);
+    const fast = findDuplicates(list);
+    const slow = naiveFindDuplicates(list);
+    expect(slow.length).toBeGreaterThan(50); // the fixture really contains duplicates
+    expect(fast.map(({ id, duplicate_of }) => ({ id, duplicate_of })).sort((a: any, b: any) => String(a.id).localeCompare(String(b.id))))
+      .toEqual(slow.sort((a, b) => String(a.id).localeCompare(String(b.id))));
   });
 });
