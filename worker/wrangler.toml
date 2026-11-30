@@ -17,5 +17,15 @@ class_name = "GManMCP"
 tag = "v1"
 new_sqlite_classes = ["GManMCP"]
 
-# SECURITY: /mcp returns 404 unless the env var MCP_ENABLED is "true".
-# Do NOT set it here: the endpoint has no login yet. Issue #9 adds OAuth, then enables it.
+# Login (issue #9). /mcp requires an OAuth token; only this GitHub account can get one.
+[vars]
+ALLOWED_GITHUB_LOGIN = "graeme-s"
+
+# Secrets for the GitHub login (set with `npx wrangler secret put <NAME>`, never commit them):
+#   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY
+
+# Where the OAuth library stores clients, grants and tokens.
+# TODO (human): run `npx wrangler kv namespace create OAUTH_KV` and paste the id below.
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"

@@ -1,0 +1,169 @@
+// Login for the MCP endpoint: GitHub sign-in, restricted to ONE GitHub account.
+// Flow: Claude -> /authorize (consent page) -> GitHub -> /callback (allow-list check) -> token for Claude.
+import { AuthorizationError, authorizationErrorRedirect, CimdFetchError } from "@cloudflare/workers-oauth-provider";
+import type { Env } from "./index";
+
+// What we remember about a signed-in user (encrypted by the OAuth library, handed to the MCP handler).
+export type AuthProps = { login: string };
+
+// The allow-list check. Case-insensitive; an empty/unset allowed login never matches anyone.
+export function isAllowedLogin(login: unknown, allowed: string | undefined): boolean {
+  if (typeof login !== "string" || !allowed) return false;
+  const want = allowed.trim().toLowerCase();
+  return want !== "" && login.trim().toLowerCase() === want;
+}
+
+// Escape text before putting it in HTML (client names come from the outside world).
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+function page(title: string, body: string, status = 200, headers?: Headers): Response {
+  const h = new Headers(headers);
+  h.set("Content-Type", "text/html; charset=utf-8");
+  h.set("Content-Security-Policy", "frame-ancestors 'none'");
+  h.set("Cache-Control", "no-store");
+  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)}</title>
+<style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;line-height:1.5}
+button{font:inherit;padding:.6rem 1.2rem;margin-right:.5rem;cursor:pointer}</style>
+<h1>${esc(title)}</h1>${body}`;
+  return new Response(html, { status, headers: h });
+}
+
+const notAuthorised = (login: string | undefined, headers?: Headers) =>
+  page(
+    "Not authorised",
+    `<p>${login ? `The GitHub account <strong>${esc(login)}</strong> is` : "This GitHub account is"} not allowed to use this server.</p>
+<p>G Man Coaching is a private service. No access was granted.</p>`,
+    403,
+    headers,
+  );
+
+// GitHub's login page URL. The "state" ties the round trip to this browser (made by the OAuth library).
+function githubAuthorizeUrl(env: Env, redirectUri: string, state: string): string {
+  const u = new URL("https://github.com/login/oauth/authorize");
+  u.searchParams.set("client_id", env.GITHUB_CLIENT_ID);
+  u.searchParams.set("redirect_uri", redirectUri);
+  u.searchParams.set("state", state);
+  u.searchParams.set("allow_signup", "false");
+  return u.toString();
+}
+
+// Swap GitHub's one-time code for the user's GitHub login name. Returns undefined on any failure.
+// We only keep the login; the GitHub token is thrown away straight after.
+export async function fetchGithubLogin(env: Env, code: string, redirectUri: string): Promise<string | undefined> {
+  const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      client_id: env.GITHUB_CLIENT_ID,
+      client_secret: env.GITHUB_CLIENT_SECRET,
+      code,
+      redirect_uri: redirectUri,
+    }),
+  });
+  if (!tokenRes.ok) return undefined;
+  const { access_token } = (await tokenRes.json()) as { access_token?: string };
+  if (!access_token) return undefined;
+
+  const userRes = await fetch("https://api.github.com/user", {
+    headers: { Authorization: `Bearer ${access_token}`, "User-Agent": "g-man-coaching", Accept: "application/vnd.github+json" },
+  });
+  if (!userRes.ok) return undefined;
+  const { login } = (await userRes.json()) as { login?: string };
+  return typeof login === "string" ? login : undefined;
+}
+
+// Turn library errors into friendly pages (or a redirect back to Claude where that is safe).
+function errorResponse(error: unknown): Response {
+  if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
+  if (error instanceof AuthorizationError) {
+    return page("Sign-in problem", `<p>${esc(error.description)}</p><p>Please start again from Claude.</p>`, 400);
+  }
+  if (error instanceof CimdFetchError) {
+    return page("Sign-in problem", "<p>The app asking for access could not be verified.</p>", 400);
+  }
+  throw error; // a real bug or outage: let it be a 500
+}
+
+// GET /authorize: Claude sends the user here. Show "Allow this app?".
+async function showConsent(request: Request, env: Env): Promise<Response> {
+  const oauth = env.OAUTH_PROVIDER;
+  const authRequest = await oauth.parseAuthRequest(request);
+  const details = await oauth.describeConsent(authRequest);
+  const consent = await oauth.beginConsent(authRequest);
+  return page(
+    "Connect to G Man Coaching",
+    `<p><strong>${esc(details.clientName)}</strong> wants to read your training data.</p>
+<p>After you allow, you will sign in with GitHub. Access will be sent to <strong>${esc(details.redirectHost)}</strong>.</p>
+${details.redirectIsLoopback ? "<p><strong>Warning:</strong> this sends access to an app on your own computer.</p>" : ""}
+<form method="post">
+<input type="hidden" name="handle" value="${esc(consent.handle)}">
+<button name="decision" value="approve">Allow</button><button name="decision" value="deny">Deny</button>
+</form>`,
+    200,
+    consent.headers,
+  );
+}
+
+// POST /authorize: the user pressed Allow or Deny. On Allow, send them to GitHub.
+async function handleConsentChoice(request: Request, env: Env): Promise<Response> {
+  const oauth = env.OAUTH_PROVIDER;
+  const form = await request.formData();
+  const handle = String(form.get("handle"));
+  if (form.get("decision") !== "approve") {
+    const denied = await oauth.denyConsent(request, handle);
+    return new Response(null, { status: 302, headers: denied.headers });
+  }
+  const approved = await oauth.approveConsent(request, handle);
+  const { state, headers } = await oauth.beginUpstream(approved.request, { headers: approved.headers });
+  headers.set("Location", githubAuthorizeUrl(env, new URL("/callback", request.url).toString(), state));
+  return new Response(null, { status: 302, headers });
+}
+
+// GET /callback: GitHub sends the user back here. Check who they are, then finish (or refuse).
+export async function handleCallback(request: Request, env: Env): Promise<Response> {
+  const oauth = env.OAUTH_PROVIDER;
+  try {
+    // Recovers Claude's original request; refuses if the "state" or browser cookie does not match.
+    const { request: original, headers } = await oauth.finishUpstream(request);
+    const params = new URL(request.url).searchParams;
+
+    // The user pressed Cancel at GitHub.
+    if (params.get("error")) {
+      headers.set("Location", authorizationErrorRedirect(original, "access_denied"));
+      return new Response(null, { status: 302, headers });
+    }
+
+    const code = params.get("code");
+    const login = code ? await fetchGithubLogin(env, code, new URL("/callback", request.url).toString()) : undefined;
+    if (!login) return page("Sign-in problem", "<p>GitHub sign-in failed. Please try again.</p>", 400, headers);
+
+    // THE gate: only the owner gets a token. Anyone else: refuse, issue nothing.
+    if (!isAllowedLogin(login, env.ALLOWED_GITHUB_LOGIN)) return notAuthorised(login, headers);
+
+    const { redirectTo } = await oauth.completeAuthorization({
+      request: original,
+      userId: login.toLowerCase(),
+      metadata: { login },
+      scope: original.scope,
+      props: { login } satisfies AuthProps,
+    });
+    headers.set("Location", redirectTo);
+    return new Response(null, { status: 302, headers });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+// Routes for /authorize and /callback. Returns undefined for any other path.
+export async function handleAuthRoutes(request: Request, env: Env): Promise<Response | undefined> {
+  const { pathname } = new URL(request.url);
+  try {
+    if (pathname === "/authorize" && request.method === "GET") return await showConsent(request, env);
+    if (pathname === "/authorize" && request.method === "POST") return await handleConsentChoice(request, env);
+    if (pathname === "/callback" && request.method === "GET") return await handleCallback(request, env);
+  } catch (error) {
+    return errorResponse(error);
+  }
+  return undefined;
+}

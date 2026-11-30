@@ -1,6 +1,6 @@
 # g-man-coaching Worker
 
-Cloudflare Worker (name: `g-man-coaching`) that will hold the intervals.icu API key and serve data to the page and to Claude. Provides `GET /health`, CORS, and the data endpoint `GET /?mode=snapshot` / `GET /?mode=latest` (same output as the old Val Town val).
+Cloudflare Worker (name: `g-man-coaching`) that holds the intervals.icu API key and serve data to the page and to Claude. Provides `GET /health`, CORS, and the data endpoint `GET /?mode=snapshot` / `GET /?mode=latest` (same output as the old Val Town val).
 
 ## Local development
 
@@ -20,11 +20,46 @@ Streamable HTTP MCP endpoint built with the Cloudflare Agents SDK (`McpAgent`, c
 - `get_latest_activity`: `{ activity }`, the newest activity in the last 14 days (raw intervals.icu record), or `null`.
 - `list_activities({ days })`: activities for the last `days` days (default 14, max 90).
 
-**SECURITY: `/mcp` is OFF by default.** It serves personal health data and has no login yet. The Worker returns 404 for `/mcp` unless the env var `MCP_ENABLED` is exactly `"true"`. It is deliberately NOT set in `wrangler.toml`. Issue #9 adds GitHub OAuth and will then enable it. Until then, only turn it on locally: put `MCP_ENABLED=true` in `.dev.vars` (git-ignored). Never enable it on the deployed Worker without auth.
+**SECURITY:** `/mcp` requires a valid OAuth token (see Authentication below). Without one it returns 401. There is no on/off flag and no unauthenticated path to the data via MCP.
 
-Try it locally: set `MCP_ENABLED=true` in `.dev.vars`, run `npm run dev`, then `npx @modelcontextprotocol/inspector` and connect to `http://localhost:8787/mcp` (Streamable HTTP).
+Try it locally: put the GitHub values in `.dev.vars` (see `.dev.vars.example`; for local use create a second GitHub OAuth App with callback `http://localhost:8787/callback`), run `npm run dev`, then `npx @modelcontextprotocol/inspector` and connect to `http://localhost:8787/mcp` (Streamable HTTP, then use the OAuth sign-in in the Inspector).
 
 Note: the config needs the `nodejs_compat` flag and a Durable Object binding (`MCP_OBJECT`, class `GManMCP`) with a migration; both are already in `wrangler.toml`.
+
+## Authentication
+
+The MCP endpoint serves personal health data, so it is locked down with OAuth, using `@cloudflare/workers-oauth-provider` (code: `src/index.ts` wiring, `src/auth.ts` login). GitHub is only used to prove who you are.
+
+How it works:
+
+1. Claude (claude.ai or the phone app) calls `/mcp`, gets a 401, and discovers the OAuth endpoints at `/.well-known/oauth-authorization-server`.
+2. Claude registers itself automatically (`/register`, dynamic client registration), then sends you to `/authorize`.
+3. `/authorize` shows an "Allow this app?" page (protected against forgery and framing), then redirects you to GitHub to sign in.
+4. GitHub sends you back to `/callback`. The Worker reads your GitHub login and compares it (ignoring upper/lower case) with `ALLOWED_GITHUB_LOGIN`.
+5. Match: Claude gets an access token (stored encrypted in the `OAUTH_KV` namespace). No match: a "Not authorised" page and no token is issued.
+6. Every call to `/mcp` must carry a valid token. Tokens can be re-issued by signing in again.
+
+The public routes (`/health`, `/?mode=snapshot`, `/?mode=latest`, CORS) are unchanged and need no login.
+
+Config: `ALLOWED_GITHUB_LOGIN` is a plain var in `wrangler.toml` (`graeme-s`). The GitHub app secrets and the cookie key are Worker secrets (below). The OAuth library needs the Worker's public URL; it takes it from the request, so nothing about your workers.dev subdomain is hard-coded.
+
+### Human checklist (one-time setup)
+
+Replace `<subdomain>` with your workers.dev subdomain.
+
+1. Create a GitHub OAuth App (GitHub > Settings > Developer settings > OAuth Apps > New):
+   - Homepage URL: `https://g-man-coaching.<subdomain>.workers.dev`
+   - Authorization callback URL: `https://g-man-coaching.<subdomain>.workers.dev/callback`
+   - Then generate a client secret and keep the Client ID and secret handy.
+2. Create the KV namespace: `npx wrangler kv namespace create OAUTH_KV`, then paste the printed `id` into `wrangler.toml` in place of `REPLACE_WITH_KV_NAMESPACE_ID`, and commit that change. (Until you do, `wrangler deploy` will fail, including the automatic deploy on `main`.)
+3. Set the secrets (each command prompts for the value):
+   ```
+   npx wrangler secret put GITHUB_CLIENT_ID
+   npx wrangler secret put GITHUB_CLIENT_SECRET
+   npx wrangler secret put COOKIE_ENCRYPTION_KEY    # paste the output of: openssl rand -hex 32
+   ```
+4. Deploy: merge to `main` (automatic deploy) or run `npm run deploy`.
+5. Test with MCP Inspector: `npx @modelcontextprotocol/inspector`, transport Streamable HTTP, URL `https://g-man-coaching.<subdomain>.workers.dev/mcp`, run the OAuth sign-in. Signing in as `graeme-s` should work; any other GitHub account should see "Not authorised".
 
 ## Secrets
 
@@ -33,6 +68,9 @@ Never commit secrets. Store them in Cloudflare:
 ```
 npx wrangler secret put INTERVALS_API_KEY
 npx wrangler secret put INTERVALS_ATHLETE_ID
+npx wrangler secret put GITHUB_CLIENT_ID
+npx wrangler secret put GITHUB_CLIENT_SECRET
+npx wrangler secret put COOKIE_ENCRYPTION_KEY
 ```
 
 ## Deploy

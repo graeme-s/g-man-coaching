@@ -1,5 +1,7 @@
 # Copy to .dev.vars for local development (.dev.vars is git-ignored). Placeholders only.
 INTERVALS_API_KEY=your-intervals-icu-api-key
 INTERVALS_ATHLETE_ID=i12345
-# MCP is off unless this is exactly "true". Local use only until auth (#9) is merged.
-# MCP_ENABLED=true
+# GitHub OAuth App for local login (callback http://localhost:8787/callback). Placeholders only.
+GITHUB_CLIENT_ID=your-github-oauth-app-client-id
+GITHUB_CLIENT_SECRET=your-github-oauth-app-client-secret
+COOKIE_ENCRYPTION_KEY=output-of-openssl-rand-hex-32
