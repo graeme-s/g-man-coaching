@@ -51,7 +51,7 @@ Replace `<subdomain>` with your workers.dev subdomain.
    - Homepage URL: `https://g-man-coaching.<subdomain>.workers.dev`
    - Authorization callback URL: `https://g-man-coaching.<subdomain>.workers.dev/callback`
    - Then generate a client secret and keep the Client ID and secret handy.
-2. Create the KV namespace: `npx wrangler kv namespace create OAUTH_KV`, then paste the printed `id` into `wrangler.toml` in place of `REPLACE_WITH_KV_NAMESPACE_ID`, and commit that change. (Until you do, `wrangler deploy` will fail, including the automatic deploy on `main`.)
+2. ~~Create the KV namespace~~ Done: namespace `g-man-coaching-OAUTH_KV` exists and its id is in `wrangler.toml`. (To recreate it: `npx wrangler kv namespace create OAUTH_KV` and paste the new `id` into `wrangler.toml`.)
 3. Set the secrets (each command prompts for the value):
    ```
    npx wrangler secret put GITHUB_CLIENT_ID
