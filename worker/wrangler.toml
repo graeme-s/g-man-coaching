@@ -1,0 +1,31 @@
+# Cloudflare Worker config. The name must stay "g-man-coaching" so we never touch other Workers.
+name = "g-man-coaching"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+# Needed by the Agents SDK (uses node:async_hooks).
+compatibility_flags = ["nodejs_compat"]
+
+# Secrets (INTERVALS_API_KEY, INTERVALS_ATHLETE_ID) are NOT listed here.
+# Set them with: npx wrangler secret put <NAME>
+
+# MCP server: each client session is a Durable Object (class GManMCP in src/mcp.ts).
+[[durable_objects.bindings]]
+name = "MCP_OBJECT"
+class_name = "GManMCP"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GManMCP"]
+
+# Login (issue #9). /mcp requires an OAuth token; only this GitHub account can get one.
+[vars]
+ALLOWED_GITHUB_LOGIN = "graeme-s"
+
+# Secrets for the GitHub login (set with `npx wrangler secret put <NAME>`, never commit them):
+#   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY
+
+# Where the OAuth library stores clients, grants and tokens.
+# Storage for MCP login tokens (created in Cloudflare as "g-man-coaching-OAUTH_KV").
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "9149ca66c045409788dcdd0c75690624"  # KV namespace "g-man-coaching-OAUTH_KV"

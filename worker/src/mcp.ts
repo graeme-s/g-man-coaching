@@ -1,0 +1,44 @@
+// The MCP server (Streamable HTTP at /mcp). One instance runs per client session as a Durable Object.
+import { McpAgent } from "agents/mcp";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { Env } from "./index";
+import {
+  latestActivityTool,
+  latestOutput,
+  listActivitiesTool,
+  listInput,
+  listOutput,
+  snapshotOutput,
+  snapshotTool,
+  toolDescriptions,
+} from "./tools";
+
+export class GManMCP extends McpAgent<Env> {
+  server = new McpServer({ name: "G Man Coaching", version: "0.1.0" });
+
+  async init() {
+    // All tools are read-only: they only read from intervals.icu.
+    const readOnly = { readOnlyHint: true, openWorldHint: true };
+
+    this.server.registerTool(
+      "get_snapshot",
+      { description: toolDescriptions.get_snapshot, outputSchema: snapshotOutput, annotations: readOnly },
+      () => snapshotTool(this.env),
+    );
+    this.server.registerTool(
+      "get_latest_activity",
+      { description: toolDescriptions.get_latest_activity, outputSchema: latestOutput, annotations: readOnly },
+      () => latestActivityTool(this.env),
+    );
+    this.server.registerTool(
+      "list_activities",
+      {
+        description: toolDescriptions.list_activities,
+        inputSchema: listInput,
+        outputSchema: listOutput,
+        annotations: readOnly,
+      },
+      (args) => listActivitiesTool(this.env, args),
+    );
+  }
+}
