@@ -2,7 +2,9 @@
 // Handlers are plain functions (env in, result out) so tests can call them without an MCP connection.
 import { z } from "zod";
 import { type FetchFn, type IntervalsEnv, getActivities, shiftDate, todayFor } from "./intervals";
-import { getLatest, getSnapshot, mapActivity, sortNewestFirst } from "./snapshot";
+import { buildSnapshot, getLatest, mapActivity, sortNewestFirst } from "./snapshot";
+import { stripEmpty } from "./clean";
+import { asOf, toLocalTimestamp } from "./time";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
 export const DEFAULT_DAYS = 14;
@@ -19,12 +21,16 @@ const GLOSSARY =
   "hrZoneTimes = seconds spent in each heart-rate zone, Zone 1 first. " +
   "hrLoad = heart-rate based training load of one activity.";
 
-// Fields may be missing in intervals.icu data, so most are nullable/optional.
-const num = z.number().nullable().optional();
+// Fields may be missing in intervals.icu data. Tool output leaves empty fields out entirely
+// (see stripEmpty in clean.ts), so they are optional here, never null.
+const num = z.number().optional();
+// Every tool response carries this (spec Principle 4).
+const AS_OF = z.string().describe("When this response was produced: ISO 8601 local time with offset, e.g. 2026-11-30T21:40:00+00:00 (+01:00 in summer)");
 const activitySchema = z.object({
-  date: z.string().nullable().optional().describe("Local date, YYYY-MM-DD"),
-  name: z.string().nullable().optional(),
-  type: z.string().nullable().optional().describe("e.g. Run, Ride"),
+  date: z.string().optional().describe("Local date, YYYY-MM-DD"),
+  startLocal: z.string().optional().describe("Start time, local (athlete's timezone), e.g. 2026-06-14T07:30:00"),
+  name: z.string().optional(),
+  type: z.string().optional().describe("e.g. Run, Ride"),
   movingTimeSecs: num.describe("seconds"),
   distanceMetres: num.describe("metres"),
   avgHR: num.describe("bpm"),
@@ -32,39 +38,57 @@ const activitySchema = z.object({
   eftp: num.describe("W"),
   calories: num.describe("kcal"),
   elevationGain: num.describe("metres"),
-  hrZoneTimes: z.array(z.number()).nullable().optional().describe("seconds per HR zone, Zone 1 first"),
+  hrZoneTimes: z.array(z.number()).optional().describe("seconds per HR zone, Zone 1 first"),
 });
 
 export const snapshotOutput = {
+  as_of: AS_OF,
   date: z.string().describe("Today, YYYY-MM-DD (athlete's timezone)"),
+  last_activity_sync: z.string().optional().describe(
+    "When activity data last arrived from intervals.icu (local time). PROXY if sync_source.activity says so: " +
+    "then it is the start time of the newest activity, not a real sync time. Omitted if there are no activities.",
+  ),
+  last_wellness_sync: z.string().optional().describe(
+    "When wellness data (weight, HRV, sleep...) last arrived from intervals.icu (local time). PROXY if " +
+    "sync_source.wellness says so: then it is just the date of the newest wellness record with data. Omitted if none.",
+  ),
+  sync_source: z.object({
+    activity: z.string().optional().describe("intervals.icu field the activity time came from; '(proxy...)' = fallback"),
+    wellness: z.string().optional().describe("intervals.icu field the wellness time came from; '(proxy...)' = fallback"),
+  }).optional().describe("Which intervals.icu fields the two sync times came from, so a proxy is never mistaken for a real sync time"),
   wellness: z.object({
     weight: num.describe("kg"),
     restingHR: num.describe("bpm"),
     hrv: num.describe("ms"),
     steps: num,
     sleepSecs: num.describe("seconds"),
-  }),
+  }).optional().describe("Omitted if there is no wellness data"),
   fitness: z.object({
     ctl: num.describe("fitness"),
     atl: num.describe("fatigue"),
     rampRate: num,
-  }),
-  recentActivities: z.array(activitySchema).describe("Last 14 days of activities, newest first"),
+  }).optional().describe("Omitted if there is no fitness data"),
+  recentActivities: z.array(activitySchema).describe("Last 14 days of activities, newest first; [] if none"),
 };
 
 export const latestOutput = {
+  as_of: AS_OF,
   activity: z
     .record(z.string(), z.unknown())
-    .nullable()
-    .describe("The most recent activity in the last 14 days, as returned by intervals.icu; null if none"),
+    .optional()
+    .describe(
+      "The most recent activity in the last 14 days, as returned by intervals.icu with empty fields removed " +
+      "and timestamps converted to local time with offset; omitted if there is none",
+    ),
 };
 
 export const listOutput = {
+  as_of: AS_OF,
   days: z.number(),
   from: z.string().describe("YYYY-MM-DD"),
   to: z.string().describe("YYYY-MM-DD"),
   count: z.number(),
-  activities: z.array(activitySchema).describe("Newest first"),
+  activities: z.array(activitySchema).describe("Newest first; [] if none"),
 };
 
 export const listInput = {
@@ -77,15 +101,15 @@ export const listInput = {
     .describe(`How many days back to look (default ${DEFAULT_DAYS}, max ${MAX_DAYS})`),
 };
 
-const point = z.object({ date: z.string(), value: z.number().nullable() });
+const point = z.object({ date: z.string(), value: z.number().optional() });
 const metricTrend = z.object({
-  series: z.array(point).describe("Daily values, oldest first; null = no data that day"),
+  series: z.array(point).describe("Daily values, oldest first; a day with no data has no `value`"),
   rolling7: z.array(point).optional().describe("7-day rolling average (only weight, hrv, restingHR, sleepSecs)"),
-  current: z.number().nullable().describe("Latest value"),
-  avg7: z.number().nullable().describe("Latest 7-day average"),
-  change7d: z.number().nullable().describe("Change over 7 days, same unit as the metric"),
-  change28d: z.number().nullable().describe("Change over 28 days, same unit as the metric"),
-  direction: z.enum(["up", "down", "flat"]).nullable().describe("28-day direction; flat = within the metric's threshold"),
+  current: z.number().optional().describe("Latest value; omitted if no data"),
+  avg7: z.number().optional().describe("Latest 7-day average"),
+  change7d: z.number().optional().describe("Change over 7 days, same unit as the metric"),
+  change28d: z.number().optional().describe("Change over 28 days, same unit as the metric"),
+  direction: z.enum(["up", "down", "flat"]).optional().describe("28-day direction; flat = within the metric's threshold; omitted if not enough data"),
 });
 
 export const trendsInput = {
@@ -100,6 +124,7 @@ export const trendsInput = {
 };
 
 export const trendsOutput = {
+  as_of: AS_OF,
   days: z.number(),
   from: z.string().describe("YYYY-MM-DD"),
   to: z.string().describe("YYYY-MM-DD"),
@@ -109,7 +134,8 @@ export const trendsOutput = {
 export const toolDescriptions = {
   get_snapshot:
     "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) " +
-    "and the last 14 days of activities, from intervals.icu. " + GLOSSARY,
+    "and the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
+    "sync_source says whether each is a real sync time or a proxy). Every tool response has as_of (local time). " + GLOSSARY,
   get_latest_activity:
     "The most recent activity from the last 14 days, as the raw intervals.icu record (field names are intervals.icu's own). " +
     GLOSSARY,
@@ -123,19 +149,37 @@ export const toolDescriptions = {
     "weight, hrv, restingHR and sleepSecs are noisy, so they also include rolling7 (a 7-day rolling average; needs at least 4 days of data) next to the raw daily series. " +
     "ctl and atl are already smoothed by intervals.icu (42-day and 7-day weighting), so they are raw daily values with no extra smoothing. " +
     "eftp is a step series: it only changes occasionally, so days without a new value repeat the last known one. " +
-    "Missing days are null, never 0. " +
+    "A day with no data has no value (never 0). " +
     "Per metric: current (latest value), avg7 (latest 7-day average), change7d and change28d (current vs 7 / 28 days earlier; for the noisy metrics this compares 7-day averages), " +
     "and direction: up, down or flat, based on change28d. flat means the change is inside a small per-metric threshold " +
     "(weight 0.5 kg, hrv 3 ms, restingHR 2 bpm, sleepSecs 20 minutes, eftp 2%, ctl 3, atl 5, form 5), so it is not a real trend. " +
-    "direction is null when there is not enough data. " + GLOSSARY,
+    "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " + GLOSSARY,
 };
 
+// Arrays that stay as [] when empty: "none" is a real answer for these lists.
+const KEEP_EMPTY = new Set(["recentActivities", "activities", "series"]);
+
 // Wrap a result as an MCP tool response: structured data plus the same JSON as text.
-// The JSON round-trip drops undefined fields so the output matches the schema.
-function ok(data: object) {
-  const structuredContent = JSON.parse(JSON.stringify(data));
+// Adds as_of (local time) and strips empty fields with the one shared helper (clean.ts).
+// stripEmpty also does the JSON round-trip's job: no undefined fields reach the output.
+function ok(env: IntervalsEnv, now: Date, data: object) {
+  const structuredContent = stripEmpty({ as_of: asOf(now, env.TIMEZONE), ...data }, KEEP_EMPTY) as Record<string, unknown>;
   return { structuredContent, content: [{ type: "text" as const, text: JSON.stringify(structuredContent) }] };
 }
+
+// Timestamps in a raw intervals.icu activity that are UTC and get converted to local time.
+// ASSUMPTION: these names exist on activity records (check against real data). start_date_local is
+// already local so it is left alone. Unlisted fields pass through untouched.
+const UTC_ACTIVITY_TIMESTAMPS = ["start_date", "icu_sync_date", "analyzed", "updated", "created"];
+
+function localiseRawActivity(a: any, env: IntervalsEnv) {
+  const out = { ...a };
+  for (const f of UTC_ACTIVITY_TIMESTAMPS) if (f in out) out[f] = toLocalTimestamp(out[f], env.TIMEZONE);
+  return out;
+}
+
+// Tool view of an activity: the shared page mapping plus the local start time (the page JSON doesn't show it).
+const toolActivity = (a: any) => ({ ...mapActivity(a), startLocal: a.start_date_local });
 
 // Turn a thrown error into an MCP tool error (instead of crashing the request).
 function fail(err: unknown) {
@@ -144,7 +188,17 @@ function fail(err: unknown) {
 
 export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
   try {
-    return ok(await getSnapshot(env, now, fetchFn));
+    const { snapshot, rawActivities, sync } = await buildSnapshot(env, now, fetchFn);
+    return ok(env, now, {
+      ...snapshot,
+      recentActivities: rawActivities.map(toolActivity),
+      // Real sync stamps are UTC and get converted. Proxy values (start_date_local, a plain date) are already local.
+      last_activity_sync: sync.sync_source.activity?.includes("proxy")
+        ? sync.last_activity_sync
+        : toLocalTimestamp(sync.last_activity_sync, env.TIMEZONE),
+      last_wellness_sync: toLocalTimestamp(sync.last_wellness_sync, env.TIMEZONE),
+      sync_source: sync.sync_source,
+    });
   } catch (err) {
     return fail(err);
   }
@@ -153,7 +207,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
 export async function latestActivityTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
   try {
     const latest = await getLatest(env, now, fetchFn);
-    return ok({ activity: latest ?? null });
+    return ok(env, now, { activity: latest ? localiseRawActivity(latest, env) : undefined });
   } catch (err) {
     return fail(err);
   }
@@ -171,7 +225,7 @@ export async function listActivitiesTool(
     const from = shiftDate(to, -days);
     const data = await getActivities(env, from, to, fetchFn);
     if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
-    return ok({ days, from, to, count: data.length, activities: sortNewestFirst(data).map(mapActivity) });
+    return ok(env, now, { days, from, to, count: data.length, activities: sortNewestFirst(data).map(toolActivity) });
   } catch (err) {
     return fail(err);
   }
@@ -185,7 +239,7 @@ export async function trendsTool(
   cache?: Parameters<typeof getTrends>[4],
 ) {
   try {
-    return ok(await getTrends(env, args, now, fetchFn, cache));
+    return ok(env, now, await getTrends(env, args, now, fetchFn, cache));
   } catch (err) {
     return fail(err);
   }

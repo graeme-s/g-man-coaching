@@ -45,9 +45,62 @@ export function mapActivity(a: any) {
   };
 }
 
-// ?mode=snapshot: today's wellness, latest fitness numbers, and the last 14 days of activities
-// (recentActivities is sorted newest first).
-export async function getSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
+// ---------------------------------------------------------------------------------------------
+// SYNC FRESHNESS: the field names below are the ONLY place we guess where intervals.icu keeps
+// "when did this data last arrive". We can't reach intervals.icu from the sandbox, so every name
+// is an ASSUMPTION to check against a real record (the tool also reports which field it used).
+// Each list is tried in order; the first field present on a record wins.
+// ---------------------------------------------------------------------------------------------
+export const SYNC_FIELDS = {
+  // ASSUMPTION: activity `icu_sync_date` = when intervals.icu last synced/analysed the activity (UTC timestamp).
+  // ASSUMPTION: activity `analyzed` = when the analysis finished (timestamp).
+  // ASSUMPTION: activity `updated` = last edit time.
+  activity: ["icu_sync_date", "analyzed", "updated"],
+  // ASSUMPTION: wellness record `updated` = when the day's record was last written (UTC timestamp).
+  wellness: ["updated"],
+} as const;
+
+// The newest timestamp (as text) found in `records` under any of `fields`, plus which field gave it.
+function newestStamp(records: any[], fields: readonly string[]) {
+  let best: { value: string; field: string; ms: number } | undefined;
+  for (const r of records) {
+    const field = fields.find((f) => typeof r?.[f] === "string" && r[f] !== "");
+    if (!field) continue;
+    const text = r[field] as string;
+    // Compare as real moments (a missing zone is treated as UTC, same as time.ts).
+    const ms = Date.parse(/(Z|[+-]\d{2}:?\d{2})$/.test(text) || !text.includes("T") ? text : text + "Z");
+    if (!Number.isNaN(ms) && (!best || ms > best.ms)) best = { value: text, field, ms };
+  }
+  return best;
+}
+
+// When activity and wellness data last arrived. Uses the real sync fields when present; otherwise
+// falls back to the newest record's own timestamp (activity start time / wellness day) = a PROXY:
+// it shows how recent the newest record is, not when intervals.icu last synced.
+export function syncFreshness(acts: any[], wellness: any[]) {
+  const a = newestStamp(acts, SYNC_FIELDS.activity);
+  const w = newestStamp(wellness, SYNC_FIELDS.wellness);
+  const newestActStart = sortNewestFirst(acts)[0];
+  // Wellness records have `id` = the day (YYYY-MM-DD). Only count days that actually hold data.
+  const newestWellDay = wellness
+    .filter((d) => Object.entries(d ?? {}).some(([k, v]) => k !== "id" && v != null))
+    .map((d) => d.id as string | undefined)
+    .filter((id): id is string => typeof id === "string")
+    .sort()
+    .pop();
+  return {
+    last_activity_sync: a?.value ?? (startOf(newestActStart) || undefined),
+    last_wellness_sync: w?.value ?? newestWellDay,
+    sync_source: {
+      activity: a ? a.field : startOf(newestActStart) ? "start_date_local (proxy: newest activity start)" : undefined,
+      wellness: w ? w.field : newestWellDay ? "id (proxy: newest wellness day with data)" : undefined,
+    },
+  };
+}
+
+// Everything the snapshot needs, in one fetch: the page JSON (`snapshot`), the raw sorted
+// activities (for MCP tool extras like start time) and the sync freshness. Same 3 requests as before.
+export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
   const { today, ago14 } = window14(env, now);
 
   // Three requests at once: today's wellness, 14 days of wellness, 14 days of activities.
@@ -65,7 +118,8 @@ export async function getSnapshot(env: IntervalsEnv, now: Date = new Date(), fet
   // HRV: first field that has a value, in the shared HRV_FIELDS order.
   const hrv = HRV_FIELDS.map((f) => w?.[f]).find((v) => v != null) ?? null;
 
-  return {
+  const rawActivities = Array.isArray(acts) ? sortNewestFirst(acts) : [];
+  const snapshot = {
     date: today,
     wellness: {
       weight: w?.weight ?? recentWeight,
@@ -79,8 +133,17 @@ export async function getSnapshot(env: IntervalsEnv, now: Date = new Date(), fet
       atl: latestFitness?.atl ?? null,
       rampRate: latestFitness?.rampRate ?? null,
     },
-    recentActivities: Array.isArray(acts) ? sortNewestFirst(acts).map(mapActivity) : [],
+    recentActivities: rawActivities.map(mapActivity),
   };
+  // Today's record counts too (the range call may not include fresh edits).
+  const sync = syncFreshness(rawActivities, [...wellnessDays, ...(w && typeof w === "object" ? [{ id: today, ...w }] : [])]);
+  return { snapshot, rawActivities, sync };
+}
+
+// ?mode=snapshot: today's wellness, latest fitness numbers, and the last 14 days of activities
+// (recentActivities is sorted newest first). Unchanged JSON: the page depends on it.
+export async function getSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
+  return (await buildSnapshot(env, now, fetchFn)).snapshot;
 }
 
 // ?mode=latest: the newest activity in the 14-day list (greatest start time, whatever order

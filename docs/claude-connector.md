@@ -29,10 +29,12 @@ Once added, the connector syncs to the phone and Mac apps. Enable it per chat (t
 
 All tools are read-only and return data from intervals.icu.
 
+Every response has `as_of` (Europe/London time with offset, e.g. `2026-11-30T21:40:00+00:00`, `+01:00` in summer). Empty fields are left out rather than shown as null. Activity times are local. `get_snapshot` also has `last_activity_sync` and `last_wellness_sync`; `sync_source` says which intervals.icu field each came from, and "proxy" means it is only the newest record's time, not a real sync time.
+
 | Tool | What it does |
 | --- | --- |
 | `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities. |
-| `get_latest_activity` | The most recent activity from the last 14 days, or nothing if there is none. |
+| `get_latest_activity` | The most recent activity from the last 14 days, or no `activity` field if there is none. |
 | `list_activities` | Activities for the last `days` days (1 to 90, default 14). |
 | `get_trends` | Direction of travel for weight, HRV, resting HR, sleep, eFTP, fitness (CTL), fatigue (ATL) and form over the last `days` days (1 to 365, default 90). Optional `metrics` list. |
 

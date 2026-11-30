@@ -20,7 +20,7 @@ The Worker first copied the val exactly; issue #14 then fixed these on purpose (
 - HRV tries `hrv`, then `hrv4TrainingHRV`, then `hrvSDNN` (the list `HRV_FIELDS` in `src/intervals.ts`), in both the snapshot and trends.
 - If intervals.icu answers with an error status, the Worker returns 502 `{ "error": "intervals.icu returned <status>" }` (MCP tools return an error). The API key is never included.
 - Missing wellness and activity fields are `null`, not left out.
-- `?mode=latest` with no activities returns 404 `{ "error": "no recent activities" }` (the MCP tool still returns `{ "activity": null }`).
+- `?mode=latest` with no activities returns 404 `{ "error": "no recent activities" }` (the MCP tool returns just `as_of`, with no `activity`).
 - "Today" and the date windows use the athlete's timezone: the `TIMEZONE` var in `wrangler.toml` (default `Europe/London`), not UTC.
 - Fitness (CTL/ATL/rampRate) comes from the last day that actually has a `ctl` value (missing counts as no value).
 
@@ -34,10 +34,10 @@ The intervals.icu field names are listed in one table at the top of `src/trends.
 
 ## MCP server (`/mcp`)
 
-Streamable HTTP MCP endpoint built with the Cloudflare Agents SDK (`McpAgent`, code in `src/mcp.ts`, tools in `src/tools.ts`). Read-only tools; each returns `structuredContent` (with an `outputSchema`) plus the same JSON as text:
+Streamable HTTP MCP endpoint built with the Cloudflare Agents SDK (`McpAgent`, code in `src/mcp.ts`, tools in `src/tools.ts`). Read-only tools; each returns `structuredContent` (with an `outputSchema`) plus the same JSON as text. Tool output differs from the `?mode=` page JSON: every response has `as_of` (Europe/London offset, `TIMEZONE` var), empty fields (null, "", {}, []) are stripped by one helper (`src/clean.ts`; empty `recentActivities`/`activities`/`series` stay `[]`), activities carry `startLocal`, and raw UTC timestamps in `get_latest_activity` become local time. `get_snapshot` adds `last_activity_sync`, `last_wellness_sync` and `sync_source`; the guessed intervals.icu field names are in one table, `SYNC_FIELDS` in `src/snapshot.ts` (ASSUMPTIONs; falls back to the newest record, flagged as a proxy):
 
 - `get_snapshot`: today's fitness (CTL/ATL/rampRate), wellness and last 14 days of activities.
-- `get_latest_activity`: `{ activity }`, the newest activity in the last 14 days (raw intervals.icu record), or `null`.
+- `get_latest_activity`: `{ activity }`, the newest activity in the last 14 days (raw intervals.icu record), or omitted if none.
 - `list_activities({ days })`: activities for the last `days` days (default 14, max 90).
 - `get_trends({ days?, metrics? })`: the same JSON as `/?mode=trends` (default 90 days, max 365; metrics default to all).
 
