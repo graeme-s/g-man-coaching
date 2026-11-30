@@ -12,7 +12,13 @@ import {
   snapshotOutput,
   snapshotTool,
   toolDescriptions,
+  powerCurveInput,
+  powerCurveOutput,
+  powerCurveTool,
   trendsInput,
+  windowInput,
+  windowOutput,
+  windowTool,
   trendsOutput,
   trendsTool,
   weeklyInput,
@@ -71,6 +77,26 @@ export class GManMCP extends McpAgent<Env> {
         annotations: readOnly,
       },
       (args) => weeklyTool(this.env, args),
+    );
+    this.server.registerTool(
+      "get_power_curve",
+      {
+        description: toolDescriptions.get_power_curve,
+        inputSchema: powerCurveInput,
+        outputSchema: powerCurveOutput,
+        annotations: readOnly,
+      },
+      (args) => powerCurveTool(this.env, args),
+    );
+    this.server.registerTool(
+      "get_activity_window",
+      {
+        description: toolDescriptions.get_activity_window,
+        inputSchema: windowInput,
+        outputSchema: windowOutput,
+        annotations: readOnly,
+      },
+      (args) => windowTool(this.env, args),
     );
   }
 }
