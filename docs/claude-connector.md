@@ -33,8 +33,8 @@ Every response has `as_of` (Europe/London time with offset, e.g. `2026-11-30T21:
 
 | Tool | What it does |
 | --- | --- |
-| `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities (probable duplicates left out). Also `possible_duplicates` and `duplicate_load_7d`, see below, and `readiness`, see below. |
-| `get_latest_activity` | The most recent activity from the last 14 days, or no `activity` field if there is none. |
+| `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities (probable duplicates left out). Also `possible_duplicates` and `duplicate_load_7d`, see below, `readiness`, see below, and `settings` (FTP, LTHR, max HR, resting HR, HR and power zones with watts, weight, per sport VirtualRide / Ride / Run). Settings come from the latest non-duplicate activity of each sport in the last 14 days; a sport with no recent activity is listed in `settings.missing_sports`. |
+| `get_activity` | One activity in detail: `id` or `"latest"` (newest non-duplicate activity of the last 14 days), and `detail` = `"summary"` (default) or `"full"` (the raw intervals.icu record). Summary: name, type, local start, time, distance, elevation; avg and normalised power, IF (a percentage, 82.5 = 0.825), VI, loads, eFTP; HR, cadence; decoupling, power:HR, W′ depletion, joules above FTP; time in power and HR zones; interval summary; segment efforts (name, time, power, HR; `segments_unavailable` if they could not be read); source; `is_duplicate`; `is_race` (from the name: "Race:" or "Zwift Racing League"); RPE, feel and notes if logged. Replaces `get_latest_activity`. |
 | `list_activities` | Activities for the last `days` days (1 to 90, default 14). Probable duplicates are left out unless `include_duplicates` is true. |
 | `get_trends` | Direction of travel for weight, HRV, resting HR, sleep, eFTP, fitness (CTL), fatigue (ATL), form (`form`, points) and form as a percentage of CTL (`form_pct`) over the last `days` days (1 to 365, default 90). Optional `metrics` list. |
 
@@ -53,6 +53,8 @@ Form zones: `transition` (above +20), `fresh` (+5 to +20), `grey` (−10 to +5),
 - "How's my form today?"
 - "Summarise my last 2 weeks of training."
 - "What did I do in my last activity and how hard was it?"
+- "Show me my last activity in detail."
+- "How did the intervals go in my last race? Any segment efforts?"
 - "How are my weight and HRV trending over the last 3 months?"
 - "Is my fitness going up or down, and am I getting more tired?"
 - "Has my eFTP changed this year?"

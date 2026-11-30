@@ -1,0 +1,164 @@
+// get_activity: latest vs id, summary vs full, duplicates, races, segments. Fake fetch, no network.
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { activityOutput, activityTool } from "../src/tools";
+import { isRaceName, summariseActivity } from "../src/activity";
+
+const NOW = new Date("2026-11-30T12:00:00Z");
+const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
+
+const zwift: any = {
+  id: "i100", name: "Race: Stage 3", type: "VirtualRide", source: "ZWIFT", race: false,
+  start_date: "2026-11-29T18:00:00Z", start_date_local: "2026-11-29T18:00:00", moving_time: 3600, elapsed_time: 3600,
+  icu_distance: 30000, total_elevation_gain: 250, icu_average_watts: 220, icu_weighted_avg_watts: 235,
+  icu_intensity: 82.5, icu_variability_index: 1.07, icu_training_load: 70, power_load: 70, hr_load: 65,
+  icu_rolling_ftp: 248, average_heartrate: 150, max_heartrate: 180, average_cadence: 90, decoupling: 2.1,
+  icu_efficiency_factor: 1.5, icu_max_wbal_depletion: 12000, icu_joules_above_ftp: 20000,
+  icu_zone_times: [{ id: "Z1", secs: 600 }, { id: "Z2", secs: 3000 }], icu_hr_zone_times: [100, 200, 300],
+  interval_summary: ["2x 7m16s 251w"], stream_types: ["time", "watts", "latlng", "heartrate"], device_watts: true,
+  has_segments: true,
+};
+// HealthFit copy of the same ride: flagged as a duplicate of i100.
+const copy: any = {
+  id: "i101", name: "Zwift", type: "VirtualRide", source: "OAUTH_CLIENT", oauth_client_name: "HealthFit",
+  start_date: "2026-11-29T18:00:00Z", start_date_local: "2026-11-29T18:00:00", moving_time: 3600, elapsed_time: 3600,
+  stream_types: ["time", "heartrate"], average_heartrate: 140, icu_training_load: 50,
+};
+const older: any = { id: "i50", name: "Easy spin", start_date_local: "2026-11-25T08:00:00", start_date: "2026-11-25T08:00:00Z", moving_time: 1800 };
+
+const efforts = [{ name: "The Grade", elapsed_time: 300, average_watts: 300, average_heartrate: 170 }];
+
+// Fake API: activity list, single activity, segments (status configurable).
+function fake(opts: { list?: any[]; byId?: Record<string, any>; segments?: any; segStatus?: number } = {}) {
+  const urls: string[] = [];
+  const fn = async (url: string) => {
+    urls.push(url);
+    if (url.includes("/segments")) {
+      return opts.segStatus ? new Response("x", { status: opts.segStatus }) : new Response(JSON.stringify(opts.segments ?? efforts));
+    }
+    if (url.includes("/athlete/i0/activities")) return new Response(JSON.stringify(opts.list ?? [older, copy, zwift]));
+    const id = url.split("/activity/")[1];
+    const rec = (opts.byId ?? { i100: zwift, i101: copy, i50: older })[id];
+    return rec ? new Response(JSON.stringify(rec)) : new Response("x", { status: 404 });
+  };
+  return { fn, urls };
+}
+
+function valid(res: any) {
+  expect(res.isError).toBeUndefined();
+  expect(() => z.object(activityOutput).parse(res.structuredContent)).not.toThrow();
+  expect(JSON.parse(res.content[0].text)).toEqual(res.structuredContent);
+  return res.structuredContent;
+}
+
+describe("get_activity", () => {
+  it("latest = newest non-duplicate, one list call", async () => {
+    const f = fake();
+    const s = valid(await activityTool(env, { id: "latest" }, f.fn, NOW));
+    expect(s.detail).toBe("summary");
+    expect(s.activity).toMatchObject({ id: "i100", name: "Race: Stage 3", start_local: "2026-11-29T18:00:00", is_duplicate: false });
+    expect(f.urls.filter((u) => u.includes("/activities"))).toHaveLength(1);
+    expect(f.urls.some((u) => u.includes("oldest=2026-11-16&newest=2026-11-30"))).toBe(true);
+  });
+  it("latest skips a duplicate even if it is the newest", async () => {
+    const newerCopy = { ...copy, start_date_local: "2026-11-29T18:05:00", start_date: "2026-11-29T18:05:00Z" };
+    const s = valid(await activityTool(env, { id: "latest" }, fake({ list: [older, zwift, newerCopy] }).fn, NOW));
+    expect(s.activity.id).toBe("i100");
+  });
+  it("latest with no activities returns just as_of and detail", async () => {
+    const s = valid(await activityTool(env, { id: "latest" }, fake({ list: [] }).fn, NOW));
+    expect(s.activity).toBeUndefined();
+  });
+  it("by id: GETs the activity at the API root and flags a duplicate", async () => {
+    const f = fake();
+    const s = valid(await activityTool(env, { id: "i101" }, f.fn, NOW));
+    expect(s.activity).toMatchObject({ id: "i101", is_duplicate: true, duplicate_of: "i100", source: "OAUTH_CLIENT" });
+    expect(f.urls[0]).toBe("https://intervals.icu/api/v1/activity/i101");
+    expect(f.urls.some((u) => u.includes("oldest=2026-11-28&newest=2026-11-30"))).toBe(true);
+  });
+  it("by id: a non-duplicate is not flagged; duplicate_of is omitted", async () => {
+    const s = valid(await activityTool(env, { id: "i100" }, fake().fn, NOW));
+    expect(s.activity.is_duplicate).toBe(false);
+    expect("duplicate_of" in s.activity).toBe(false);
+  });
+  it("unknown id is a tool error", async () => {
+    const res: any = await activityTool(env, { id: "nope" }, fake().fn, NOW);
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toContain("404");
+  });
+  it("summary maps the confirmed fields; IF stays a percentage", async () => {
+    const a = valid(await activityTool(env, { id: "i100" }, fake().fn, NOW)).activity;
+    expect(a).toMatchObject({
+      type: "VirtualRide", moving_time_secs: 3600, distance_metres: 30000, elevation_metres: 250,
+      avg_power_w: 220, normalised_power_w: 235, intensity_factor_pct: 82.5, variability_index: 1.07,
+      training_load: 70, power_load: 70, hr_load: 65, eftp_w: 248, avg_hr: 150, max_hr: 180, avg_cadence: 90,
+      decoupling_pct: 2.1, efficiency_factor: 1.5, wbal_max_depletion_joules: 12000, joules_above_ftp: 20000,
+      power_zone_times: [{ zone: "Z1", secs: 600 }, { zone: "Z2", secs: 3000 }], hr_zone_times_secs: [100, 200, 300],
+      interval_summary: ["2x 7m16s 251w"], source: "ZWIFT", is_race: true,
+    });
+  });
+  it("summary leaves out fields the record does not have", async () => {
+    const a = valid(await activityTool(env, { id: "i50" }, fake().fn, NOW)).activity;
+    expect(a).toMatchObject({ id: "i50", name: "Easy spin", is_duplicate: false, is_race: false });
+    for (const k of ["avg_power_w", "intensity_factor_pct", "power_zone_times", "rpe", "notes", "segments", "segments_unavailable", "source"]) {
+      expect(k in a).toBe(false);
+    }
+  });
+  it("rpe, feel and notes appear when present (ASSUMPTION names)", () => {
+    const s: any = summariseActivity({ icu_rpe: 7, feel: 2, description: "Legs heavy" }, { isDuplicate: false });
+    expect(s).toMatchObject({ rpe: 7, feel: 2, notes: "Legs heavy" });
+  });
+  it("full returns the raw record, with UTC timestamps made local", async () => {
+    const a = valid(await activityTool(env, { id: "i100", detail: "full" }, fake().fn, NOW)).activity;
+    expect(a.icu_intensity).toBe(82.5);
+    expect(a.start_date).toBe("2026-11-29T18:00:00+00:00");
+    expect("is_race" in a).toBe(false);
+    expect(a.has_segments).toBe(true);
+  });
+  it("full makes no segments call", async () => {
+    const f = fake();
+    await activityTool(env, { id: "i100", detail: "full" }, f.fn, NOW);
+    expect(f.urls.some((u) => u.includes("segments"))).toBe(false);
+  });
+});
+
+describe("is_race", () => {
+  it("is decided by name, case-insensitive, never by `race`", () => {
+    expect(isRaceName("Race: Stage 3")).toBe(true);
+    expect(isRaceName("zwift racing league - Div 2")).toBe(true);
+    expect(isRaceName("Zwift - Group ride")).toBe(false);
+    expect(isRaceName(undefined)).toBe(false);
+    const s: any = summariseActivity({ name: "Zwift Racing League: Week 3", race: false }, { isDuplicate: false });
+    expect(s.is_race).toBe(true);
+    expect((summariseActivity({ name: "Social", race: true }, { isDuplicate: false }) as any).is_race).toBe(false);
+  });
+});
+
+describe("segments", () => {
+  it("are mapped when has_segments is true", async () => {
+    const f = fake();
+    const a = valid(await activityTool(env, { id: "i100" }, f.fn, NOW)).activity;
+    expect(a.segments).toEqual([{ name: "The Grade", time_secs: 300, avg_watts: 300, avg_hr: 170 }]);
+    expect(f.urls).toContain("https://intervals.icu/api/v1/activity/i100/segments");
+    expect("segments_unavailable" in a).toBe(false);
+  });
+  it("are not requested when has_segments is not true", async () => {
+    const f = fake();
+    const a = valid(await activityTool(env, { id: "i50" }, f.fn, NOW)).activity;
+    expect(f.urls.some((u) => u.includes("segments"))).toBe(false);
+    expect("segments" in a).toBe(false);
+    expect("segments_unavailable" in a).toBe(false);
+  });
+  it("404 or any failure gives segments_unavailable, not an error", async () => {
+    for (const segStatus of [404, 500]) {
+      const a = valid(await activityTool(env, { id: "i100" }, fake({ segStatus }).fn, NOW)).activity;
+      expect(a.segments_unavailable).toBe(true);
+      expect("segments" in a).toBe(false);
+      expect(a.name).toBe("Race: Stage 3");
+    }
+  });
+  it("an unreadable segments body is also segments_unavailable", async () => {
+    const a = valid(await activityTool(env, { id: "i100" }, fake({ segments: { oops: 1 } }).fn, NOW)).activity;
+    expect(a.segments_unavailable).toBe(true);
+  });
+});

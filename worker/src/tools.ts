@@ -2,10 +2,12 @@
 // Handlers are plain functions (env in, result out) so tests can call them without an MCP connection.
 import { z } from "zod";
 import { type FetchFn, type IntervalsEnv, getActivities, shiftDate, todayFor } from "./intervals";
-import { buildSnapshot, getLatest, mapActivity, sortNewestFirst } from "./snapshot";
+import { buildSnapshot, mapActivity, sortNewestFirst } from "./snapshot";
 import { stripEmpty } from "./clean";
 import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
+import { getActivityData, getSegments, summariseActivity } from "./activity";
+import { settingsFromActivities } from "./settings";
 import { getReadiness } from "./readiness";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
@@ -79,6 +81,29 @@ const readinessSchema = z.object({
   }).optional(),
 });
 
+const zoneBand = z.object({ zone: z.number(), from: z.number(), to: z.number().optional().describe("Omitted = no upper limit") });
+const sportSettings = z.object({
+  ftp: num.describe("W"),
+  lthr: num.describe("bpm"),
+  max_hr: num.describe("bpm"),
+  resting_hr: num.describe("bpm"),
+  weight: num.describe("kg"),
+  hr_zones: z.array(zoneBand).optional().describe("Heart-rate zones in bpm (from/to)"),
+  power_zones: z.array(z.object({
+    zone: z.number(),
+    from_pct: z.number().describe("% of FTP"),
+    to_pct: z.number().optional().describe("% of FTP; omitted = no upper limit"),
+    from_watts: num.describe("W, from this sport's FTP"),
+    to_watts: num.describe("W"),
+  })).optional(),
+  source_activity: z.object({ id: z.union([z.string(), z.number()]).optional(), date: z.string().optional() }).describe("The activity these settings were read from"),
+});
+const settingsSchema = z.object({
+  weight: num.describe("kg; icu_weight of the most recent source activity"),
+  sports: z.object({ VirtualRide: sportSettings.optional(), Ride: sportSettings.optional(), Run: sportSettings.optional() }).optional().describe("Omitted if no sport has recent activity"),
+  missing_sports: z.array(z.string()).optional().describe("Sports with no activity in the last 14 days, so no settings (absent from `sports`)"),
+});
+
 export const snapshotOutput = {
   as_of: AS_OF,
   date: z.string().describe("Today, YYYY-MM-DD (athlete's timezone)"),
@@ -106,6 +131,10 @@ export const snapshotOutput = {
     atl: num.describe("fatigue"),
     rampRate: num,
   }).optional().describe("Omitted if there is no fitness data"),
+  settings: settingsSchema.describe(
+    "Athlete settings (FTP, LTHR, max HR, zones, weight) per sport, read from the latest non-duplicate activity of each sport in the last 14 days " +
+    "(each activity records the settings in force for it); sports with no recent activity are in missing_sports. Zone boundaries are upper bounds read as contiguous zones.",
+  ),
   readiness: readinessSchema.describe("Is today OK for a test or hard session? Computed from the last 60 days of wellness data"),
   recentActivities: z.array(activitySchema).describe("Last 14 days of activities, newest first, probable duplicates left out; [] if none"),
   possible_duplicates: z.array(z.object({
@@ -119,14 +148,20 @@ export const snapshotOutput = {
   duplicate_load_7d: z.number().describe("Total load of possible_duplicates in the last 7 days (today and the 6 days before); 0 if none"),
 };
 
-export const latestOutput = {
+export const activityInput = {
+  id: z.string().describe('intervals.icu activity id (e.g. "i12345678"), or "latest" for the newest non-duplicate activity in the last 14 days'),
+  detail: z.enum(["summary", "full"]).optional().describe('"summary" (default) = key numbers; "full" = the raw intervals.icu record'),
+};
+
+export const activityOutput = {
   as_of: AS_OF,
+  detail: z.enum(["summary", "full"]),
   activity: z
     .record(z.string(), z.unknown())
     .optional()
     .describe(
-      "The most recent activity in the last 14 days, as returned by intervals.icu with empty fields removed " +
-      "and timestamps converted to local time with offset; omitted if there is none",
+      "summary: tidy key fields (see the tool description); full: the raw intervals.icu record with empty fields removed " +
+      "and UTC timestamps converted to local time. Omitted if there is no activity (latest only)",
     ),
 };
 
@@ -191,14 +226,23 @@ export const toolDescriptions = {
     "possible_duplicates with the load each adds; duplicate_load_7d is their total load over the last 7 days. " +
     "LIMITATION: CTL, ATL and form come from intervals.icu and STILL INCLUDE duplicate load, so fatigue can look inflated by about duplicate_load_7d. " +
     "The fix is to delete the duplicate in intervals.icu; nothing is deleted automatically. " +
+    "`settings` = FTP, LTHR, max HR, resting HR, HR zones (bpm) and power zones (% of FTP and watts) per sport (VirtualRide, Ride, Run), plus current weight; " +
+    "they come from the latest non-duplicate activity of each sport in the last 14 days, so a sport with no recent activity is listed in settings.missing_sports. " +
     "`readiness` is the green/amber/red answer to 'does a test or hard session go ahead today?': USE IT whenever deciding that. " +
     "It compares today's HRV and resting HR with 60-day baselines (hrv normal range = mean +/- 1 SD) and raises flags: " +
     "hrv_low, rhr_up (5+ bpm above baseline two days running), short_sleep (under 6 h last night), form_high_risk (form zone is high_risk: form below -30 as a PERCENTAGE OF CTL by default, i.e. (CTL - ATL) / CTL below -30%; or below -30 points if the worker is set to absolute mode). " +
     "readiness.form has value (CTL - ATL), percent, zone (transition >+20, fresh +5..+20, grey -10..+5, optimal -30..-10, high_risk <-30) and mode (percent or absolute). " +
     "Red = 2+ flags or form_high_risk; amber = 1 flag; green = none. A flag that is missing from the output is UNKNOWN (no data), not false; " +
     "unknown_flags counts them, so say when the status rests on incomplete data. " + GLOSSARY,
-  get_latest_activity:
-    "The most recent activity from the last 14 days, as the raw intervals.icu record (field names are intervals.icu's own). " +
+  get_activity:
+    'One activity in detail: id (or "latest" = newest non-duplicate activity of the last 14 days). detail "summary" (default) or "full" (the raw intervals.icu record). ' +
+    "Summary fields: name, type, start_local, moving_time_secs, distance_metres, elevation_metres; avg_power_w, normalised_power_w, " +
+    "intensity_factor_pct (IF as a PERCENTAGE, e.g. 82.5 = 0.825), variability_index, training_load, power_load, hr_load, eftp_w; avg_hr, max_hr, avg_cadence; " +
+    "decoupling_pct, efficiency_factor / power_hr (power:HR), wbal_max_depletion_joules (W' max depletion), joules_above_ftp; " +
+    "power_zone_times ([{zone, secs}], indoor rides) and hr_zone_times_secs (Zone 1 first); interval_summary (detected intervals, e.g. \"2x 7m16s 251w\"); " +
+    "segments ([{name, time_secs, avg_watts, avg_hr}], only when the activity has segments; segments_unavailable is true if they could not be read); " +
+    "source (ZWIFT, Garmin, HealthFit...), is_duplicate and duplicate_of (probable duplicate, e.g. a HealthFit copy); " +
+    'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged. Missing fields are left out. ' +
     GLOSSARY,
   list_activities:
     `List activities for the last N days (default ${DEFAULT_DAYS}, max ${MAX_DAYS}), newest first. ` +
@@ -267,6 +311,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
     return ok(env, now, {
       ...snapshot,
       readiness,
+      settings: settingsFromActivities(rawActivities),
       recentActivities: kept.map(toolActivity),
       possible_duplicates,
       duplicate_load_7d,
@@ -282,10 +327,19 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
   }
 }
 
-export async function latestActivityTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
+export async function activityTool(
+  env: IntervalsEnv,
+  args: { id: string; detail?: "summary" | "full" },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+) {
   try {
-    const latest = await getLatest(env, now, fetchFn);
-    return ok(env, now, { activity: latest ? localiseRawActivity(latest, env) : undefined });
+    const detail = args.detail ?? "summary";
+    const found = await getActivityData(env, args.id, now, fetchFn);
+    if (!found) return ok(env, now, { detail });
+    if (detail === "full") return ok(env, now, { detail, activity: localiseRawActivity(found.raw, env) });
+    const summary = summariseActivity(found.raw, found.dup);
+    return ok(env, now, { detail, activity: { ...summary, ...(await getSegments(env, found.raw, fetchFn)) } });
   } catch (err) {
     return fail(err);
   }
