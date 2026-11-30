@@ -34,14 +34,16 @@ All tools are read-only and return data from intervals.icu.
 | `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities. |
 | `get_latest_activity` | The most recent activity from the last 14 days, or nothing if there is none. |
 | `list_activities` | Activities for the last `days` days (1 to 90, default 14). |
-
-Trend tools are coming in #5.
+| `get_trends` | Direction of travel for weight, HRV, resting HR, sleep, eFTP, fitness (CTL), fatigue (ATL) and form over the last `days` days (1 to 365, default 90). Optional `metrics` list. |
 
 ## Example prompts
 
 - "How's my form today?"
 - "Summarise my last 2 weeks of training."
 - "What did I do in my last activity and how hard was it?"
+- "How are my weight and HRV trending over the last 3 months?"
+- "Is my fitness going up or down, and am I getting more tired?"
+- "Has my eFTP changed this year?"
 
 ## Re-authorising
 

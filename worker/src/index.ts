@@ -3,6 +3,7 @@ import OAuthProvider, { type OAuthHelpers } from "@cloudflare/workers-oauth-prov
 import { handleAuthRoutes } from "./auth";
 import { GManMCP } from "./mcp";
 import { getLatest, getSnapshot } from "./snapshot";
+import { TrendsInputError, clampDays, getTrends } from "./trends";
 
 // The Durable Object class must be exported from the Worker entry point.
 export { GManMCP };
@@ -96,8 +97,15 @@ const appHandler = {
           }
           return json(request, latest);
         }
+        if (mode === "trends") {
+          // days is clamped to 1-365; metrics is a comma-separated list (default: all).
+          const days = clampDays(parseInt(url.searchParams.get("days") ?? "", 10));
+          const metrics = url.searchParams.get("metrics")?.split(",");
+          return json(request, await getTrends(env, { days, metrics }));
+        }
         return json(request, { error: "Use ?mode=snapshot or ?mode=latest" }, 400);
       } catch (err) {
+        if (err instanceof TrendsInputError) return json(request, { error: err.message }, 400);
         return json(request, { error: (err as Error).message }, 500);
       }
     }
