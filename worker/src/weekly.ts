@@ -49,7 +49,7 @@ function sportOf(type: unknown): Sport | undefined {
 const secsOf = (a: any) => Math.max(Number(a?.moving_time) || 0, Number(a?.elapsed_time) || 0);
 
 // Local date (YYYY-MM-DD) of an activity: start_date_local is already local; otherwise convert the UTC start.
-function activityDate(a: any, timeZone: string): string | undefined {
+export function activityDate(a: any, timeZone: string): string | undefined {
   const local = a?.start_date_local;
   if (typeof local === "string" && /^\d{4}-\d{2}-\d{2}/.test(local)) return local.slice(0, 10);
   const utc = a?.start_date;

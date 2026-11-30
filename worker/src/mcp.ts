@@ -12,6 +12,9 @@ import {
   snapshotOutput,
   snapshotTool,
   toolDescriptions,
+  powerCurveInput,
+  powerCurveOutput,
+  powerCurveTool,
   trendsInput,
   trendsOutput,
   trendsTool,
@@ -71,6 +74,16 @@ export class GManMCP extends McpAgent<Env> {
         annotations: readOnly,
       },
       (args) => weeklyTool(this.env, args),
+    );
+    this.server.registerTool(
+      "get_power_curve",
+      {
+        description: toolDescriptions.get_power_curve,
+        inputSchema: powerCurveInput,
+        outputSchema: powerCurveOutput,
+        annotations: readOnly,
+      },
+      (args) => powerCurveTool(this.env, args),
     );
   }
 }

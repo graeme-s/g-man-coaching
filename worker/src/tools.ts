@@ -10,6 +10,7 @@ import { getActivityData, getSegments, summariseActivity } from "./activity";
 import { settingsFromActivities } from "./settings";
 import { getReadiness } from "./readiness";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
+import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
 export const DEFAULT_DAYS = 14;
@@ -250,7 +251,34 @@ export const weeklyOutput = {
   weeks: z.array(weekSchema).describe("Oldest first; every week is present, with zeros when empty"),
 };
 
+export const powerCurveInput = {
+  windows: z.array(z.number().int().min(1).max(MAX_WINDOW_DAYS)).max(MAX_WINDOWS).optional()
+    .describe(`Windows in days, each ending today (default ${DEFAULT_WINDOWS.join(", ")}; max ${MAX_WINDOW_DAYS} days)`),
+  durations: z.array(z.number().int().min(1).max(MAX_DURATION_SECS)).max(MAX_DURATIONS).optional()
+    .describe(`Effort lengths in seconds (default ${DEFAULT_DURATIONS.join(", ")} = 5 s, 1, 5, 20, 60 min)`),
+};
+export const powerCurveOutput = {
+  as_of: AS_OF,
+  windows: z.array(z.object({
+    days: z.number(), from: z.string().describe("YYYY-MM-DD, local"), to: z.string().describe("YYYY-MM-DD, local"),
+    bests: z.array(z.object({
+      secs: z.number().describe("Effort length in seconds"), watts: z.number(),
+      date: z.string().describe("Local date the best was set, YYYY-MM-DD"), activity_id: z.string(),
+    })).optional().describe("Best per duration; a duration with no data is left out"),
+  })),
+  durations_secs: z.array(z.number()),
+  source: z.string().describe("Which data path was used"),
+  rides_considered: z.number().describe("Non-duplicate rides with power in the longest window"),
+  excluded_efforts: z.number().optional().describe("Bests set by an activity that is a duplicate or has no power, left out"),
+};
+
 export const toolDescriptions = {
+  get_power_curve:
+    `Best power (watts) for each window in days (default ${DEFAULT_WINDOWS.join(" and ")}, each ending today, Europe/London dates) at each duration ` +
+    `(default 5 s, 1, 5, 20 and 60 min), with the local date and activity id where each best was set. Use get_activity with that id for detail. ` +
+    "INDOOR ONLY by rule: only non-duplicate rides with real power count (a watts stream or device_watts true), because the athlete has no outdoor power meter; " +
+    "type and trainer are never used. A duration with no data is left out of bests. `source` says which data path was used; excluded_efforts counts bests set by a duplicate or a ride without power. " +
+    "Cached for 1 hour. " + GLOSSARY,
   get_snapshot:
     "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) " +
     "and the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
@@ -438,6 +466,20 @@ export async function weeklyTool(
 ) {
   try {
     return ok(env, now, await getWeeklySummary(env, args, now, fetchFn));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function powerCurveTool(
+  env: IntervalsEnv,
+  args: { windows?: number[]; durations?: number[] },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof getPowerCurve>[4],
+) {
+  try {
+    return ok(env, now, await getPowerCurve(env, args, now, fetchFn, cache));
   } catch (err) {
     return fail(err);
   }
