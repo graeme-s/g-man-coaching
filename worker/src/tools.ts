@@ -44,6 +44,7 @@ const activitySchema = z.object({
 });
 
 const flag = z.boolean().optional();
+const formZoneSchema = z.enum(["transition", "fresh", "grey", "optimal", "high_risk"]);
 const baselineFields = {
   days: z.number().optional().describe("Days of data in the 60-day window"),
   mean: num.describe("60-day mean; omitted if too little data"),
@@ -59,7 +60,7 @@ const readinessSchema = z.object({
     hrv_low: flag.describe("Today's HRV is below the normal range (mean - 1 SD)"),
     rhr_up: flag.describe("Resting HR 5+ bpm above the 60-day mean on today AND yesterday"),
     short_sleep: flag.describe("Last night under 6 h"),
-    form_high_risk: flag.describe("Form (CTL - ATL) below -30"),
+    form_high_risk: flag.describe("Form zone is high_risk: form below -30, as a % of CTL in percent mode (default) or in points in absolute mode (see readiness.form.mode)"),
   }).optional().describe("A flag that is OMITTED is unknown (data missing), not false; omitted entirely if all four are unknown"),
   hrv: z.object({
     ...baselineFields,
@@ -69,7 +70,13 @@ const readinessSchema = z.object({
   }).optional(),
   restingHR: z.object(baselineFields).optional(),
   sleep: z.object({ last_night_hours: num.describe("Hours, from today's wellness record") }).optional(),
-  form: z.object({ value: num.describe("CTL - ATL"), date: z.string().optional().describe("Day the form value is from") }).optional(),
+  form: z.object({
+    value: num.describe("CTL - ATL (absolute points)"),
+    percent: num.describe("(CTL - ATL) / CTL * 100; omitted if CTL is 0 or missing"),
+    zone: formZoneSchema.optional().describe("Band under `mode`: transition (>+20), fresh (+5..+20), grey (-10..+5), optimal (-30..-10), high_risk (<-30)"),
+    mode: z.enum(["percent", "absolute"]).describe("Which number the zone and form_high_risk use: percent of CTL (default) or absolute points (FORM_BAND_MODE)"),
+    date: z.string().optional().describe("Day the form value is from"),
+  }).optional(),
 });
 
 export const snapshotOutput = {
@@ -153,6 +160,7 @@ const metricTrend = z.object({
   change7d: z.number().optional().describe("Change over 7 days, same unit as the metric"),
   change28d: z.number().optional().describe("Change over 28 days, same unit as the metric"),
   direction: z.enum(["up", "down", "flat"]).optional().describe("28-day direction; flat = within the metric's threshold; omitted if not enough data"),
+  zone: formZoneSchema.optional().describe("form and form_pct only: band of the latest day, read as % of CTL or absolute points per FORM_BAND_MODE"),
 });
 
 export const trendsInput = {
@@ -185,7 +193,8 @@ export const toolDescriptions = {
     "The fix is to delete the duplicate in intervals.icu; nothing is deleted automatically. " +
     "`readiness` is the green/amber/red answer to 'does a test or hard session go ahead today?': USE IT whenever deciding that. " +
     "It compares today's HRV and resting HR with 60-day baselines (hrv normal range = mean +/- 1 SD) and raises flags: " +
-    "hrv_low, rhr_up (5+ bpm above baseline two days running), short_sleep (under 6 h last night), form_high_risk (form below -30). " +
+    "hrv_low, rhr_up (5+ bpm above baseline two days running), short_sleep (under 6 h last night), form_high_risk (form zone is high_risk: form below -30 as a PERCENTAGE OF CTL by default, i.e. (CTL - ATL) / CTL below -30%; or below -30 points if the worker is set to absolute mode). " +
+    "readiness.form has value (CTL - ATL), percent, zone (transition >+20, fresh +5..+20, grey -10..+5, optimal -30..-10, high_risk <-30) and mode (percent or absolute). " +
     "Red = 2+ flags or form_high_risk; amber = 1 flag; green = none. A flag that is missing from the output is UNKNOWN (no data), not false; " +
     "unknown_flags counts them, so say when the status rests on incomplete data. " + GLOSSARY,
   get_latest_activity:
@@ -198,14 +207,15 @@ export const toolDescriptions = {
   get_trends:
     `Direction of travel over the last N days (default ${DEFAULT_TREND_DAYS}, max ${MAX_TREND_DAYS}) for the chosen metrics (default: all). ` +
     "Metrics: weight (kg), hrv (ms), restingHR (bpm), sleepSecs (seconds), eftp (W, estimated FTP), " +
-    "ctl (fitness), atl (fatigue), form (CTL - ATL, so negative = tired, positive = fresh). " +
+    "ctl (fitness), atl (fatigue), form (CTL - ATL in points, so negative = tired, positive = fresh), form_pct ((CTL - ATL) / CTL * 100; form as a percentage of fitness). " +
+    "form and form_pct also carry zone for the latest day (transition, fresh, grey, optimal, high_risk), read as percent of CTL or points per the worker's FORM_BAND_MODE (default percent). " +
     "weight, hrv, restingHR and sleepSecs are noisy, so they also include rolling7 (a 7-day rolling average; needs at least 4 days of data) next to the raw daily series. " +
     "ctl and atl are already smoothed by intervals.icu (42-day and 7-day weighting), so they are raw daily values with no extra smoothing. " +
     "eftp is a step series: it only changes occasionally, so days without a new value repeat the last known one. " +
     "A day with no data has no value (never 0). " +
     "Per metric: current (latest value), avg7 (latest 7-day average), change7d and change28d (current vs 7 / 28 days earlier; for the noisy metrics this compares 7-day averages), " +
     "and direction: up, down or flat, based on change28d. flat means the change is inside a small per-metric threshold " +
-    "(weight 0.5 kg, hrv 3 ms, restingHR 2 bpm, sleepSecs 20 minutes, eftp 2%, ctl 3, atl 5, form 5), so it is not a real trend. " +
+    "(weight 0.5 kg, hrv 3 ms, restingHR 2 bpm, sleepSecs 20 minutes, eftp 2%, ctl 3, atl 5, form 5 points, form_pct 5 percentage points), so it is not a real trend. " +
     "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " + GLOSSARY,
 };
 

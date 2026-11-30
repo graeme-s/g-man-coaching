@@ -5,6 +5,8 @@ export interface IntervalsEnv {
   INTERVALS_ATHLETE_ID: string;
   // Athlete's timezone for working out "today" (optional; defaults to Europe/London).
   TIMEZONE?: string;
+  // Form band mode: "percent" (default) or "absolute" (plain var in wrangler.toml).
+  FORM_BAND_MODE?: string;
 }
 
 // HRV field names in wellness records, in priority order. Used by BOTH the snapshot and trends,

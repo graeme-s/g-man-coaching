@@ -15,6 +15,8 @@ export interface Env {
   INTERVALS_ATHLETE_ID: string;
   // Athlete's timezone for "today" (plain var in wrangler.toml; defaults to Europe/London).
   TIMEZONE?: string;
+  // How form bands are read: "percent" of CTL (default) or "absolute" points (plain var in wrangler.toml).
+  FORM_BAND_MODE?: string;
   // Durable Object namespace for MCP sessions (see wrangler.toml).
   MCP_OBJECT: DurableObjectNamespace;
   // Login (see auth.ts). Secrets: set with `wrangler secret put`.

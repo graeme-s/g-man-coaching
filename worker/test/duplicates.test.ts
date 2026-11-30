@@ -1,6 +1,6 @@
 // Duplicate detection: pure rule tests plus the tool layer (fake data, no network).
 import { describe, expect, it } from "vitest";
-import { findDuplicates, isProbableDuplicate, splitDuplicates } from "../src/duplicates";
+import { findDuplicates, isHealthFit, isProbableDuplicate, splitDuplicates } from "../src/duplicates";
 import { listActivitiesTool, snapshotTool, toolDescriptions } from "../src/tools";
 import { getSnapshot } from "../src/snapshot";
 
@@ -27,6 +27,69 @@ const healthfitOutdoor = {
   start_date: "2026-11-29T08:02:00Z", start_date_local: "2026-11-29T08:02:00", elapsed_time: 7100,
   average_heartrate: 138, icu_training_load: 60,
 };
+
+// Realistic fixtures shaped like real intervals.icu records (confirmed fields, 30 Nov 2026).
+const realZwift = {
+  id: "i1", name: "Zwift - Watopia", type: "VirtualRide", source: "ZWIFT", trainer: true, device_watts: true,
+  stream_types: ["time", "watts", "heartrate", "cadence", "distance", "latlng", "velocity_smooth", "altitude"],
+  start_date: "2026-11-27T17:00:00Z", start_date_local: "2026-11-27T17:00:00", elapsed_time: 3600, icu_training_load: 75,
+};
+const realHealthFitDup = {
+  id: "i2", name: "Indoor Cycling", type: "Ride", source: "OAUTH_CLIENT", oauth_client_name: "HealthFit", device_name: "iPhone15,2",
+  trainer: true, device_watts: null, stream_types: ["time", "heartrate"],
+  start_date: "2026-11-27T17:01:00Z", start_date_local: "2026-11-27T17:01:00", elapsed_time: 3550, icu_training_load: 30,
+};
+const realGarmin = {
+  id: "i3", name: "Morning Ride", type: "Ride", source: "GARMIN_CONNECT", trainer: false, device_watts: false,
+  stream_types: ["time", "heartrate", "latlng", "altitude", "distance"],
+  start_date: "2026-11-26T08:00:00Z", start_date_local: "2026-11-26T08:00:00", elapsed_time: 5400, icu_training_load: 70,
+};
+const realGarminDup = {
+  id: "i4", name: "Cycling", type: "VirtualRide", source: "OAUTH_CLIENT", oauth_client_name: "HealthFit", device_name: "iPhone15,2",
+  trainer: true, device_watts: null, stream_types: ["time", "heartrate"],
+  start_date: "2026-11-26T08:01:00Z", start_date_local: "2026-11-26T08:01:00", elapsed_time: 5350, icu_training_load: 40,
+};
+const realIndoorTrainer = {
+  id: "i5", name: "Trainer Road", type: "VirtualRide", source: "STRAVA", trainer: true, device_watts: true,
+  stream_types: ["time", "watts", "heartrate", "cadence"],
+  start_date: "2026-11-26T08:10:00Z", start_date_local: "2026-11-26T08:10:00", elapsed_time: 3000, icu_training_load: 60,
+};
+
+describe("real record shapes", () => {
+  it("flags the HealthFit duplicate of a Zwift ride", () => {
+    const r = findDuplicates([realHealthFitDup, realZwift]);
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ id: "i2", duplicate_of: "i1" });
+    expect(r[0].reason).toContain("HealthFit");
+  });
+  it("flags the VirtualRide/trainer HealthFit copy of an outdoor Garmin ride and keeps the Garmin", () => {
+    const r = findDuplicates([realGarmin, realGarminDup]);
+    expect(r.map((d) => [d.id, d.duplicate_of])).toEqual([["i4", "i3"]]);
+    expect(splitDuplicates([realGarminDup, realGarmin]).kept.map((a) => a.id)).toEqual(["i3"]);
+  });
+  it("does not flag a genuine indoor trainer ride (trainer true, watts, not HealthFit) overlapping an outdoor ride", () => {
+    expect(findDuplicates([realGarmin, realIndoorTrainer])).toEqual([]);
+    expect(isProbableDuplicate(realIndoorTrainer, realGarmin)).toBe(false);
+    expect(isProbableDuplicate(realGarmin, realIndoorTrainer)).toBe(false);
+  });
+  it("detects HealthFit by oauth_client_name first, then source or device_name text; never by iPhone or OAUTH_CLIENT alone", () => {
+    expect(isHealthFit(realHealthFitDup)).toBe(true);
+    expect(isHealthFit({ oauth_client_name: "healthfit" })).toBe(true);
+    expect(isHealthFit({ source: "HealthFit" })).toBe(true);
+    expect(isHealthFit({ device_name: "HEALTHFIT sync" })).toBe(true);
+    expect(isHealthFit({ source: "OAUTH_CLIENT", device_name: "iPhone15,2" })).toBe(false);
+    expect(isHealthFit(realZwift)).toBe(false);
+  });
+  it("an HR-only record (stream_types) next to a power ride is flagged even if not HealthFit", () => {
+    const hr = { ...realHealthFitDup, id: "i9", oauth_client_name: null };
+    expect(findDuplicates([hr, realZwift]).map((d) => d.id)).toEqual(["i9"]);
+  });
+  it("uses the fallbacks when stream_types is absent", () => {
+    const zNoStreams = { ...realZwift, stream_types: undefined, icu_average_watts: 220 };
+    const hfFallback = { ...realHealthFitDup, stream_types: undefined, oauth_client_name: undefined, source: "HealthFit app" };
+    expect(findDuplicates([zNoStreams, hfFallback]).map((d) => d.id)).toEqual(["i2"]);
+  });
+});
 
 describe("findDuplicates", () => {
   it("flags the HealthFit copy of an indoor Zwift ride", () => {
@@ -65,10 +128,16 @@ describe("findDuplicates", () => {
     expect(findDuplicates([hrOnly, other])).toEqual([]);
     expect(findDuplicates([zwift, { ...zwift, id: "z2" }])).toEqual([]);
   });
-  it("treats a trainer ride's distance as no GPS", () => {
+  it("never reads trainer or type: distance on a trainer-flagged record is not GPS, and is not needed", () => {
+    // Fallback path (no stream_types): GPS only from start_latlng, so an HR-only record next to a GPS-less ride stays unflagged.
     const trainerRide = { id: "t", start_date: zwift.start_date, elapsed_time: 3600, distance: 20000, trainer: true, average_heartrate: 140 };
     const hrOnly = { id: "a", start_date: zwift.start_date, elapsed_time: 3600, average_heartrate: 150 };
     expect(findDuplicates([trainerRide, hrOnly])).toEqual([]);
+    // Outdoor flag cannot be inferred from distance + trainer false any more; start_latlng is the fallback.
+    const outdoorNoLatlng = { ...hrOnly, id: "o", distance: 20000, trainer: false };
+    expect(findDuplicates([outdoorNoLatlng, hrOnly])).toEqual([]);
+    const withLatlng = { ...hrOnly, id: "p", start_latlng: [51.5, -0.1] };
+    expect(findDuplicates([withLatlng, hrOnly]).map((d) => d.id)).toEqual(["a"]);
   });
   it("handles no activities and one activity", () => {
     expect(findDuplicates([])).toEqual([]);

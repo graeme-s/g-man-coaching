@@ -104,18 +104,46 @@ describe("short_sleep", () => {
 });
 
 describe("form_high_risk", () => {
-  it("is true below -30, false at exactly -30", () => {
-    expect(flags(make({ 0: { ctl: 40, atl: 70.5 } })).form_high_risk).toBe(true);
-    expect(flags(make({ 0: { ctl: 40, atl: 70 } })).form_high_risk).toBe(false);
-    expect(flags(make({ 0: { ctl: 50, atl: 45 } })).form_high_risk).toBe(false);
+  const hr = (over: any, mode?: any) => computeReadiness(make({ 0: over }), TODAY, mode).flags.form_high_risk;
+  it("percent mode (default): true below -30% of CTL, false at exactly -30%", () => {
+    expect(hr({ ctl: 100, atl: 130.5 })).toBe(true);
+    expect(hr({ ctl: 100, atl: 130 })).toBe(false);
+    expect(hr({ ctl: 50, atl: 45 })).toBe(false);
+    // -20 points on CTL 50 is -40%: high risk in percent mode, fine in absolute mode.
+    expect(hr({ ctl: 50, atl: 70 })).toBe(true);
+    expect(hr({ ctl: 50, atl: 70 }, "absolute")).toBe(false);
+  });
+  it("absolute mode: true below -30 points, false at exactly -30", () => {
+    expect(hr({ ctl: 40, atl: 70.5 }, "absolute")).toBe(true);
+    expect(hr({ ctl: 40, atl: 70 }, "absolute")).toBe(false);
+  });
+  it("CTL 30 / ATL 45: -15 points is optimal in absolute mode, -50% is high_risk in percent mode", () => {
+    const abs = computeReadiness(make({ 0: { ctl: 30, atl: 45 } }), TODAY, "absolute");
+    expect(abs.form).toEqual({ value: -15, date: TODAY, percent: -50, zone: "optimal", mode: "absolute" });
+    expect(abs.flags.form_high_risk).toBe(false);
+    const pct = computeReadiness(make({ 0: { ctl: 30, atl: 45 } }), TODAY, "percent");
+    expect(pct.form).toEqual({ value: -15, date: TODAY, percent: -50, zone: "high_risk", mode: "percent" });
+    expect(pct.flags.form_high_risk).toBe(true);
+    expect(pct.status).toBe("red");
   });
   it("uses the latest day that has both CTL and ATL", () => {
     const r = computeReadiness(make({ 0: { ctl: null, atl: null }, 1: { ctl: 40, atl: 80 } }), TODAY);
-    expect(r.form).toEqual({ value: -40, date: day(1) });
+    expect(r.form).toEqual({ value: -40, date: day(1), percent: -100, zone: "high_risk", mode: "percent" });
     expect(r.flags.form_high_risk).toBe(true);
   });
-  it("is null with no fitness data", () => {
+  it("is null with no fitness data, and unknown in percent mode when CTL is 0", () => {
     expect(flags(make({}, { ctl: null, atl: null })).form_high_risk).toBeNull();
+    const zero = computeReadiness(make({}, { ctl: 0, atl: 10 }), TODAY);
+    expect(zero.form).toMatchObject({ value: -10, percent: null, zone: null });
+    expect(zero.flags.form_high_risk).toBeNull();
+    expect(computeReadiness(make({}, { ctl: 0, atl: 40 }), TODAY, "absolute").flags.form_high_risk).toBe(true);
+  });
+  it("getReadiness reads FORM_BAND_MODE (default percent)", async () => {
+    const f: any = async () => new Response(JSON.stringify(make({ 0: { ctl: 30, atl: 45 } })));
+    const e = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
+    const NOW = new Date(`${TODAY}T12:00:00Z`);
+    expect((await getReadiness(e, NOW, f)).form.mode).toBe("percent");
+    expect((await getReadiness({ ...e, FORM_BAND_MODE: "absolute" }, NOW, f)).form.zone).toBe("optimal");
   });
 });
 

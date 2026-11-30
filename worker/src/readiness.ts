@@ -2,13 +2,14 @@
 // Computed on the fly from ONE 60-day wellness fetch. Nothing is stored.
 // The maths is in the pure function computeReadiness() (easy to test); getReadiness() does the fetch.
 import { type FetchFn, type IntervalsEnv, getWellnessRange, shiftDate, todayFor } from "./intervals";
+import { type FormMode, type FormZone, formPercent, formZone, parseFormMode } from "./form";
 import { FIELDS, computeForm, firstNumber } from "./trends";
 
 export const BASELINE_DAYS = 60;
 export const MIN_BASELINE_DAYS = 14; // fewer days of data than this: no baseline (null + a reason)
 const RHR_UP_BPM = 5; // rhr_up: at least this far above the 60-day mean...
 const SHORT_SLEEP_SECS = 6 * 3600; // short_sleep: strictly under 6 h
-const FORM_HIGH_RISK = -30; // form_high_risk: strictly below this
+// form_high_risk: form zone is high_risk (percent mode: form% < -30; absolute mode: CTL - ATL < -30). See form.ts.
 
 // ASSUMPTION: intervals.icu stores LAST NIGHT'S sleep on TODAY's wellness record (the day you wake up),
 // so short_sleep reads today's sleepSecs. Field names are the shared FIELDS table in trends.ts
@@ -36,7 +37,8 @@ export interface Readiness {
   hrv: HrvBaseline;
   restingHR: Baseline;
   sleep: { last_night_hours: number | null };
-  form: { value: number | null; date: string | null };
+  // value = CTL - ATL (absolute); percent = value / CTL * 100; zone and flag use `mode`.
+  form: { value: number | null; date: string | null; percent: number | null; zone: FormZone | null; mode: FormMode };
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -67,7 +69,7 @@ function baseline(values: (number | null)[]): Baseline & { known: number[] } {
 }
 
 // Pure: wellness records (any order, `id` = YYYY-MM-DD) + today's date -> readiness.
-export function computeReadiness(wellnessDays: any[], today: string): Readiness {
+export function computeReadiness(wellnessDays: any[], today: string, mode: FormMode = "percent"): Readiness {
   const byDate = new Map<string, any>();
   for (const r of Array.isArray(wellnessDays) ? wellnessDays : []) {
     if (typeof r?.id === "string") byDate.set(r.id.slice(0, 10), r);
@@ -110,16 +112,19 @@ export function computeReadiness(wellnessDays: any[], today: string): Readiness 
   const sleepKnown = sleepToday !== null && sleepToday > 0 ? sleepToday : null;
   const short_sleep: Flag = sleepKnown === null ? null : sleepKnown < SHORT_SLEEP_SECS;
 
-  // Flag: form (CTL - ATL) below -30, from the latest day that has both CTL and ATL.
+  // Flag: form in the high_risk zone (percent of CTL or absolute, per mode), from the latest day that has both CTL and ATL.
   const ctl = series(FIELDS.ctl);
   const atl = series(FIELDS.atl);
   let form: number | null = null;
+  let formPct: number | null = null;
   let formDate: string | null = null;
   for (let i = dates.length - 1; i >= 0; i--) {
     form = computeForm(ctl[i], atl[i]);
-    if (form !== null) { formDate = dates[i]; break; }
+    if (form !== null) { formDate = dates[i]; formPct = formPercent(ctl[i], atl[i]); break; }
   }
-  const form_high_risk: Flag = form === null ? null : form < FORM_HIGH_RISK;
+  // In percent mode a CTL of 0 or less gives no percentage, so the zone (and flag) is unknown.
+  const zone = formZone(mode === "percent" ? formPct : form, mode);
+  const form_high_risk: Flag = zone === null ? null : zone === "high_risk";
 
   const flags = { hrv_low, rhr_up, short_sleep, form_high_risk };
   const values = Object.values(flags);
@@ -136,7 +141,7 @@ export function computeReadiness(wellnessDays: any[], today: string): Readiness 
   return {
     status, unknown_flags, summary, flags, hrv, restingHR,
     sleep: { last_night_hours: sleepKnown === null ? null : round2(sleepKnown / 3600) },
-    form: { value: form, date: formDate },
+    form: { value: form, date: formDate, percent: formPct, zone, mode },
   };
 }
 
@@ -145,5 +150,5 @@ export async function getReadiness(env: IntervalsEnv, now: Date = new Date(), fe
   const today = todayFor(env, now);
   const records = await getWellnessRange(env, shiftDate(today, -(BASELINE_DAYS - 1)), today, fetchFn);
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
-  return computeReadiness(records, today);
+  return computeReadiness(records, today, parseFormMode(env.FORM_BAND_MODE));
 }

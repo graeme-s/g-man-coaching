@@ -36,13 +36,17 @@ Every response has `as_of` (Europe/London time with offset, e.g. `2026-11-30T21:
 | `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities (probable duplicates left out). Also `possible_duplicates` and `duplicate_load_7d`, see below, and `readiness`, see below. |
 | `get_latest_activity` | The most recent activity from the last 14 days, or no `activity` field if there is none. |
 | `list_activities` | Activities for the last `days` days (1 to 90, default 14). Probable duplicates are left out unless `include_duplicates` is true. |
-| `get_trends` | Direction of travel for weight, HRV, resting HR, sleep, eFTP, fitness (CTL), fatigue (ATL) and form over the last `days` days (1 to 365, default 90). Optional `metrics` list. |
+| `get_trends` | Direction of travel for weight, HRV, resting HR, sleep, eFTP, fitness (CTL), fatigue (ATL), form (`form`, points) and form as a percentage of CTL (`form_pct`) over the last `days` days (1 to 365, default 90). Optional `metrics` list. |
 
 ### Duplicate activities
 
 HealthFit (Apple Watch) can record a second copy of a Zwift or Garmin ride. An activity is flagged as a probable duplicate when it overlaps another by more than half its length and is either from HealthFit or has heart rate only (no power, no GPS) while the other has power or GPS. Flagged activities are hidden from `get_snapshot` and `list_activities`, and listed in `get_snapshot.possible_duplicates` (id, name, date, source, load, duplicate_of) with `duplicate_load_7d`, their total load over the last 7 days. Nothing is deleted.
 
 Limitation: CTL, ATL and form come from intervals.icu and still include the duplicate's load. To fix them, delete the duplicate in intervals.icu.
+
+### Form bands
+
+Form zones: `transition` (above +20), `fresh` (+5 to +20), `grey` (−10 to +5), `optimal` (−30 to −10), `high_risk` (below −30). Edges: +20 is fresh, +5 is fresh, −10 is grey, −30 is optimal (the upper edge of each lower band is exclusive). The same numbers are read as percent of CTL (default) or as points. Switch with `FORM_BAND_MODE = "percent"` or `"absolute"` under `[vars]` in `worker/wrangler.toml`, then redeploy. Example: CTL 30, ATL 45 is −15 points (`optimal` in absolute mode) but −50% (`high_risk` in percent mode). `get_trends` `form` and `form_pct` carry a `zone` for the latest day under the configured mode.
 
 ## Example prompts
 
@@ -96,6 +100,6 @@ To follow.
 `get_snapshot.readiness` answers "does a test or hard session go ahead today?". It is worked out from the last 60 days of intervals.icu wellness data (nothing is stored). Use it whenever that decision comes up.
 
 - Baselines: HRV 60-day mean, sample SD and normal range (mean ± 1 SD), plus the 7-day average and today's value; resting HR 60-day mean, 7-day average and today. A baseline needs at least 14 days of data, otherwise it is left out with a `reason`.
-- Flags: `hrv_low` (today below the normal range), `rhr_up` (resting HR 5+ bpm above the 60-day mean today and yesterday), `short_sleep` (under 6 h last night), `form_high_risk` (form, CTL − ATL, below −30).
+- Flags: `hrv_low` (today below the normal range), `rhr_up` (resting HR 5+ bpm above the 60-day mean today and yesterday), `short_sleep` (under 6 h last night), `form_high_risk` (form zone is `high_risk`: form below −30). By default form is read as a percentage of CTL, (CTL − ATL) / CTL × 100, so the flag means below −30%; `readiness.form` gives `value` (points), `percent`, `zone` and `mode`.
 - `status`: red = 2 or more flags, or `form_high_risk`; amber = 1 flag; green = none. Only known flags count. A flag that is missing from the output is unknown (no data), not false; `unknown_flags` says how many, and `summary` is a one-line version.
 - Assumption to check against real data: last night's sleep is read from today's wellness record.

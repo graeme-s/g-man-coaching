@@ -118,7 +118,7 @@ describe("buildMetric", () => {
 
 describe("parseMetrics", () => {
   it("defaults to all, de-duplicates and rejects unknown names", () => {
-    expect(parseMetrics(undefined)).toHaveLength(8);
+    expect(parseMetrics(undefined)).toHaveLength(9);
     expect(parseMetrics(["hrv", "weight", "hrv"])).toEqual(["weight", "hrv"]);
     expect(() => parseMetrics(["weight", "bogus"])).toThrow(/bogus/);
   });

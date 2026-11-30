@@ -5,24 +5,34 @@
 // Nothing is ever deleted: callers hide the copy and report it.
 
 // ---------------------------------------------------------------------------------------------
-// ASSUMPTIONS: every intervals.icu field name used for this rule is listed here and nowhere else.
-// We can't reach intervals.icu from the sandbox, so check these against real records.
+// FIELDS USED. Every intervals.icu field name used for this rule is listed here and nowhere else.
+// CONFIRMED = checked against real intervals.icu activity records (30 Nov 2026).
+// FALLBACK = not seen in real records; only used when the confirmed field is absent.
+// Facts from the real records: Zwift rides have source "ZWIFT"; HealthFit duplicates have
+// source "OAUTH_CLIENT", oauth_client_name "HealthFit", device_name "iPhone...". A Zwift ride's stream_types
+// include "watts" and "latlng"; a HealthFit duplicate has only ["time","heartrate"]; device_watts is true on
+// Zwift rides and null on duplicates. `type` and `trainer` are NOT reliable (a HealthFit copy of an outdoor
+// Garmin ride came through as "VirtualRide", trainer true), so this rule never reads them.
 // ---------------------------------------------------------------------------------------------
 export const ASSUMPTIONS = {
-  // Where the recording app shows up. ASSUMPTION: `source` (e.g. "STRAVA", "OAUTH_CLIENT"),
-  // `oauth_client_name` (the app that uploaded it, e.g. "HealthFit") and `device_name`.
-  // The first one present is shown as the "source" in possible_duplicates.
+  // HealthFit. CONFIRMED: `oauth_client_name` matches /healthfit/i (primary).
+  // FALLBACK: `source` or `device_name` contains "healthfit".
+  healthfit: { primary: "oauth_client_name", fallback: ["source", "device_name"], pattern: /healthfit/i },
+  // Shown as "source" in possible_duplicates: first one present. CONFIRMED: `source` ("ZWIFT", "OAUTH_CLIENT");
+  // `oauth_client_name` and `device_name` are CONFIRMED too, used when `source` is empty.
   source: ["source", "oauth_client_name", "device_name"],
-  // ASSUMPTION: a case-insensitive match on this text in any source field means HealthFit.
-  healthfitText: "healthfit",
-  // Power present. ASSUMPTION: a number above 0 (or `true`) in any of these.
-  power: ["icu_average_watts", "average_watts", "device_watts"],
-  // Heart rate present. ASSUMPTION: a number above 0 in any of these.
+  // Which streams the recording has. CONFIRMED: `stream_types` (array of strings).
+  streams: { field: "stream_types", watts: "watts", latlng: "latlng", heartrate: "heartrate" },
+  // Power present. CONFIRMED: "watts" in stream_types, or `device_watts` === true.
+  // FALLBACK (only when stream_types is absent): a number above 0 in `icu_average_watts` / `average_watts`.
+  power: { deviceWatts: "device_watts", averages: ["icu_average_watts", "average_watts"] },
+  // GPS present. CONFIRMED: "latlng" in stream_types.
+  // FALLBACK (only when stream_types is absent): a non-empty `start_latlng`.
+  gps: { startLatlng: "start_latlng" },
+  // Heart rate present. CONFIRMED: "heartrate" in stream_types.
+  // FALLBACK (only when stream_types is absent): a number above 0 in `average_heartrate` / `max_heartrate`.
   heartRate: ["average_heartrate", "max_heartrate"],
-  // GPS present. ASSUMPTION: `has_gps` true, OR a non-empty `start_latlng`,
-  // OR `distance` above 0 while `trainer` is false (a trainer ride has distance but no GPS).
-  gps: { flag: "has_gps", latlng: "start_latlng", distance: "distance", trainer: "trainer" },
-  // Time range. ASSUMPTION: `start_date` is UTC, `start_date_local` is local; length = elapsed_time, else moving_time.
+  // Time range. ASSUMPTION (unchanged): `start_date` is UTC, `start_date_local` is local; length = elapsed_time, else moving_time.
   startUtc: "start_date",
   startLocal: "start_date_local",
   duration: ["elapsed_time", "moving_time"],
@@ -46,16 +56,37 @@ export function sourceOf(a: any): string | undefined {
   return undefined;
 }
 
-export const isHealthFit = (a: any): boolean =>
-  ASSUMPTIONS.source.some((f) => typeof a?.[f] === "string" && a[f].toLowerCase().includes(ASSUMPTIONS.healthfitText));
+const text = (v: unknown): v is string => typeof v === "string" && v !== "";
 
-const hasPower = (a: any): boolean => ASSUMPTIONS.power.some((f) => positive(a?.[f]));
-const hasHR = (a: any): boolean => ASSUMPTIONS.heartRate.some((f) => positive(a?.[f]));
+export function isHealthFit(a: any): boolean {
+  const h = ASSUMPTIONS.healthfit;
+  if (text(a?.[h.primary]) && h.pattern.test(a[h.primary])) return true;
+  return h.fallback.some((f) => text(a?.[f]) && h.pattern.test(a[f]));
+}
+
+// stream_types as a list, or undefined when the record does not carry it.
+const streamsOf = (a: any): string[] | undefined => {
+  const s = a?.[ASSUMPTIONS.streams.field];
+  return Array.isArray(s) ? s : undefined;
+};
+
+function hasPower(a: any): boolean {
+  const streams = streamsOf(a);
+  if (streams?.includes(ASSUMPTIONS.streams.watts) || a?.[ASSUMPTIONS.power.deviceWatts] === true) return true;
+  return !streams && ASSUMPTIONS.power.averages.some((f) => positive(a?.[f]));
+}
 function hasGps(a: any): boolean {
-  const g = ASSUMPTIONS.gps;
-  if (a?.[g.flag] === true) return true;
-  if (Array.isArray(a?.[g.latlng]) && a[g.latlng].length > 0) return true;
-  return positive(a?.[g.distance]) && a?.[g.trainer] === false;
+  const streams = streamsOf(a);
+  if (streams) return streams.includes(ASSUMPTIONS.streams.latlng);
+  const ll = a?.[ASSUMPTIONS.gps.startLatlng];
+  return Array.isArray(ll) && ll.length > 0;
+}
+// Heart rate and nothing else: with stream_types, "heartrate" and neither watts nor latlng;
+// without it, the old rule (an HR average, no power, no GPS).
+function isHrOnly(a: any): boolean {
+  const streams = streamsOf(a);
+  if (streams) return streams.includes(ASSUMPTIONS.streams.heartrate) && !hasPower(a) && !hasGps(a);
+  return ASSUMPTIONS.heartRate.some((f) => positive(a?.[f])) && !hasPower(a) && !hasGps(a);
 }
 
 // First number among the load fields, or undefined.
@@ -96,7 +127,7 @@ export function isProbableDuplicate(x: any, y: any): boolean {
   if (x === y || isHealthFit(y)) return false;
   if (overlapShare(x, y) <= OVERLAP_THRESHOLD) return false;
   if (isHealthFit(x)) return true;
-  return hasHR(x) && !hasPower(x) && !hasGps(x) && (hasPower(y) || hasGps(y));
+  return isHrOnly(x) && (hasPower(y) || hasGps(y));
 }
 
 // Splits activities into the ones to keep and the flagged copies (with the activity each copies).
