@@ -92,6 +92,31 @@ describe("list_activities", () => {
     const res7: any = await listActivitiesTool(fakeEnv, { days: 7 }, fake().fn, NOW);
     expect(res7.structuredContent.from).toBe("2026-06-08");
   });
+  it("filters by type (exact, case-insensitive, string or list)", async () => {
+    const mixed = [
+      ...activities,
+      { name: "Zwift", type: "VirtualRide", start_date_local: "2026-06-12T07:00:00", moving_time: 3600 },
+    ];
+    const types = async (type: any) =>
+      ((await listActivitiesTool(fakeEnv, { type }, fake({ acts: mixed }).fn, NOW)) as any).structuredContent;
+    expect((await types("run")).activities.map((a: any) => a.name)).toEqual(["Morning Run"]);
+    expect((await types("RIDE")).count).toBe(1); // exact: "VirtualRide" is not "Ride"
+    expect((await types(["Ride", "virtualride"])).count).toBe(2);
+    expect((await types("Swim")).activities).toEqual([]);
+    expect((await types(undefined)).count).toBe(3);
+  });
+  it("applies the type filter after duplicate removal, and with include_duplicates", async () => {
+    const copy = {
+      id: "b", name: "Copy", type: "VirtualRide", oauth_client_name: "HealthFit", stream_types: ["time", "heartrate"],
+      start_date: "2026-06-14T06:31:00Z", start_date_local: "2026-06-14T07:31:00", elapsed_time: 1700,
+    };
+    const base = { id: "a", ...activities[0], source: "GARMIN", stream_types: ["watts"], start_date: "2026-06-14T06:30:00Z", elapsed_time: 1800 };
+    const run = async (extra: any) =>
+      ((await listActivitiesTool(fakeEnv, { type: "VirtualRide", ...extra }, fake({ acts: [base, copy] }).fn, NOW)) as any).structuredContent;
+    expect((await run({})).count).toBe(0);
+    expect((await run({})).duplicates_excluded).toBe(1);
+    expect((await run({ include_duplicates: true })).count).toBe(1);
+  });
   it("errors if intervals.icu returns a non-list", async () => {
     const res: any = await listActivitiesTool(fakeEnv, {}, fake({ acts: { error: "bad" } }).fn, NOW);
     expect(res.isError).toBe(true);

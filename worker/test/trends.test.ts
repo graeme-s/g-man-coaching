@@ -5,7 +5,7 @@ import { z } from "zod";
 import worker from "../src/index";
 import { toolDescriptions, trendsOutput, trendsTool } from "../src/tools";
 import {
-  buildMetric, change, computeForm, direction, extractEftp, getTrends, parseMetrics, rollingAverage, stepSeries,
+  buildMetric, change, computeForm, direction, eftpFromActivities, extractEftp, getTrends, parseMetrics, rollingAverage, stepSeries,
 } from "../src/trends";
 
 const NOW = new Date("2026-06-15T12:00:00Z");
@@ -118,17 +118,23 @@ describe("buildMetric", () => {
 
 describe("parseMetrics", () => {
   it("defaults to all, de-duplicates and rejects unknown names", () => {
-    expect(parseMetrics(undefined)).toHaveLength(9);
+    expect(parseMetrics(undefined)).toHaveLength(11);
     expect(parseMetrics(["hrv", "weight", "hrv"])).toEqual(["weight", "hrv"]);
     expect(() => parseMetrics(["weight", "bogus"])).toThrow(/bogus/);
   });
 });
 
 describe("getTrends", () => {
-  it("makes one wellness call that includes 7 extra days, and returns only the window", async () => {
+  it("makes one wellness call (plus one activities call for eftp) with 7 extra days, and returns only the window", async () => {
     const f = fakeFetch();
     const t = await getTrends(fakeEnv, { days: 30 }, NOW, f.fn, null);
-    expect(f.urls).toEqual(["https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-05-10&newest=2026-06-15"]);
+    expect(f.urls.sort()).toEqual([
+      "https://intervals.icu/api/v1/athlete/i0/activities?oldest=2026-05-10&newest=2026-06-15",
+      "https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-05-10&newest=2026-06-15",
+    ]);
+    const noEftp = fakeFetch();
+    await getTrends(fakeEnv, { days: 30, metrics: ["weight"] }, NOW, noEftp.fn, null);
+    expect(noEftp.urls).toEqual(["https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-05-10&newest=2026-06-15"]);
     expect(t).toMatchObject({ days: 30, from: "2026-05-17", to: "2026-06-15" });
     expect(t.metrics.weight!.series).toHaveLength(30);
     expect(t.metrics.weight!.series.some((p) => p.value === null)).toBe(true);
@@ -136,6 +142,7 @@ describe("getTrends", () => {
     expect(t.metrics.form!.current).toBe(-10);
     expect(t.metrics.ctl!.rolling7).toBeUndefined();
     expect(t.metrics.eftp!.current).toBe(250);
+    expect(t.metrics.eftp!.source).toContain("FALLBACK"); // no activity had icu_rolling_ftp
     expect(t.metrics.eftp!.series[0].value).toBeNull(); // nothing known yet at the start
   });
   it("hrv uses hrv first, then hrv4TrainingHRV, then hrvSDNN (same order as the snapshot)", async () => {
@@ -231,5 +238,77 @@ describe("get_trends tool", () => {
     for (const w of ["kg", "ms", "bpm", "seconds", "W", "rolling", "step series", "already smoothed", "direction", "flat", "CTL", "ATL", "Form"]) {
       expect(d).toContain(w);
     }
+  });
+});
+
+describe("ramp and steps", () => {
+  it("ramp is flat within +/-1 per week, up or down beyond it", () => {
+    expect(direction("ramp", 1, 5)).toBe("flat");
+    expect(direction("ramp", -1, 5)).toBe("flat");
+    expect(direction("ramp", 1.1, 5)).toBe("up");
+    expect(direction("ramp", -1.1, 5)).toBe("down");
+  });
+  it("steps is flat within +/-1,000 per day, up or down beyond it", () => {
+    expect(direction("steps", 1000, 8000)).toBe("flat");
+    expect(direction("steps", -1000, 8000)).toBe("flat");
+    expect(direction("steps", 1001, 8000)).toBe("up");
+    expect(direction("steps", -1500, 8000)).toBe("down");
+  });
+  it("steps gets a 7-day rolling average and compares averages; ramp does not", () => {
+    const dates = Array.from({ length: 40 }, (_, i) => `d${i}`);
+    const raw = Array.from({ length: 40 }, (_, i) => 5000 + i * 100);
+    const m = buildMetric("steps", dates, raw, 7);
+    expect(m.rolling7![0].value).toBe(5400); // mean of days 1..7 (needs the padding)
+    expect(m.avg7).toBe(8600); // latest window: days 33..39
+    expect(m.change28d).toBe(2800);
+    expect(m.direction).toBe("up");
+    expect(buildMetric("ramp", dates, raw, 7).rolling7).toBeUndefined();
+  });
+  it("reads rampRate and steps from wellness records", async () => {
+    const recs = [{ id: "2026-06-15", rampRate: 2.5, steps: 9000 }];
+    const t = await getTrends(fakeEnv, { days: 3, metrics: ["ramp", "steps"] }, NOW, fakeFetch(recs).fn, null);
+    expect(t.metrics.ramp!.current).toBe(2.5);
+    expect(t.metrics.steps!.current).toBe(9000);
+  });
+});
+
+describe("eftp from activities", () => {
+  const ride = (o: any) => ({ type: "Ride", icu_rolling_ftp: 248, start_date_local: "2026-06-10T08:00:00", ...o });
+  const dates = ["2026-06-09", "2026-06-10", "2026-06-11", "2026-06-12"];
+
+  it("takes the latest cycling activity of the day, ignoring other types and missing values", () => {
+    const { values } = eftpFromActivities([
+      ride({ icu_rolling_ftp: 240 }),
+      ride({ type: "VirtualRide", icu_rolling_ftp: 250, start_date_local: "2026-06-10T18:00:00" }),
+      { type: "Run", icu_rolling_ftp: 999, start_date_local: "2026-06-10T19:00:00" },
+      ride({ icu_rolling_ftp: undefined, start_date_local: "2026-06-12T09:00:00" }),
+    ], dates);
+    expect(values).toEqual([null, 250, null, null]);
+  });
+  it("skips duplicates (a HealthFit copy)", () => {
+    const original = ride({ id: "a", source: "ZWIFT", stream_types: ["watts", "latlng"], start_date_local: "2026-06-10T08:00:00", start_date: "2026-06-10T07:00:00Z", elapsed_time: 3600, icu_rolling_ftp: 248 });
+    const copy = ride({ id: "b", oauth_client_name: "HealthFit", stream_types: ["time", "heartrate"], start_date_local: "2026-06-10T08:01:00", start_date: "2026-06-10T07:01:00Z", elapsed_time: 3600, icu_rolling_ftp: 199 });
+    expect(eftpFromActivities([original, copy], dates).values[1]).toBe(248);
+  });
+  it("getTrends uses them, carries the value forward and in from the padding, and names the source", async () => {
+    const acts = [
+      ride({ start_date_local: "2026-06-10T08:00:00", icu_rolling_ftp: 240 }), // before the 5-day window, inside padding
+      ride({ start_date_local: "2026-06-14T08:00:00", icu_rolling_ftp: 248 }),
+    ];
+    const fn = async (url: string) => new Response(JSON.stringify(url.includes("/activities") ? acts : records()));
+    const t = await getTrends(fakeEnv, { days: 5, metrics: ["eftp"] }, NOW, fn, null);
+    const e = t.metrics.eftp!;
+    expect(e.series.map((p) => [p.date, p.value])).toEqual([
+      ["2026-06-11", 240], ["2026-06-12", 240], ["2026-06-13", 240], ["2026-06-14", 248], ["2026-06-15", 248],
+    ]);
+    expect(e.current).toBe(248);
+    expect(e.source).toBe("activities.icu_rolling_ftp");
+    expect(e.direction).toBeNull(); // not 28 days of history
+  });
+  it("falls back to sportInfo, flagged, when no activity has a value", async () => {
+    const t = await getTrends(fakeEnv, { days: 5, metrics: ["eftp"] }, NOW, async (url: string) =>
+      new Response(JSON.stringify(url.includes("/activities") ? [] : records())), null);
+    expect(t.metrics.eftp!.current).toBe(250);
+    expect(t.metrics.eftp!.source).toMatch(/FALLBACK/);
   });
 });
