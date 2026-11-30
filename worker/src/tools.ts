@@ -238,7 +238,7 @@ const weekSchema = z.object({
   by_sport: z.object({ ride: sportTotals, run: sportTotals, strength: sportTotals }).describe("Counted sessions only"),
   strength_sessions: z.number().describe("Strength sessions of 15+ min"),
   time_in_zone: z.object({
-    power_secs: z.array(z.number()).optional().describe("Seconds in power zones 1.. (indoor rides, i.e. no latlng stream); omitted if none"),
+    power_secs: z.array(z.number()).optional().describe("Seconds in power zones 1.. (indoor rides, i.e. rides with a power stream); omitted if none"),
     hr_secs: z.array(z.number()).optional().describe("Seconds in HR zones 1.. (outdoor rides and runs); omitted if none"),
   }).optional().describe("Omitted when the week has no zone time"),
 });
@@ -290,7 +290,7 @@ export const toolDescriptions = {
     "counts_by_type lists every non-duplicate activity by type, including the ones that do not count. " +
     "Per week: week_start, sessions, target, hit (sessions >= target), by_sport {ride, run, strength} each with hours, distance_km and load (icu_training_load; counted sessions only), strength_sessions, " +
     "and time_in_zone: power_secs (seconds in power zones 1.., indoor rides) and hr_secs (seconds in HR zones 1.., outdoor rides and runs). " +
-    "Indoor or outdoor is decided from the recording's streams only: a ride with a latlng (GPS) stream is outdoor, without one it is indoor; the type name and trainer flag are never used. " +
+    "Indoor or outdoor is decided from the recording's streams only: a ride with a power (watts) stream is indoor, because the athlete has no outdoor power meter (Zwift rides also carry a virtual latlng stream, so GPS can't be used); the type name and trainer flag are never used. " +
     "Empty weeks are present with zeros. current_streak = completed weeks in a row (most recent first) that hit the target; the in-progress week adds 1 only once it has hit, and a week still short of target does not break the streak. " +
     "this_week = {sessions, target, remaining}. The streak can only look back as far as the weeks requested, so ask for more weeks for a long streak. " + GLOSSARY,
   get_trends:

@@ -70,7 +70,7 @@ const streamsOf = (a: any): string[] | undefined => {
   return Array.isArray(s) ? s : undefined;
 };
 
-function hasPower(a: any): boolean {
+export function hasPower(a: any): boolean {
   const streams = streamsOf(a);
   if (streams?.includes(ASSUMPTIONS.streams.watts) || a?.[ASSUMPTIONS.power.deviceWatts] === true) return true;
   return !streams && ASSUMPTIONS.power.averages.some((f) => positive(a?.[f]));

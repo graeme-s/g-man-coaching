@@ -22,7 +22,8 @@ const run = async (acts: any[], args: any = {}, now = NOW) => {
 const act = (id: string, type: string, local: string, extra: any = {}) => ({
   id, type, name: id, start_date_local: local, moving_time: 3600, elapsed_time: 3700, ...extra,
 });
-const OUT = ["time", "watts", "latlng"];
+const OUT = ["time", "heartrate", "latlng"]; // outdoor Garmin ride: GPS, no power meter
+const ZWIFT = ["time", "watts", "heartrate", "latlng"]; // Zwift: power plus a virtual latlng stream
 const IN = ["time", "watts", "heartrate"];
 
 describe("weeks and boundaries", () => {
@@ -96,16 +97,16 @@ describe("what counts", () => {
 describe("time in zone source", () => {
   const power = [{ id: "Z1", secs: 600 }, { id: "Z2", secs: 1200 }, { id: "SS", secs: 99 }];
   const hr = [100, 200, 300];
-  it("uses power zones for a ride with no latlng, HR zones for outdoor rides and runs, regardless of type/trainer", async () => {
+  it("uses power zones for rides with power (incl. Zwift with virtual latlng), HR zones for rides without power and runs, regardless of type/trainer", async () => {
     const { sc } = await run([
-      // indoor (no latlng) even though the type says Ride and trainer false
-      act("in", "Ride", "2026-11-30T08:00:00", { stream_types: IN, trainer: false, icu_zone_times: power, icu_hr_zone_times: hr, start_date: "2026-11-30T08:00:00Z" }),
-      // outdoor (latlng) even though it is a VirtualRide with trainer true
+      // indoor: Zwift ride has power AND a virtual latlng stream; type/trainer say outdoor
+      act("in", "Ride", "2026-11-30T08:00:00", { stream_types: ZWIFT, trainer: false, icu_zone_times: power, icu_hr_zone_times: hr, start_date: "2026-11-30T08:00:00Z" }),
+      // outdoor: no power stream, even though it is a VirtualRide with trainer true
       act("out", "VirtualRide", "2026-11-30T10:00:00", { stream_types: OUT, trainer: true, icu_zone_times: power, icu_hr_zone_times: hr, start_date: "2026-11-30T10:00:00Z" }),
       act("run", "Run", "2026-11-30T12:00:00", { stream_types: ["time", "heartrate", "latlng"], icu_hr_zone_times: hr, start_date: "2026-11-30T12:00:00Z" }),
     ], { weeks: 1 });
-    expect(sc.weeks[0].time_in_zone.power_secs).toEqual([600, 1200]); // only the indoor ride; "SS" ignored
-    expect(sc.weeks[0].time_in_zone.hr_secs).toEqual([200, 400, 600]); // outdoor ride + run
+    expect(sc.weeks[0].time_in_zone.power_secs).toEqual([600, 1200]); // only the ride with power; "SS" ignored
+    expect(sc.weeks[0].time_in_zone.hr_secs).toEqual([200, 400, 600]); // ride without power + run
   });
 });
 
@@ -137,6 +138,6 @@ describe("tool description", () => {
     const d = toolDescriptions.get_weekly_summary;
     expect(d).toMatch(/Walks and hikes do NOT count/);
     expect(d).toMatch(/15 minutes/);
-    expect(d).toMatch(/latlng/);
+    expect(d).toMatch(/no outdoor power meter/);
   });
 });

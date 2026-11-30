@@ -2,7 +2,7 @@
 // athlete's timezone). Read-only: ONE getActivities call for the whole range, no KV, nothing stored.
 // Flagged duplicates (src/duplicates.ts) are left out of everything.
 import { type FetchFn, type IntervalsEnv, getActivities, localDate, shiftDate, todayFor, DEFAULT_TIMEZONE } from "./intervals";
-import { splitDuplicates } from "./duplicates";
+import { splitDuplicates, hasPower } from "./duplicates";
 
 export const DEFAULT_WEEKS = 8;
 export const MAX_WEEKS = 26;
@@ -25,10 +25,9 @@ export const WEEKLY_FIELDS = {
   strength: "WeightTraining",
   // Distance in metres. ASSUMPTION (as get_activity): icu_distance, else distance.
   distance: ["icu_distance", "distance"],
-  // Outdoor = "latlng" in stream_types. NEVER `type` or `trainer` (CONFIRMED rule).
-  // ASSUMPTION: a record with no stream_types at all is treated as outdoor, so it gets HR zones.
-  streams: "stream_types",
-  outdoorStream: "latlng",
+  // Indoor ride = the ride has real power (a `watts` stream, or device_watts true), using hasPower() from duplicates.ts.
+  // CONFIRMED by the coach: the athlete has NO outdoor power meter, and Zwift rides also carry a (virtual) latlng
+  // stream, so GPS can't tell indoor from outdoor. NEVER `type` or `trainer`.
   // Power zone time: icu_zone_times = [{ id: "Z1", secs }, ...]. Ids that are not Z1..Z7 (e.g. "SS") are ignored.
   // ASSUMPTION: id is "Z<number>" (a plain number also works).
   powerZones: "icu_zone_times",
@@ -112,9 +111,8 @@ export function buildWeeks(activities: any[], firstWeek: string, lastWeek: strin
 
     // Time in zone: power zones for indoor rides, HR zones for outdoor rides and runs.
     if (sport === "strength") continue;
-    const streams = a[WEEKLY_FIELDS.streams];
-    const outdoor = !Array.isArray(streams) || streams.includes(WEEKLY_FIELDS.outdoorStream);
-    if (sport === "ride" && !outdoor) {
+    // A ride with real power is indoor (no outdoor power meter) and uses power zones; everything else uses HR zones.
+    if (sport === "ride" && hasPower(a)) {
       const zones = a[WEEKLY_FIELDS.powerZones];
       if (Array.isArray(zones)) {
         for (const z of zones) {
