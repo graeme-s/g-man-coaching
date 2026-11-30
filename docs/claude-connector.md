@@ -42,7 +42,6 @@ Trend tools are coming in #5.
 - "How's my form today?"
 - "Summarise my last 2 weeks of training."
 - "What did I do in my last activity and how hard was it?"
-- "How has my resting heart rate and HRV looked this week?"
 
 ## Re-authorising
 
