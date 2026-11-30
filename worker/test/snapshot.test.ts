@@ -254,3 +254,16 @@ describe("GET / routes", () => {
     expect(await res.json()).toEqual({ error: "network down" });
   });
 });
+
+describe("today's wellness missing", () => {
+  it("treats a 404 for today's wellness as an empty day, not an error", async () => {
+    const fetchFn = async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (/wellness\/\d{4}-\d{2}-\d{2}$/.test(u)) return new Response("not found", { status: 404 });
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    const snap = await getSnapshot(fakeEnv as any, NOW, fetchFn as any);
+    expect(snap.wellness.weight).toBeNull();
+    expect(snap.wellness.hrv).toBeNull();
+  });
+});

@@ -161,6 +161,7 @@ async function copyLatest(){
   try{
     const r=await fetch(B+'?mode=latest');
     const d=await r.json();
+    if(d.error)throw new Error(d.error);
     let t='## Latest activity — '+(d.name||d.type)+' ('+(d.start_date_local?.split('T')[0])+')\n\n'+JSON.stringify(d,null,2);
     await navigator.clipboard.writeText(t);
     alert('Copied — paste into Claude');

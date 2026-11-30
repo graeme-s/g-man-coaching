@@ -74,8 +74,16 @@ export function shiftDate(date: string, days: number): string {
 }
 
 // Wellness record for one day.
-export const getWellnessDay = (env: IntervalsEnv, date: string, f?: FetchFn) =>
-  intervalsGet(env, `wellness/${date}`, f);
+// If there is no record yet for that day (e.g. early morning), intervals.icu may answer 404:
+// treat that as an empty day, not an error, so the page still loads.
+export async function getWellnessDay(env: IntervalsEnv, date: string, f?: FetchFn): Promise<any> {
+  try {
+    return await intervalsGet(env, `wellness/${date}`, f);
+  } catch (err) {
+    if (err instanceof IntervalsError && err.status === 404) return {};
+    throw err;
+  }
+}
 
 // Wellness records for a date range (inclusive).
 export const getWellnessRange = (env: IntervalsEnv, oldest: string, newest: string, f?: FetchFn) =>
