@@ -4,6 +4,7 @@ import { z } from "zod";
 import { type FetchFn, type IntervalsEnv, getActivities, shiftDate, todayFor } from "./intervals";
 import { buildSnapshot, getLatest, mapActivity, sortNewestFirst } from "./snapshot";
 import { stripEmpty } from "./clean";
+import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
@@ -68,7 +69,16 @@ export const snapshotOutput = {
     atl: num.describe("fatigue"),
     rampRate: num,
   }).optional().describe("Omitted if there is no fitness data"),
-  recentActivities: z.array(activitySchema).describe("Last 14 days of activities, newest first; [] if none"),
+  recentActivities: z.array(activitySchema).describe("Last 14 days of activities, newest first, probable duplicates left out; [] if none"),
+  possible_duplicates: z.array(z.object({
+    id: z.union([z.string(), z.number()]).optional(),
+    name: z.string().optional(),
+    date: z.string().optional().describe("Local date, YYYY-MM-DD"),
+    source: z.string().optional().describe("Recording app, e.g. HealthFit"),
+    load: num.describe("Training load this duplicate adds in intervals.icu"),
+    duplicate_of: z.union([z.string(), z.number()]).optional().describe("id of the activity it copies"),
+  })).describe("Activities flagged as probable duplicates (never deleted); [] if none"),
+  duplicate_load_7d: z.number().describe("Total load of possible_duplicates in the last 7 days (today and the 6 days before); 0 if none"),
 };
 
 export const latestOutput = {
@@ -88,6 +98,7 @@ export const listOutput = {
   from: z.string().describe("YYYY-MM-DD"),
   to: z.string().describe("YYYY-MM-DD"),
   count: z.number(),
+  duplicates_excluded: z.number().describe("How many probable duplicates were left out (0 when include_duplicates is true)"),
   activities: z.array(activitySchema).describe("Newest first; [] if none"),
 };
 
@@ -99,6 +110,7 @@ export const listInput = {
     .max(MAX_DAYS)
     .default(DEFAULT_DAYS)
     .describe(`How many days back to look (default ${DEFAULT_DAYS}, max ${MAX_DAYS})`),
+  include_duplicates: z.boolean().optional().describe("true = also list probable duplicates (default false: they are left out)"),
 };
 
 const point = z.object({ date: z.string(), value: z.number().optional() });
@@ -135,12 +147,17 @@ export const toolDescriptions = {
   get_snapshot:
     "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) " +
     "and the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
-    "sync_source says whether each is a real sync time or a proxy). Every tool response has as_of (local time). " + GLOSSARY,
+    "sync_source says whether each is a real sync time or a proxy). Every tool response has as_of (local time). " +
+    "Probable duplicate activities (e.g. a HealthFit copy of a Zwift or Garmin ride) are left out of recentActivities and listed in " +
+    "possible_duplicates with the load each adds; duplicate_load_7d is their total load over the last 7 days. " +
+    "LIMITATION: CTL, ATL and form come from intervals.icu and STILL INCLUDE duplicate load, so fatigue can look inflated by about duplicate_load_7d. " +
+    "The fix is to delete the duplicate in intervals.icu; nothing is deleted automatically. " + GLOSSARY,
   get_latest_activity:
     "The most recent activity from the last 14 days, as the raw intervals.icu record (field names are intervals.icu's own). " +
     GLOSSARY,
   list_activities:
     `List activities for the last N days (default ${DEFAULT_DAYS}, max ${MAX_DAYS}), newest first. ` +
+    "Probable duplicates (e.g. a HealthFit copy of a Zwift or Garmin ride) are left out unless include_duplicates is true. " +
     GLOSSARY,
   get_trends:
     `Direction of travel over the last N days (default ${DEFAULT_TREND_DAYS}, max ${MAX_TREND_DAYS}) for the chosen metrics (default: all). ` +
@@ -157,7 +174,7 @@ export const toolDescriptions = {
 };
 
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.
-const KEEP_EMPTY = new Set(["recentActivities", "activities", "series"]);
+const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates"]);
 
 // Wrap a result as an MCP tool response: structured data plus the same JSON as text.
 // Adds as_of (local time) and strips empty fields with the one shared helper (clean.ts).
@@ -189,9 +206,19 @@ function fail(err: unknown) {
 export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
   try {
     const { snapshot, rawActivities, sync } = await buildSnapshot(env, now, fetchFn);
+    // Duplicates are hidden here (tool layer only; the page's ?mode=snapshot JSON is unchanged).
+    const { kept, duplicates } = splitDuplicates(rawActivities);
+    const possible_duplicates = duplicates.map(({ activity: a, original }) => ({
+      id: a.id, name: a.name, date: a.start_date_local?.split("T")[0], source: sourceOf(a), load: loadOf(a), duplicate_of: original.id,
+    }));
+    // Last 7 days = today and the 6 days before, by local date.
+    const since = shiftDate(snapshot.date, -6);
+    const duplicate_load_7d = possible_duplicates.reduce((t, d) => (d.date && d.date >= since ? t + (d.load ?? 0) : t), 0);
     return ok(env, now, {
       ...snapshot,
-      recentActivities: rawActivities.map(toolActivity),
+      recentActivities: kept.map(toolActivity),
+      possible_duplicates,
+      duplicate_load_7d,
       // Real sync stamps are UTC and get converted. Proxy values (start_date_local, a plain date) are already local.
       last_activity_sync: sync.sync_source.activity?.includes("proxy")
         ? sync.last_activity_sync
@@ -215,7 +242,7 @@ export async function latestActivityTool(env: IntervalsEnv, fetchFn?: FetchFn, n
 
 export async function listActivitiesTool(
   env: IntervalsEnv,
-  args: { days?: number },
+  args: { days?: number; include_duplicates?: boolean },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
@@ -225,7 +252,11 @@ export async function listActivitiesTool(
     const from = shiftDate(to, -days);
     const data = await getActivities(env, from, to, fetchFn);
     if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
-    return ok(env, now, { days, from, to, count: data.length, activities: sortNewestFirst(data).map(toolActivity) });
+    const { kept, duplicates } = args.include_duplicates ? { kept: data, duplicates: [] } : splitDuplicates(data);
+    return ok(env, now, {
+      days, from, to, count: kept.length, duplicates_excluded: duplicates.length,
+      activities: sortNewestFirst(kept).map(toolActivity),
+    });
   } catch (err) {
     return fail(err);
   }

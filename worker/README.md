@@ -41,6 +41,8 @@ Streamable HTTP MCP endpoint built with the Cloudflare Agents SDK (`McpAgent`, c
 - `list_activities({ days })`: activities for the last `days` days (default 14, max 90).
 - `get_trends({ days?, metrics? })`: the same JSON as `/?mode=trends` (default 90 days, max 365; metrics default to all).
 
+**Duplicate detection** (`src/duplicates.ts`, issue #19): `splitDuplicates` / `findDuplicates` flag an activity as a probable duplicate when it overlaps another by more than 50% of its own duration and is from HealthFit, or has HR but no power and no GPS while the other has power or GPS. `get_snapshot` and `list_activities` (unless `include_duplicates: true`) leave flagged activities out; `get_snapshot` adds `possible_duplicates` and `duplicate_load_7d`. The page's `?mode=snapshot` is unchanged. CTL/ATL/form still include duplicate load (delete the duplicate in intervals.icu). Source, power, GPS, time and load field names are all in the `ASSUMPTIONS` table at the top of the file: unchecked against real data, so verify them. Reuse the same helper for later totals and session counts.
+
 **SECURITY:** `/mcp` requires a valid OAuth token (see Authentication below). Without one it returns 401. There is no on/off flag and no unauthenticated path to the data via MCP.
 
 Try it locally: put the GitHub values in `.dev.vars` (see `.dev.vars.example`; for local use create a second GitHub OAuth App with callback `http://localhost:8787/callback`), run `npm run dev`, then `npx @modelcontextprotocol/inspector` and connect to `http://localhost:8787/mcp` (Streamable HTTP, then use the OAuth sign-in in the Inspector).

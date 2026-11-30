@@ -33,10 +33,16 @@ Every response has `as_of` (Europe/London time with offset, e.g. `2026-11-30T21:
 
 | Tool | What it does |
 | --- | --- |
-| `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities. |
+| `get_snapshot` | Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) and the last 14 days of activities (probable duplicates left out). Also `possible_duplicates` and `duplicate_load_7d`, see below. |
 | `get_latest_activity` | The most recent activity from the last 14 days, or no `activity` field if there is none. |
-| `list_activities` | Activities for the last `days` days (1 to 90, default 14). |
+| `list_activities` | Activities for the last `days` days (1 to 90, default 14). Probable duplicates are left out unless `include_duplicates` is true. |
 | `get_trends` | Direction of travel for weight, HRV, resting HR, sleep, eFTP, fitness (CTL), fatigue (ATL) and form over the last `days` days (1 to 365, default 90). Optional `metrics` list. |
+
+### Duplicate activities
+
+HealthFit (Apple Watch) can record a second copy of a Zwift or Garmin ride. An activity is flagged as a probable duplicate when it overlaps another by more than half its length and is either from HealthFit or has heart rate only (no power, no GPS) while the other has power or GPS. Flagged activities are hidden from `get_snapshot` and `list_activities`, and listed in `get_snapshot.possible_duplicates` (id, name, date, source, load, duplicate_of) with `duplicate_load_7d`, their total load over the last 7 days. Nothing is deleted.
+
+Limitation: CTL, ATL and form come from intervals.icu and still include the duplicate's load. To fix them, delete the duplicate in intervals.icu.
 
 ## Example prompts
 
