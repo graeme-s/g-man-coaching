@@ -6,6 +6,7 @@ import { buildSnapshot, mapActivity, sortNewestFirst, wellnessWithFallback } fro
 import { stripEmpty } from "./clean";
 import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
+import { getBestEfforts } from "./besteffort";
 import { getActivityData, getIntervals, getSegments, summariseActivity } from "./activity";
 import { buildSettings, getSportSettings } from "./settings";
 import { getReadiness } from "./readiness";
@@ -212,6 +213,7 @@ export const activityInput = {
   id: z.string().describe('intervals.icu activity id (e.g. "i12345678"), or "latest" for the newest non-duplicate activity in the last 14 days'),
   detail: z.enum(["summary", "full"]).optional().describe('"summary" (default) = key numbers; "full" = the raw intervals.icu record'),
   include_intervals: z.boolean().optional().describe("true = also return the full detail of each work interval and the interval groups (summary only; default false). Use for FTP tests and structured sessions"),
+  best_efforts: z.array(z.number()).max(5).optional().describe("Durations in seconds (up to 5, e.g. [60, 300, 1200]) = also return the best average power within this ride for each, with when it started and the HR and decoupling for that stretch (summary only; default off)"),
 };
 
 export const activityOutput = {
@@ -420,6 +422,11 @@ export const toolDescriptions = {
     "ONLY when include_intervals is true (ask for it when analysing an FTP test, a ramp test or any structured / interval session, where interval_summary is too coarse; it costs one extra call, so leave it off otherwise): " +
     "intervals (work intervals only, in order, up to 40: [{label, type, start_time and end_time (seconds from the ride start), moving_time (secs), average_watts, max_watts, weighted_average_watts (normalised power), intensity (% of FTP), average_heartrate, max_heartrate, average_cadence, decoupling (%), wbal_start and wbal_end (W' balance in joules), zone, training_load, joules_above_ftp}]; missing fields are left out; intervals_total says how many there were if cut at 40) " +
     "and interval_groups (runs of identical intervals: [{id, count, and the same averages}]); intervals_unavailable is true if the interval data could not be read (the rest of the answer is still fine); " +
+    "ONLY when best_efforts is given as seconds, e.g. [60, 300, 1200] (up to 5; one or two extra calls per duration, so leave it off otherwise): " +
+    "best_efforts = [{secs, watts (best average power for that duration WITHIN this ride), start_secs (from the ride start), start_local, avg_hr, max_hr, decoupling (%, only for 10 minutes or longer)}], in ascending duration; " +
+    "an entry may instead be {secs, too_short: true} (ride shorter than that), {secs, unavailable: true} (that search failed) or carry hr_unavailable: true (power found, HR could not be read); " +
+    "best_efforts_unavailable is true if the best efforts could not be read at all (the rest of the answer is still fine). " +
+    "FOR AN FTP TEST OR A RACE: ask best_efforts [1200] and use 95% of the 20-minute power as a guide to FTP; compare it with Intervals' own eFTP (eftp_w) and say which you trust and why. " +
     "source (ZWIFT, Garmin, HealthFit...), is_duplicate and duplicate_of (probable duplicate, e.g. a HealthFit copy); " +
     'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged. Missing fields are left out. ' +
     GLOSSARY,
@@ -530,7 +537,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
 
 export async function activityTool(
   env: IntervalsEnv,
-  args: { id: string; detail?: "summary" | "full"; include_intervals?: boolean },
+  args: { id: string; detail?: "summary" | "full"; include_intervals?: boolean; best_efforts?: number[] },
   fetchFn?: FetchFn,
   now: Date = new Date(),
   cache?: Parameters<typeof getIntervals>[3],
@@ -546,6 +553,7 @@ export async function activityTool(
       ...summary,
       ...(await getSegments(env, found.raw, fetchFn)),
       ...(args.include_intervals ? await getIntervals(env, found.raw, fetchFn, cache) : {}),
+      ...(args.best_efforts?.length ? await getBestEfforts(env, found.raw, args.best_efforts, fetchFn, cache) : {}),
     } });
   } catch (err) {
     return fail(err);

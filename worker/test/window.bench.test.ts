@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { getActivityWindow } from "../src/window";
 import { getSegments } from "../src/activity";
+import { getBestEfforts } from "../src/besteffort";
 
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
 const N = 3 * 3600;
@@ -58,6 +59,32 @@ describe("CPU benchmark: get_activity segments (3 h at 1 Hz, 10 segments)", () =
       expect(r.segments[0].normalised_power_w).toBeGreaterThan(0);
     }
     console.log(`get_activity segments (10 segments): ${N} points, ms per run: ${runs.map((r) => r.toFixed(1)).join(", ")}`);
+    expect(Math.min(...runs)).toBeLessThan(100);
+  });
+});
+
+// get_activity best_efforts, WORST CASE: 5 durations and interval-stats failing, so the streams fallback runs (one parse,
+// five slices incl. decoupling). The happy path is only JSON of tiny answers.
+describe("CPU benchmark: get_activity best_efforts (3 h at 1 Hz, 5 durations, streams fallback)", () => {
+  it("fallback maths", async () => {
+    const body = payload();
+    const fetchFn = async (url: string) => {
+      const m = /duration=(\d+)/.exec(url);
+      if (m) return new Response(JSON.stringify({ efforts: [{ start_index: 600, end_index: 600 + Number(m[1]) - 1, average: 300, duration: Number(m[1]) }] }));
+      if (url.includes("/interval-stats")) return new Response("x", { status: 500 });
+      return new Response(body);
+    };
+    const raw = { id: "a1", start_date_local: "2026-11-29T18:00:00" };
+    await getBestEfforts(env, raw, [60, 300, 1200, 3600, 5400], fetchFn, null); // warm-up
+    const runs: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const t0 = performance.now();
+      const r: any = await getBestEfforts(env, raw, [60, 300, 1200, 3600, 5400], fetchFn, null);
+      runs.push(performance.now() - t0);
+      expect(r.best_efforts).toHaveLength(5);
+      expect(r.best_efforts[2].avg_hr).toBeGreaterThan(0);
+    }
+    console.log(`get_activity best_efforts (5 durations, streams fallback): ${N} points, ms per run: ${runs.map((r) => r.toFixed(1)).join(", ")}`);
     expect(Math.min(...runs)).toBeLessThan(100);
   });
 });
