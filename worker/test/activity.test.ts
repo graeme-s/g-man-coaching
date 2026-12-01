@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { activityOutput, activityTool } from "../src/tools";
-import { isRaceName, mapSegments, summariseActivity } from "../src/activity";
+import { MAX_SEGMENTS, isRaceName, mapSegments, summariseActivity } from "../src/activity";
 
 const NOW = new Date("2026-11-30T12:00:00Z");
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
@@ -26,15 +26,27 @@ const copy: any = {
 };
 const older: any = { id: "i50", name: "Easy spin", start_date_local: "2026-11-25T08:00:00", start_date: "2026-11-25T08:00:00Z", moving_time: 1800 };
 
-const efforts = [{ name: "The Grade", elapsed_time: 300, average_watts: 300, average_heartrate: 170 }];
+// Confirmed live shape: no time/power/HR on the effort, only indices into the streams.
+const efforts = [{ id: 1, start_index: 10, end_index: 69, name: "The Grade", segment_id: 555, starred: false }];
+// 1 Hz streams, 1000 s: watts 200 (100 from index 10 to 69 -> 300), HR 150, distance 10 m per second.
+const N = 1000;
+const streamsBody = [
+  { type: "time", data: Array.from({ length: N }, (_, i) => i) },
+  { type: "watts", data: Array.from({ length: N }, (_, i) => (i >= 10 && i <= 69 ? 300 : 200)) },
+  { type: "heartrate", data: Array.from({ length: N }, (_, i) => (i === 69 ? 170 : 150)) },
+  { type: "distance", data: Array.from({ length: N }, (_, i) => i * 10) },
+];
 
 // Fake API: activity list, single activity, segments (status configurable).
-function fake(opts: { list?: any[]; byId?: Record<string, any>; segments?: any; segStatus?: number } = {}) {
+function fake(opts: { list?: any[]; byId?: Record<string, any>; segments?: any; segStatus?: number; streams?: any; streamsStatus?: number } = {}) {
   const urls: string[] = [];
   const fn = async (url: string) => {
     urls.push(url);
     if (url.includes("/segments")) {
       return opts.segStatus ? new Response("x", { status: opts.segStatus }) : new Response(JSON.stringify(opts.segments ?? efforts));
+    }
+    if (url.includes("/streams")) {
+      return opts.streamsStatus ? new Response("x", { status: opts.streamsStatus }) : new Response(JSON.stringify(opts.streams ?? streamsBody));
     }
     if (url.includes("/athlete/i0/activities")) return new Response(JSON.stringify(opts.list ?? [older, copy, zwift]));
     const id = url.split("/activity/")[1];
@@ -115,20 +127,11 @@ describe("get_activity", () => {
     expect("is_race" in a).toBe(false);
     expect(a.has_segments).toBe(true);
   });
-  it("full also returns the raw segments (first 5 entries only) as segments_raw", async () => {
-    const many = Array.from({ length: 8 }, (_, i) => ({ name: `S${i}`, mystery: i }));
-    const f = fake({ segments: many });
+  it("full is the raw record and makes no segments or streams call", async () => {
+    const f = fake();
     const a = valid(await activityTool(env, { id: "i100", detail: "full" }, f.fn, NOW)).activity;
-    expect(a.segments_raw).toEqual(many.slice(0, 5));
-    expect(f.urls).toContain("https://intervals.icu/api/v1/activity/i100/segments");
-  });
-  it("full caps a segments answer that wraps its list, and reports a failure as text", async () => {
-    const wrapped = { efforts: Array.from({ length: 7 }, (_, i) => ({ name: `S${i}` })), note: "x" };
-    const a = valid(await activityTool(env, { id: "i100", detail: "full" }, fake({ segments: wrapped }).fn, NOW)).activity;
-    expect(a.segments_raw.efforts).toHaveLength(5);
-    expect(a.segments_raw.note).toBe("x");
-    const bad = valid(await activityTool(env, { id: "i100", detail: "full" }, fake({ segStatus: 500 }).fn, NOW)).activity;
-    expect(bad.segments_raw_error).toContain("500");
+    expect("segments_raw" in a).toBe(false);
+    expect(f.urls.some((u) => u.includes("/segments") || u.includes("/streams"))).toBe(false);
   });
   it("full makes no segments call when has_segments is not true", async () => {
     const f = fake();
@@ -163,52 +166,91 @@ describe("power zones and sweet spot", () => {
   });
 });
 
-describe("mapSegments candidate field names", () => {
-  it("tries the alternative names for time, power and heart rate", () => {
-    const out = mapSegments([
-      { name: "A", moving_time: 100, avg_watts: 250, heartrate: 150 },
-      { segment_name: "B", duration: 90, watts: 260, average_hr: 155 },
-      { name: "C", secs: 80, icu_average_watts: 270, avg_hr: 160 },
-      { name: "D", time: 70, average_power: 280, average_heartrate: 165 },
-    ]);
-    expect(out).toEqual([
-      { name: "A", time_secs: 100, avg_watts: 250, avg_hr: 150 },
-      { name: "B", time_secs: 90, avg_watts: 260, avg_hr: 155 },
-      { name: "C", time_secs: 80, avg_watts: 270, avg_hr: 160 },
-      { name: "D", time_secs: 70, avg_watts: 280, avg_hr: 165 },
+describe("mapSegments", () => {
+  it("maps the confirmed live shape", () => {
+    expect(mapSegments([{ id: 3562190602850755600, start_index: 461, end_index: 2367, name: "Loopin Lava", segment_id: 38132886, starred: false }]))
+      .toEqual([{ name: "Loopin Lava", segment_id: 38132886, start_index: 461, end_index: 2367 }]);
+  });
+  it("is tolerant: wrapped list, alternative names, missing fields", () => {
+    expect(mapSegments({ efforts: [{ segment_name: "A", start_index: 1, end_index: 2 }, { segment: { name: "B", id: 7 } }] })).toEqual([
+      { name: "A", segment_id: undefined, start_index: 1, end_index: 2 },
+      { name: "B", segment_id: 7, start_index: undefined, end_index: undefined },
     ]);
   });
-  it("looks one level down in effort / segment_effort / stats objects", () => {
-    const out = mapSegments({ segment_efforts: [
-      { name: "Loopin Lava", effort: { elapsed_time: 200, average_watts: 300 }, stats: { average_heartrate: 171 } },
-      { segment: { name: "Jarvis KOM" }, segment_effort: { moving_time: 150, avg_hr: 160 } },
-    ] });
-    expect(out).toEqual([
-      { name: "Loopin Lava", time_secs: 200, avg_watts: 300, avg_hr: 171 },
-      { name: "Jarvis KOM", time_secs: 150, avg_watts: undefined, avg_hr: 160 },
-    ]);
-  });
-  it("a top-level value wins over a nested one", () => {
-    expect(mapSegments([{ name: "X", elapsed_time: 1, effort: { elapsed_time: 2 } }])[0].time_secs).toBe(1);
+  it("throws when it is not a list", () => {
+    expect(() => mapSegments({ oops: 1 })).toThrow();
   });
 });
 
 describe("segments", () => {
-  it("are mapped when has_segments is true", async () => {
+  it("index range becomes time range, end index included, with stats from the streams", async () => {
     const f = fake();
     const a = valid(await activityTool(env, { id: "i100" }, f.fn, NOW)).activity;
-    expect(a.segments).toEqual([{ name: "The Grade", time_secs: 300, avg_watts: 300, avg_hr: 170 }]);
+    // indices 10..69 inclusive = 60 samples = 60 s at 1 Hz
+    expect(a.segments).toEqual([{
+      name: "The Grade", segment_id: 555, start_secs: 10, duration_secs: 60, distance_metres: 590,
+      avg_watts: 300, normalised_power_w: 300, avg_hr: 150.3, max_hr: 170,
+    }]);
+    expect("decoupling_pct" in a.segments[0]).toBe(false); // under 10 minutes
     expect(f.urls).toContain("https://intervals.icu/api/v1/activity/i100/segments");
+    expect(f.urls.filter((u) => u.includes("/streams"))).toHaveLength(1);
     expect("segments_unavailable" in a).toBe(false);
+    expect("segment_stats_unavailable" in a).toBe(false);
+  });
+  it("a long segment (10 min or more) also gets decoupling", async () => {
+    const seg = [{ name: "Long", segment_id: 1, start_index: 0, end_index: 699 }];
+    const a = valid(await activityTool(env, { id: "i100" }, fake({ segments: seg }).fn, NOW)).activity;
+    expect(a.segments[0].duration_secs).toBe(700);
+    expect(a.segments[0]).toHaveProperty("decoupling_pct");
+  });
+  it("a segment with no power stream still gets time and HR", async () => {
+    const noPower = streamsBody.filter((s) => s.type !== "watts");
+    const a = valid(await activityTool(env, { id: "i100" }, fake({ streams: noPower }).fn, NOW)).activity;
+    expect(a.segments[0]).toMatchObject({ name: "The Grade", duration_secs: 60, avg_hr: 150.3 });
+    expect("avg_watts" in a.segments[0]).toBe(false);
+    expect("normalised_power_w" in a.segments[0]).toBe(false);
+  });
+  it("indices outside the streams: name only; an end past the ride is pulled back", async () => {
+    const seg = [
+      { name: "Gone", segment_id: 1, start_index: 5000, end_index: 6000 },
+      { name: "Edge", segment_id: 2, start_index: 990, end_index: 5000 },
+      { name: "NoIdx", segment_id: 3 },
+    ];
+    const a = valid(await activityTool(env, { id: "i100" }, fake({ segments: seg }).fn, NOW)).activity;
+    expect(a.segments[0]).toEqual({ name: "Gone", segment_id: 1 });
+    expect(a.segments[1]).toMatchObject({ name: "Edge", start_secs: 990, duration_secs: 10 });
+    expect(a.segments[2]).toEqual({ name: "NoIdx", segment_id: 3 });
+  });
+  it("streams failure still returns the names, flagged segment_stats_unavailable", async () => {
+    for (const streamsStatus of [404, 500]) {
+      const a = valid(await activityTool(env, { id: "i100" }, fake({ streamsStatus }).fn, NOW)).activity;
+      expect(a.segments).toEqual([{ name: "The Grade", segment_id: 555 }]);
+      expect(a.segment_stats_unavailable).toBe(true);
+      expect("segments_unavailable" in a).toBe(false);
+      expect(a.name).toBe("Race: Stage 3");
+    }
+  });
+  it("caps at 20 segments and says how many there were", async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ name: `S${i}`, segment_id: i, start_index: i * 10, end_index: i * 10 + 20 }));
+    const a = valid(await activityTool(env, { id: "i100" }, fake({ segments: many }).fn, NOW)).activity;
+    expect(a.segments).toHaveLength(MAX_SEGMENTS);
+    expect(a.segments[19].name).toBe("S19");
+    expect(a.segments_total).toBe(25);
+  });
+  it("no segments in the answer: no streams call", async () => {
+    const f = fake({ segments: [] });
+    const a = valid(await activityTool(env, { id: "i100" }, f.fn, NOW)).activity;
+    expect(a.segments ?? []).toEqual([]); // empty lists are dropped from the answer
+    expect(f.urls.some((u) => u.includes("/streams"))).toBe(false);
   });
   it("are not requested when has_segments is not true", async () => {
     const f = fake();
     const a = valid(await activityTool(env, { id: "i50" }, f.fn, NOW)).activity;
-    expect(f.urls.some((u) => u.includes("segments"))).toBe(false);
+    expect(f.urls.some((u) => u.includes("segments") || u.includes("streams"))).toBe(false);
     expect("segments" in a).toBe(false);
     expect("segments_unavailable" in a).toBe(false);
   });
-  it("404 or any failure gives segments_unavailable, not an error", async () => {
+  it("404 or any failure of the segment list gives segments_unavailable, not an error", async () => {
     for (const segStatus of [404, 500]) {
       const a = valid(await activityTool(env, { id: "i100" }, fake({ segStatus }).fn, NOW)).activity;
       expect(a.segments_unavailable).toBe(true);

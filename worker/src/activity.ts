@@ -6,6 +6,7 @@ import {
 } from "./intervals";
 import { findDuplicates, sourceOf } from "./duplicates";
 import { sortNewestFirst } from "./snapshot";
+import { type Streams, STREAMS, parseStreams, sliceByIndex, statsForSlice } from "./window";
 
 // ---------------------------------------------------------------------------------------------
 // FIELD TABLE: summary name -> intervals.icu field. Every name here is CONFIRMED by the coach
@@ -42,26 +43,17 @@ const SIMPLE_FIELDS: Array<[out: string, raw: string]> = [
 ];
 // Distance in metres. ASSUMPTION: icu_distance (as the snapshot uses), else distance.
 const DISTANCE_FIELDS = ["icu_distance", "distance"];
-// Segments. CONFIRMED: the endpoint GET /activity/{id}/segments exists and gives each effort's NAME. The other effort
-// fields (time, power, HR) came back missing from the real answer, so their real names are still unknown: we try many
-// candidates, also one level down inside nested objects (see EFFORT_NESTED). For the next live test, get_activity with
-// detail "full" also returns the first 5 raw entries as `segments_raw`, which will show the real shape.
+// Segments. CONFIRMED by a live call (1 Dec 2026): GET /activity/{id}/segments returns a plain array like
+//   {"id": 3562190602850755600, "start_index": 461, "end_index": 2367, "name": "Loopin Lava", "segment_id": 38132886, "starred": false}
+// There is NO time, power or HR on an effort. start_index / end_index are positions in the activity's streams
+// (1 Hz Zwift data), so the numbers are worked out from the streams (one extra call, see getSegments).
+// Mapping stays tolerant: a wrapped list (efforts / segment_efforts) and a few alternative names are accepted.
 export const SEGMENTS_PATH = (id: string | number) => `activity/${id}/segments`;
 const EFFORT_LISTS = ["efforts", "segment_efforts"];
-const EFFORT_NESTED = ["effort", "segment_effort", "stats", "segment"];
-const EFFORT_FIELDS = {
-  name: ["name", "segment_name"],
-  time_secs: ["elapsed_time", "moving_time", "time", "duration", "secs"],
-  avg_watts: ["average_watts", "avg_watts", "watts", "icu_average_watts", "average_power"],
-  avg_hr: ["average_heartrate", "avg_hr", "heartrate", "average_hr"],
-};
-// How many raw segment entries get_activity "full" shows.
-export const SEGMENTS_RAW_LIMIT = 5;
+export const MAX_SEGMENTS = 20;       // keeps the answer (and the maths) small
+export const MIN_DECOUPLING_SECS = 600; // decoupling is too noisy under 10 minutes
 
 const first = (o: any, names: string[]) => names.map((n) => o?.[n]).find((v) => v !== undefined && v !== null);
-// Like `first`, but if the effort itself has none of the names, look inside its nested objects (effort, stats...).
-const firstDeep = (o: any, names: string[]) =>
-  first(o, names) ?? EFFORT_NESTED.map((k) => first(o?.[k], names)).find((v) => v !== undefined);
 
 // A race is detected by NAME: the `race` field is false even for races (coach, 30 Nov).
 export const isRaceName = (name: unknown): boolean =>
@@ -99,24 +91,39 @@ export function summariseActivity(raw: any, dup: DuplicateInfo) {
   return out;
 }
 
-// The first few raw entries of a segments response, as received, so the real shape can be read. A bare array is cut to
-// SEGMENTS_RAW_LIMIT; an object holding the list under efforts / segment_efforts has that list cut; anything else is returned whole.
-export function capSegmentsRaw(data: any): unknown {
-  if (Array.isArray(data)) return data.slice(0, SEGMENTS_RAW_LIMIT);
-  const key = EFFORT_LISTS.find((k) => Array.isArray(data?.[k]));
-  return key ? { ...data, [key]: data[key].slice(0, SEGMENTS_RAW_LIMIT) } : data;
-}
-
-// Map the segments response to [{name, time_secs, avg_watts, avg_hr}].
+// Map the segments response to [{name, segment_id, start_index, end_index}]. Throws if it is not a list.
 export function mapSegments(data: any) {
   const list = Array.isArray(data) ? data : EFFORT_LISTS.map((k) => data?.[k]).find(Array.isArray);
   if (!Array.isArray(list)) throw new Error("unexpected segments response");
   return list.map((e: any) => ({
-    name: firstDeep(e, EFFORT_FIELDS.name),
-    time_secs: firstDeep(e, EFFORT_FIELDS.time_secs),
-    avg_watts: firstDeep(e, EFFORT_FIELDS.avg_watts),
-    avg_hr: firstDeep(e, EFFORT_FIELDS.avg_hr),
+    name: first(e, ["name", "segment_name"]) ?? first(e?.segment, ["name"]),
+    segment_id: first(e, ["segment_id"]) ?? first(e?.segment, ["id"]),
+    start_index: first(e, ["start_index"]),
+    end_index: first(e, ["end_index"]),
   }));
+}
+
+export interface SegmentSummary {
+  name?: unknown; segment_id?: unknown;
+  start_secs?: number; duration_secs?: number; distance_metres?: number;
+  avg_watts?: number; normalised_power_w?: number; avg_hr?: number; max_hr?: number; decoupling_pct?: number;
+}
+
+// Turn mapped segments + the activity's streams into the numbers. Pure (no fetching).
+// Time comes from the streams: start = time[start_index], and the end sample (end_index) is INCLUDED.
+// A segment whose indices do not fit the streams is listed by name only.
+export function segmentStats(segments: ReturnType<typeof mapSegments>, streams: Streams): SegmentSummary[] {
+  return segments.slice(0, MAX_SEGMENTS).map((seg) => {
+    const out: SegmentSummary = { name: seg.name, segment_id: seg.segment_id };
+    const slice = sliceByIndex(streams, seg.start_index, seg.end_index);
+    if (!slice) return out;
+    const w = statsForSlice(streams, "seconds", slice, { decoupling: slice.endSecs - slice.startSecs >= MIN_DECOUPLING_SECS });
+    return {
+      ...out, start_secs: w.start_secs, duration_secs: w.duration_secs, distance_metres: w.distance_metres,
+      avg_watts: w.avg_power_w, normalised_power_w: w.normalised_power_w, avg_hr: w.avg_hr, max_hr: w.max_hr,
+      decoupling_pct: w.decoupling_pct,
+    };
+  });
 }
 
 // Duplicate flag for `target`, from nearby activities (the target itself is always in the list).
@@ -146,23 +153,25 @@ export async function getActivityData(
   return { raw, dup: duplicateInfo(raw, Array.isArray(nearby) ? nearby : []) };
 }
 
-// One segments call, only if the record says it has segments. Any failure = unavailable, never an error.
+// Segments, only if the record says it has segments: ONE segments call plus ONE streams call (only if there is at
+// least one segment). Failures never throw:
+//   segments call fails -> { segments_unavailable: true }
+//   streams call fails  -> segment names only, with { segment_stats_unavailable: true }
 export async function getSegments(env: IntervalsEnv, raw: any, fetchFn?: FetchFn) {
   if (raw?.has_segments !== true || raw?.id === undefined) return {};
+  let mapped: ReturnType<typeof mapSegments>;
   try {
-    return { segments: mapSegments(await intervalsGetRoot(env, SEGMENTS_PATH(raw.id), fetchFn)) };
+    mapped = mapSegments(await intervalsGetRoot(env, SEGMENTS_PATH(raw.id), fetchFn));
   } catch {
     return { segments_unavailable: true };
   }
-}
-
-// For get_activity detail "full": the raw segments answer (first 5 entries), for diagnosing the real shape.
-// Only when the record says it has segments. A failure is reported as text, never thrown.
-export async function getSegmentsRaw(env: IntervalsEnv, raw: any, fetchFn?: FetchFn) {
-  if (raw?.has_segments !== true || raw?.id === undefined) return {};
+  const extra = mapped.length > MAX_SEGMENTS ? { segments_total: mapped.length } : {}; // said when the list was cut
+  if (!mapped.length) return { segments: [] };
   try {
-    return { segments_raw: capSegmentsRaw(await intervalsGetRoot(env, SEGMENTS_PATH(raw.id), fetchFn)) };
-  } catch (err) {
-    return { segments_raw_error: (err as Error).message };
+    const streams = parseStreams(await intervalsGetRoot(env, STREAMS.path(String(raw.id)), fetchFn));
+    return { segments: segmentStats(mapped, streams), ...extra };
+  } catch {
+    const names = mapped.slice(0, MAX_SEGMENTS).map((m) => ({ name: m.name, segment_id: m.segment_id }));
+    return { segments: names, segment_stats_unavailable: true, ...extra };
   }
 }

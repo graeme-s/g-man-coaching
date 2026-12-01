@@ -146,9 +146,31 @@ export interface WindowResult {
   decoupling_pct?: number; first_half_power_hr?: number; second_half_power_hr?: number;
 }
 
+// A slice picked by SAMPLE INDEX instead of by seconds or metres (used for segments, whose start_index and end_index
+// are positions in the streams). Both ends are INCLUDED: index 0 to 59 is 60 samples, so 60 s at 1 Hz.
+// Out-of-range ends are pulled back to the ride; returns undefined when nothing usable is left.
+// Unlike sliceWindow there is no 60 s minimum: a 30 s segment is still worth reporting.
+export function sliceByIndex(s: Streams, startIndex: number, endIndex: number): Slice | undefined {
+  const n = s.time?.length ?? s.watts?.length ?? s.heartrate?.length ?? 0;
+  if (!n || !Number.isInteger(startIndex) || !Number.isInteger(endIndex)) return undefined;
+  const lo = Math.max(startIndex, 0);
+  const hi = Math.min(endIndex, n - 1) + 1; // +1: the end sample is included
+  if (hi <= lo) return undefined;
+  const time = s.time ?? Array.from({ length: n }, (_, i) => i);
+  const step = n > 1 ? Math.max(time[n - 1] - time[n - 2], 1) : 1;
+  const rideMetres = s.distance?.length ? s.distance[Math.min(s.distance.length, n) - 1] : undefined;
+  return { lo, hi, time, startSecs: time[lo], endSecs: time[hi - 1] + step, ride: { secs: time[n - 1] + step, metres: rideMetres } };
+}
+
 // All the numbers for a window. Power fields are left out when there is no power stream; HR still works.
 export function windowStats(s: Streams, unit: Unit, start: number, end?: number): WindowResult {
-  const { lo, hi, time, startSecs, endSecs, ride } = sliceWindow(s, unit, start, end);
+  return statsForSlice(s, unit, sliceWindow(s, unit, start, end));
+}
+
+// The same numbers for a slice that is already worked out (by sliceWindow or sliceByIndex).
+// `decoupling: false` skips the first-half / second-half comparison (too noisy for short windows).
+export function statsForSlice(s: Streams, unit: Unit, slice: Slice, opts: { decoupling?: boolean } = {}): WindowResult {
+  const { lo, hi, time, startSecs, endSecs, ride } = slice;
   const out: WindowResult = {
     unit, start_secs: startSecs, end_secs: endSecs, duration_secs: endSecs - startSecs,
     ride_duration_secs: ride.secs, ride_distance_metres: r1(ride.metres),
@@ -170,7 +192,7 @@ export function windowStats(s: Streams, unit: Unit, start: number, end?: number)
     const mid = Math.floor(watts.length / 2);
     const ef1 = efOf(watts.slice(0, mid), hr.slice(0, mid));
     const ef2 = efOf(watts.slice(mid), hr.slice(mid));
-    if (ef1 && ef2) {
+    if (opts.decoupling !== false && ef1 && ef2) {
       out.first_half_power_hr = r2(ef1);
       out.second_half_power_hr = r2(ef2);
       out.decoupling_pct = r1(((ef1 - ef2) / ef1) * 100);
