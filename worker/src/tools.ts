@@ -441,7 +441,7 @@ function localiseRawActivity(a: any, env: IntervalsEnv) {
   return out;
 }
 
-// Tool view of an activity: the shared page mapping plus the local start time (the page JSON doesn't show it).
+// Tool view of an activity: the shared activity mapping plus the local start time.
 const toolActivity = (a: any) => ({ ...mapActivity(a), startLocal: a.start_date_local });
 
 // Turn a thrown error into an MCP tool error (instead of crashing the request).
@@ -456,7 +456,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
       buildSnapshot(env, now, fetchFn),
       getReadiness(env, now, fetchFn),
     ]);
-    // Duplicates are hidden here (tool layer only; the page's ?mode=snapshot JSON is unchanged).
+    // Duplicates are hidden here (tool layer only).
     const { kept, duplicates } = splitDuplicates(rawActivities);
     const possible_duplicates = duplicates.map(({ activity: a, original }) => ({
       id: a.id, name: a.name, date: a.start_date_local?.split("T")[0], source: sourceOf(a), load: loadOf(a), duplicate_of: original.id,

@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 
 // Call the Worker directly with a fake request.
@@ -20,22 +20,21 @@ describe("unknown route", () => {
   });
 });
 
-describe("CORS", () => {
-  const allowed = (origin: string) =>
-    call("/health", { headers: { Origin: origin } }).then((r) => r.headers.get("Access-Control-Allow-Origin"));
+describe("retired data routes", () => {
+  afterEach(() => vi.restoreAllMocks());
 
-  it("allows the GitHub Pages origin", async () => {
-    expect(await allowed("https://graeme-s.github.io")).toBe("https://graeme-s.github.io");
+  it("/ with any ?mode= returns 404, makes no intervals.icu call and contains no health data", async () => {
+    const spy = vi.spyOn(globalThis, "fetch");
+    for (const path of ["/", "/?mode=snapshot", "/?mode=latest", "/?mode=trends", "/?mode=trends&days=30&metrics=weight"]) {
+      const res = await call(path);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "not found" });
+    }
+    expect(spy).not.toHaveBeenCalled();
   });
-  it("allows localhost on any port", async () => {
-    expect(await allowed("http://localhost:5173")).toBe("http://localhost:5173");
-  });
-  it("does not allow other origins", async () => {
-    expect(await allowed("https://evil.example")).toBeNull();
-  });
-  it("answers preflight requests", async () => {
-    const res = await call("/health", { method: "OPTIONS", headers: { Origin: "http://localhost:8080" } });
-    expect(res.status).toBe(204);
-    expect(res.headers.get("Access-Control-Allow-Methods")).toContain("GET");
+
+  it("no longer sends CORS headers for the old GitHub Pages origin", async () => {
+    const res = await call("/health", { headers: { Origin: "https://graeme-s.github.io" } });
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
   });
 });

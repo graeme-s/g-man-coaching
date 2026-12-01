@@ -1,5 +1,5 @@
 // Strips empty values from MCP tool output (spec Principle 2: "empty fields stripped").
-// ONE shared helper, applied in tools.ts only; the HTTP ?mode= JSON for the old page never goes through it.
+// ONE shared helper, applied in tools.ts only.
 
 // Removed: null, undefined, "" , {} and []. Kept: 0 and false (real values).
 // Exception: arrays named in `keepEmptyArrays` stay as [] because "none" is an answer there
