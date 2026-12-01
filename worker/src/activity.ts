@@ -175,3 +175,72 @@ export async function getSegments(env: IntervalsEnv, raw: any, fetchFn?: FetchFn
     return { segments: names, segment_stats_unavailable: true, ...extra };
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Full interval detail (issue #48): get_activity with include_intervals = true.
+// ONE read-only GET: /api/v1/activity/{id}/intervals, which answers { icu_intervals: [...], icu_groups: [...] }.
+// The answer is cached for 1 hour in caches.default (no KV; nothing is stored anywhere else).
+//
+// FIELD TABLE. Names come from the intervals.icu OpenAPI file (docs/intervals-openapi.json, Interval and
+// IntervalGroup). NOT yet confirmed against a real record, so all of them are ASSUMPTIONS until the coach has
+// seen a live structured session. Units below are the ASSUMED ones (the file does not state them):
+//   label, type (WORK or RECOVERY), start_time / end_time (seconds from the ride start), moving_time (secs),
+//   average_watts, weighted_average_watts (normalised power), intensity (% of FTP, like icu_intensity),
+//   average_heartrate / max_heartrate (bpm), average_cadence (rpm), decoupling (%),
+//   wbal_start / wbal_end (W' balance in joules), zone (power zone number).
+// A field the record lacks is simply left out.
+// ---------------------------------------------------------------------------------------------
+export const INTERVALS_PATH = (id: string | number) => `activity/${encodeURIComponent(String(id))}/intervals`;
+export const MAX_INTERVALS = 40;           // keeps the answer small (a 20x30s session fits)
+export const INTERVALS_CACHE_SECONDS = 3600;
+const INTERVAL_FIELDS = [
+  "label", "type", "start_time", "end_time", "moving_time", "elapsed_time", "distance",
+  "average_watts", "max_watts", "weighted_average_watts", "intensity",
+  "average_heartrate", "max_heartrate", "average_cadence", "decoupling",
+  "wbal_start", "wbal_end", "zone", "training_load", "joules_above_ftp",
+] as const;
+// Groups are runs of identical intervals (e.g. "2x 7m16s"); `count` says how many.
+const GROUP_FIELDS = ["id", "count", ...INTERVAL_FIELDS.filter((f) => f !== "label" && f !== "type" && f !== "start_time" && f !== "end_time")] as const;
+
+const pick = (o: any, names: readonly string[]) => {
+  const out: Record<string, unknown> = {};
+  for (const n of names) if (o?.[n] !== undefined && o?.[n] !== null) out[n] = o[n];
+  return out;
+};
+
+// Pure mapper: raw IntervalsDTO in, tidy { intervals, interval_groups } out. Throws if the answer is not an object.
+// Only WORK intervals are kept (recoveries are dropped); an interval with no `type` is kept to be safe.
+export function mapIntervals(data: any) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("unexpected intervals response");
+  const all = Array.isArray(data.icu_intervals) ? data.icu_intervals : [];
+  const work = all.filter((i: any) => i && String(i.type ?? "WORK").toUpperCase() !== "RECOVERY");
+  const out: Record<string, unknown> = { intervals: work.slice(0, MAX_INTERVALS).map((i: any) => pick(i, INTERVAL_FIELDS)) };
+  if (work.length > MAX_INTERVALS) out.intervals_total = work.length; // said when the list was cut
+  if (Array.isArray(data.icu_groups) && data.icu_groups.length) {
+    out.interval_groups = data.icu_groups.map((g: any) => pick(g, GROUP_FIELDS));
+  }
+  return out;
+}
+
+type CacheLike = Pick<Cache, "match" | "put"> | null;
+
+// Fetch + map, with the 1 hour cache. Never throws: any failure (HTTP error, odd answer) gives
+// { intervals_unavailable: true } so the rest of get_activity still works. Only successes are cached.
+export async function getIntervals(
+  env: IntervalsEnv, raw: any, fetchFn?: FetchFn,
+  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
+): Promise<Record<string, unknown>> {
+  if (raw?.id === undefined || raw?.id === null) return { intervals_unavailable: true };
+  try {
+    const key = new Request(`https://intervals.cache.invalid/?id=${encodeURIComponent(String(raw.id))}`);
+    const hit = await cache?.match(key);
+    if (hit) return await hit.json();
+    const mapped = mapIntervals(await intervalsGetRoot(env, INTERVALS_PATH(raw.id), fetchFn));
+    await cache?.put(key, new Response(JSON.stringify(mapped), {
+      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${INTERVALS_CACHE_SECONDS}` },
+    }));
+    return mapped;
+  } catch {
+    return { intervals_unavailable: true };
+  }
+}

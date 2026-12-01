@@ -6,7 +6,7 @@ import { buildSnapshot, mapActivity, sortNewestFirst, wellnessWithFallback } fro
 import { stripEmpty } from "./clean";
 import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
-import { getActivityData, getSegments, summariseActivity } from "./activity";
+import { getActivityData, getIntervals, getSegments, summariseActivity } from "./activity";
 import { buildSettings, getSportSettings } from "./settings";
 import { getReadiness } from "./readiness";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
@@ -211,6 +211,7 @@ export const snapshotOutput = {
 export const activityInput = {
   id: z.string().describe('intervals.icu activity id (e.g. "i12345678"), or "latest" for the newest non-duplicate activity in the last 14 days'),
   detail: z.enum(["summary", "full"]).optional().describe('"summary" (default) = key numbers; "full" = the raw intervals.icu record'),
+  include_intervals: z.boolean().optional().describe("true = also return the full detail of each work interval and the interval groups (summary only; default false). Use for FTP tests and structured sessions"),
 };
 
 export const activityOutput = {
@@ -416,6 +417,9 @@ export const toolDescriptions = {
     "power_zone_times ([{zone: 1..7, secs}], indoor rides), sweet_spot_secs and sweet_spot_pct ({min, max} as % of FTP; the sweet spot overlaps the zones, so it is NOT a zone) and hr_zone_times_secs (Zone 1 first); interval_summary (detected intervals, e.g. \"2x 7m16s 251w\"); " +
     "segments (only when the activity has segments; up to 20, in ride order: [{name, segment_id, start_secs (from the ride start), duration_secs, distance_metres, avg_watts, normalised_power_w, avg_hr, max_hr, decoupling_pct (only for segments of 10 minutes or more)}], worked out from the ride's second-by-second data; " +
     "segments_total says how many there were if the list was cut at 20; segment_stats_unavailable is true if the second-by-second data could not be read, in which case only name and segment_id are given; segments_unavailable is true if the segment list itself could not be read); " +
+    "ONLY when include_intervals is true (ask for it when analysing an FTP test, a ramp test or any structured / interval session, where interval_summary is too coarse; it costs one extra call, so leave it off otherwise): " +
+    "intervals (work intervals only, in order, up to 40: [{label, type, start_time and end_time (seconds from the ride start), moving_time (secs), average_watts, max_watts, weighted_average_watts (normalised power), intensity (% of FTP), average_heartrate, max_heartrate, average_cadence, decoupling (%), wbal_start and wbal_end (W' balance in joules), zone, training_load, joules_above_ftp}]; missing fields are left out; intervals_total says how many there were if cut at 40) " +
+    "and interval_groups (runs of identical intervals: [{id, count, and the same averages}]); intervals_unavailable is true if the interval data could not be read (the rest of the answer is still fine); " +
     "source (ZWIFT, Garmin, HealthFit...), is_duplicate and duplicate_of (probable duplicate, e.g. a HealthFit copy); " +
     'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged. Missing fields are left out. ' +
     GLOSSARY,
@@ -526,9 +530,10 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
 
 export async function activityTool(
   env: IntervalsEnv,
-  args: { id: string; detail?: "summary" | "full" },
+  args: { id: string; detail?: "summary" | "full"; include_intervals?: boolean },
   fetchFn?: FetchFn,
   now: Date = new Date(),
+  cache?: Parameters<typeof getIntervals>[3],
 ) {
   try {
     const detail = args.detail ?? "summary";
@@ -537,7 +542,11 @@ export async function activityTool(
     // Full: the raw record as it is (segment numbers are only worked out for the summary).
     if (detail === "full") return ok(env, now, { detail, activity: localiseRawActivity(found.raw, env) });
     const summary = summariseActivity(found.raw, found.dup);
-    return ok(env, now, { detail, activity: { ...summary, ...(await getSegments(env, found.raw, fetchFn)) } });
+    return ok(env, now, { detail, activity: {
+      ...summary,
+      ...(await getSegments(env, found.raw, fetchFn)),
+      ...(args.include_intervals ? await getIntervals(env, found.raw, fetchFn, cache) : {}),
+    } });
   } catch (err) {
     return fail(err);
   }

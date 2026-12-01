@@ -93,6 +93,10 @@ const PINNED: Record<string, string[]> = {
     "activity.segments: array", "activity.segments[].name: string", "activity.segments[].start_secs: number",
     "activity.segments[].duration_secs: number", "activity.segments[].avg_watts: number", "activity.segments[].avg_hr: number",
   ],
+  get_activity_intervals: [ // get_activity with include_intervals (only ADDS fields to get_activity)
+    "activity.intervals: array", "activity.intervals[].label: string", "activity.intervals[].average_watts: number",
+    "activity.intervals[].weighted_average_watts: number", "activity.intervals[].average_heartrate: number",
+  ],
   get_activity_full: [ // detail "full" = the raw intervals.icu record (only the fields we know the dashboard may read)
     "as_of: string", "detail: string", "activity: object",
     "activity.id: string", "activity.name: string", "activity.type: string", "activity.start_date_local: string", "activity.moving_time: number",
@@ -188,7 +192,7 @@ const content = (res: any) => {
 // ---------------------------------------------------------------------------------------------
 describe("contract: every MCP tool keeps its pinned fields", () => {
   it("pins every registered tool (a new tool needs a list above)", () => {
-    const pinned = new Set(Object.keys(PINNED).map((k) => k.replace(/_(busy_week|full)$/, "")));
+    const pinned = new Set(Object.keys(PINNED).map((k) => k.replace(/_(busy_week|full|intervals)$/, "")));
     expect([...pinned].sort()).toEqual(Object.keys(toolDescriptions).sort());
   });
 
@@ -217,6 +221,15 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
 
   it("get_activity (summary)", async () => {
     expectContract(content(await activityTool(env, { id: "i100" }, fakeFetch, NOW)), PINNED.get_activity);
+  });
+
+  it("get_activity (include_intervals) keeps every summary field and adds the intervals", async () => {
+    const withIv = async (url: string) => url.endsWith("/intervals")
+      ? new Response(JSON.stringify({ icu_intervals: [{ type: "WORK", label: "Rep 1", average_watts: 300, weighted_average_watts: 305, average_heartrate: 160 }] }))
+      : fakeFetch(url);
+    const sc = content(await activityTool(env, { id: "i100", include_intervals: true }, withIv as any, NOW, null));
+    expectContract(sc, PINNED.get_activity);
+    expectContract(sc, PINNED.get_activity_intervals);
   });
 
   it("get_activity (full)", async () => {
