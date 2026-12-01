@@ -1,8 +1,6 @@
-import { env } from "cloudflare:workers";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import worker from "../src/index";
+import { describe, expect, it } from "vitest";
 import { IntervalsError } from "../src/intervals";
-import { getLatest, getSnapshot } from "../src/snapshot";
+import { getSnapshot } from "../src/snapshot";
 
 // Fixed "now": 2026-06-15 12:00 UTC, so the 14-day window starts 2026-06-01.
 const NOW = new Date("2026-06-15T12:00:00Z");
@@ -163,95 +161,6 @@ describe("getSnapshot", () => {
   it("rejects when the network fails", async () => {
     const fn = async () => { throw new Error("boom"); };
     await expect(getSnapshot(fakeEnv, NOW, fn)).rejects.toThrow("boom");
-  });
-});
-
-describe("getLatest", () => {
-  it("returns the newest activity even when the API lists oldest first", async () => {
-    const { fn } = fakeFetch({ acts: [...activities].reverse() });
-    expect(await getLatest(fakeEnv, NOW, fn)).toEqual(activities[0]);
-  });
-  it("falls back to start_date when start_date_local is missing", async () => {
-    const acts = [{ name: "old", start_date: "2026-06-03T10:00:00Z" }, { name: "new", start_date: "2026-06-12T10:00:00Z" }];
-    expect((await getLatest(fakeEnv, NOW, fakeFetch({ acts }).fn))?.name).toBe("new");
-  });
-  it("returns the newest activity, raw", async () => {
-    const { fn, calls } = fakeFetch();
-    expect(await getLatest(fakeEnv, NOW, fn)).toEqual(activities[0]);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].url).toContain("activities?oldest=2026-06-01&newest=2026-06-15");
-  });
-  it("returns undefined for an empty list", async () => {
-    const { fn } = fakeFetch({ acts: [] });
-    expect(await getLatest(fakeEnv, NOW, fn)).toBeUndefined();
-  });
-  it("throws on a non-array response", async () => {
-    const { fn } = fakeFetch({ acts: { error: "nope" } });
-    await expect(getLatest(fakeEnv, NOW, fn)).rejects.toThrow("Unexpected response");
-  });
-});
-
-// Route tests: replace the global fetch so no real network call happens.
-describe("GET / routes", () => {
-  afterEach(() => vi.restoreAllMocks());
-  const call = (path: string, init?: RequestInit) =>
-    worker.fetch(new Request(`https://example.com${path}`, init), env as any, {} as ExecutionContext);
-  const mockNetwork = (opts?: Parameters<typeof fakeFetch>[0]) =>
-    vi.spyOn(globalThis, "fetch").mockImplementation((u: any, i?: any) => fakeFetch(opts).fn(String(u), i));
-
-  it("mode=snapshot returns the snapshot", async () => {
-    mockNetwork();
-    const res = await call("/?mode=snapshot", { headers: { Origin: "https://graeme-s.github.io" } });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("https://graeme-s.github.io");
-    const body: any = await res.json();
-    expect(body.fitness.ctl).toBe(41);
-    expect(Object.keys(body).sort()).toEqual(["date", "fitness", "recentActivities", "wellness"]);
-  });
-
-  it("mode=latest returns the raw latest activity", async () => {
-    mockNetwork();
-    const res = await call("/?mode=latest");
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual(activities[0]);
-  });
-
-  it("mode=latest returns the newest activity even when listed oldest first", async () => {
-    mockNetwork({ acts: [...activities].reverse() });
-    expect(await (await call("/?mode=latest")).json()).toEqual(activities[0]);
-  });
-
-  it("mode=latest with no activities gives 404 {error}", async () => {
-    mockNetwork({ acts: [] });
-    const res = await call("/?mode=latest");
-    expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: "no recent activities" });
-  });
-
-  it("an intervals.icu error status gives 502, without leaking the key", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("nope", { status: 401 }));
-    for (const mode of ["snapshot", "latest", "trends"]) {
-      const res = await call(`/?mode=${mode}`);
-      expect(res.status).toBe(502);
-      const text = await res.text();
-      expect(JSON.parse(text)).toEqual({ error: "intervals.icu returned 401" });
-      expect(text).not.toContain("Basic");
-    }
-  });
-
-  it("missing or bad mode returns 400", async () => {
-    for (const p of ["/", "/?mode=other"]) {
-      const res = await call(p);
-      expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: "Use ?mode=snapshot or ?mode=latest" });
-    }
-  });
-
-  it("errors return 500 with the message", async () => {
-    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network down"));
-    const res = await call("/?mode=snapshot");
-    expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: "network down" });
   });
 });
 

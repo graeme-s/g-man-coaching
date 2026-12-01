@@ -4,7 +4,7 @@ This lets Claude (website, Mac app and phone app) read your intervals.icu data d
 
 - Worker: `https://g-man-coaching.graemeshaw.workers.dev`
 - MCP URL: `https://g-man-coaching.graemeshaw.workers.dev/mcp`
-- Connector name: **G Man Coaching** (keep this exact name; the live dashboard in #11 will use it)
+- Connector name: **G Man Coaching** (keep this exact name; the private claude.ai dashboard uses it too)
 
 ## Set-up
 
@@ -96,9 +96,9 @@ You signed in with a GitHub account other than `graeme-s`. Sign out of GitHub (o
 
 The GitHub OAuth App's Authorization callback URL must be exactly `https://g-man-coaching.graemeshaw.workers.dev/callback`.
 
-## Live dashboard (coming in #11)
+## Private dashboard
 
-To follow.
+The owner's dashboard is a private claude.ai page that reads the same connector, so it shows the same numbers Claude sees. It has no public web address and there are no open data URLs: all data goes through the sign-in protected `/mcp` connector.
 
 ## Readiness
 

@@ -1,6 +1,7 @@
 // Lightweight sanity check for index.html (it is never edited by this script).
 // Fails on obvious breakage: missing doctype, unbalanced main tags,
-// or inline JavaScript that does not parse.
+// inline JavaScript that does not parse, or any script or Worker address
+// (the page is a static notice and must stay free of both).
 import fs from 'node:fs';
 
 const html = fs.readFileSync('index.html', 'utf8');
@@ -24,6 +25,9 @@ while ((match = inline.exec(html))) {
     problems.push(`inline script has a syntax error: ${e.message}`);
   }
 }
+
+if (/<script/i.test(html)) problems.push('page must not contain scripts');
+if (/workers\.dev/i.test(html)) problems.push('page must not mention the Worker address');
 
 if (problems.length) {
   console.error('index.html check failed:\n- ' + problems.join('\n- '));

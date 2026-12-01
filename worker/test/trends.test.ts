@@ -1,8 +1,6 @@
-// Trends tests: pure functions, getTrends (injected fetch), the HTTP mode and the MCP tool handler.
-import { env } from "cloudflare:workers";
-import { afterEach, describe, expect, it, vi } from "vitest";
+// Trends tests: pure functions, getTrends (injected fetch) and the MCP tool handler.
+import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import worker from "../src/index";
 import { shiftDate } from "../src/intervals";
 import { toolDescriptions, trendsOutput, trendsTool } from "../src/tools";
 import {
@@ -187,42 +185,6 @@ describe("getTrends", () => {
     const b = await getTrends(fakeEnv, { days: 20, metrics: ["hrv", "weight"] }, NOW, f.fn, cache);
     expect(f.urls).toHaveLength(1);
     expect(b).toEqual(a);
-  });
-});
-
-describe("GET /?mode=trends", () => {
-  const call = (path: string, init?: RequestInit) =>
-    worker.fetch(new Request(`https://example.com${path}`, init), env as any, {} as ExecutionContext);
-  afterEach(() => vi.restoreAllMocks());
-
-  it("returns trends for the chosen metrics with CORS", async () => {
-    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(records())));
-    const res = await call("/?mode=trends&days=61&metrics=weight,hrv", { headers: { Origin: "https://graeme-s.github.io" } });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("https://graeme-s.github.io");
-    const body: any = await res.json();
-    expect(body.days).toBe(61);
-    expect(Object.keys(body.metrics)).toEqual(["weight", "hrv"]);
-    expect(body.metrics.weight.rolling7).toBeDefined();
-    expect(spy).toHaveBeenCalledTimes(1);
-  });
-  it("clamps days to 1-365 (default 90)", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("[]"));
-    const days = async (q: string) => ((await (await call(`/?mode=trends&metrics=ctl${q}`)).json()) as any).days;
-    expect(await days("&days=0")).toBe(1);
-    expect(await days("&days=9999")).toBe(365);
-    expect(await days("")).toBe(90);
-  });
-  it("returns 502 when intervals.icu fails", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("x", { status: 500 }));
-    const res = await call("/?mode=trends&metrics=ctl&days=5");
-    expect(res.status).toBe(502);
-    expect(await res.json()).toEqual({ error: "intervals.icu returned 500" });
-  });
-  it("returns 400 for an unknown metric", async () => {
-    const res = await call("/?mode=trends&metrics=weight,bogus");
-    expect(res.status).toBe(400);
-    expect(((await res.json()) as any).error).toContain("bogus");
   });
 });
 

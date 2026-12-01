@@ -1,7 +1,6 @@
-// Builds the data the page (and Claude's MCP tools) read.
-// Originally ported exactly from legacy/valtown/bigg.ts; it now deliberately differs where issue #14
-// fixed bugs: newest-first ordering, HRV field order, error checking, nulls for missing fields,
-// the athlete's timezone for dates, and a safer latestFitness check.
+// Builds the snapshot that Claude's MCP tools read (today's wellness, fitness and recent activities).
+// Behaviour worth knowing: newest-first ordering, HRV field order, error checking, nulls for
+// missing fields, the athlete's timezone for dates, and a check that fitness comes from a day with data.
 import {
   HRV_FIELDS,
   type FetchFn,
@@ -27,7 +26,7 @@ export function sortNewestFirst(acts: any[]): any[] {
   return acts.slice().sort((a, b) => startOf(b).localeCompare(startOf(a)));
 }
 
-// Rename intervals.icu activity fields to the names the page uses. Missing fields become null.
+// Rename intervals.icu activity fields to the names used in the snapshot. Missing fields become null.
 // Shared by the snapshot and the MCP list_activities tool, so both show the same fields.
 export function mapActivity(a: any) {
   return {
@@ -97,7 +96,7 @@ export function syncFreshness(acts: any[], wellness: any[]) {
   };
 }
 
-// MCP TOOLS ONLY (the page's ?mode=snapshot JSON is untouched).
+// Extra readings for the MCP tools, on top of the basic snapshot.
 // intervals.icu stores a night's sleep, HRV and resting HR on the day you WAKE UP. So yesterday's record is the night
 // BEFORE last, and must never be presented as "last night". Rules:
 //  - hrv, restingHR, sleepSecs and steps: TODAY's record only. If today has none, the value is simply missing.
@@ -147,7 +146,7 @@ export function wellnessWithFallback(
   return { wellness, wellness_dates: dates, wellness_last_known: last_known };
 }
 
-// Everything the snapshot needs, in one fetch: the page JSON (`snapshot`), the raw sorted
+// Everything the snapshot needs, in one fetch: the basic snapshot (`snapshot`), the raw sorted
 // activities (for MCP tool extras like start time) and the sync freshness. Same 3 requests as before.
 export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
   const { today, ago14 } = window14(env, now);
@@ -189,17 +188,8 @@ export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), f
   return { snapshot, rawActivities, sync, wellnessToday: w, wellnessDays };
 }
 
-// ?mode=snapshot: today's wellness, latest fitness numbers, and the last 14 days of activities
-// (recentActivities is sorted newest first). Unchanged JSON: the page depends on it.
+// The basic snapshot: today's wellness, latest fitness numbers, and the last 14 days of activities
+// (recentActivities is sorted newest first).
 export async function getSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
   return (await buildSnapshot(env, now, fetchFn)).snapshot;
-}
-
-// ?mode=latest: the newest activity in the 14-day list (greatest start time, whatever order
-// intervals.icu returns them in), as the raw intervals.icu object. undefined if there are none.
-export async function getLatest(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
-  const { today, ago14 } = window14(env, now);
-  const data = await getActivities(env, ago14, today, fetchFn);
-  if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
-  return sortNewestFirst(data)[0];
 }
