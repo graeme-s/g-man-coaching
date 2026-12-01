@@ -45,7 +45,7 @@ describe("path a: curves on the activity records", () => {
     ]);
     expect(urls.length).toBe(1);
     expect(sc.windows.map((w: any) => w.days)).toEqual([42, 90]);
-    expect(sc.durations_secs).toEqual([5, 60, 300, 1200, 3600]);
+    expect(sc.durations_secs).toEqual([5, 60, 180, 300, 600, 1200, 3600]);
     expect(bests(sc, 42)).toEqual([
       { secs: 5, watts: 900, date: "2026-11-20", activity_id: "r1" },
       { secs: 60, watts: 320, date: "2026-11-25", activity_id: "r2" },
@@ -198,7 +198,7 @@ describe("cache", () => {
     expect(d.urls.length).toBe(1);
     const keys = [...cache.store.keys()];
     expect(keys.length).toBe(3);
-    expect(keys.some((k: string) => k.includes("windows=42,90") && k.includes("durations=5,60,300,1200,3600"))).toBe(true);
+    expect(keys.some((k: string) => k.includes("windows=42,90") && k.includes("durations=5,60,180,300,600,1200,3600"))).toBe(true);
   });
   it("reports an intervals.icu error as a tool error, without the key", async () => {
     const res: any = await powerCurveTool(env, {}, async () => new Response("no", { status: 500 }), NOW, null);

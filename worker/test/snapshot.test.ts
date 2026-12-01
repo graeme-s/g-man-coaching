@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { IntervalsError } from "../src/intervals";
-import { getSnapshot } from "../src/snapshot";
+import { getSnapshot, mapActivity } from "../src/snapshot";
 
 // Fixed "now": 2026-06-15 12:00 UTC, so the 14-day window starts 2026-06-01.
 const NOW = new Date("2026-06-15T12:00:00Z");
@@ -36,6 +36,20 @@ function fakeFetch(opts: { today?: any; range?: any; acts?: any } = {}) {
   return { fn, calls };
 }
 
+describe("mapActivity load and power fields (issue #37)", () => {
+  // ZRL race on 24 Nov: heart-rate load 87, but training load (what feeds CTL/ATL) 66.
+  const race = {
+    name: "Zwift Racing League", type: "VirtualRide", start_date_local: "2026-11-24T19:00:00",
+    hr_load: 87, icu_training_load: 66, icu_average_watts: 210, icu_weighted_avg_watts: 235,
+  };
+  it("shows trainingLoad and hrLoad separately, plus avgPower and normalisedPower", () => {
+    expect(mapActivity(race)).toMatchObject({ trainingLoad: 66, hrLoad: 87, avgPower: 210, normalisedPower: 235 });
+  });
+  it("leaves them null (later stripped from tool output) when absent", () => {
+    expect(mapActivity({ name: "Run", hr_load: 40 })).toMatchObject({ trainingLoad: null, hrLoad: 40, avgPower: null, normalisedPower: null });
+  });
+});
+
 describe("getSnapshot", () => {
   it("maps all fields", async () => {
     const { fn } = fakeFetch();
@@ -45,7 +59,7 @@ describe("getSnapshot", () => {
     expect(s.fitness).toEqual({ ctl: 41, atl: 46, rampRate: 2.5 });
     expect(s.recentActivities[0]).toEqual({
       date: "2026-06-14", name: "Morning Run", type: "Run", movingTimeSecs: 1800, distanceMetres: 5000,
-      avgHR: 150, hrLoad: 40, eftp: 250, calories: 400, elevationGain: 30, hrZoneTimes: [100, 200, 300],
+      avgHR: 150, trainingLoad: null, hrLoad: 40, avgPower: null, normalisedPower: null, eftp: 250, calories: 400, elevationGain: 30, hrZoneTimes: [100, 200, 300],
     });
     expect(s.recentActivities).toHaveLength(2);
   });

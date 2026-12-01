@@ -84,7 +84,7 @@ For each ISO week (Monday to Sunday):
 - Whether the week hit the session target (default 5) and the current streak of weeks that did
 
 ### `get_power_curve(windows = [42, 90])`
-Best power for each window at 5 s, 1 min, 5 min, 20 min and 60 min, plus the date each best was set. Indoor rides only (there's no outdoor power meter).
+Best power for each window at 5 s, 1, 3, 5, 10, 20 and 60 min, plus the date each best was set. Indoor rides only (there's no outdoor power meter).
 
 ---
 

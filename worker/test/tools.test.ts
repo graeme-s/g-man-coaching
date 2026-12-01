@@ -59,6 +59,20 @@ describe("get_snapshot", () => {
   });
 });
 
+describe("list_activities load fields (issue #37)", () => {
+  it("labels hr_load 87 as hrLoad and icu_training_load 66 as trainingLoad", async () => {
+    const race = { name: "ZRL", type: "VirtualRide", start_date_local: "2026-06-14T19:00:00", hr_load: 87, icu_training_load: 66, icu_average_watts: 210, icu_weighted_avg_watts: 235 };
+    const res: any = await listActivitiesTool(fakeEnv, {}, fake({ acts: [race] }).fn, NOW);
+    expectValid(res, listOutput);
+    expect(res.structuredContent.activities[0]).toMatchObject({ hrLoad: 87, trainingLoad: 66, avgPower: 210, normalisedPower: 235 });
+  });
+  it("omits them when absent", async () => {
+    const res: any = await listActivitiesTool(fakeEnv, {}, fake({ acts: [{ name: "Walk", start_date_local: "2026-06-14T10:00:00" }] }).fn, NOW);
+    const a = res.structuredContent.activities[0];
+    expect("trainingLoad" in a || "avgPower" in a || "normalisedPower" in a).toBe(false);
+  });
+});
+
 describe("list_activities", () => {
   it("defaults to 14 days and maps fields like the snapshot", async () => {
     const f = fake();

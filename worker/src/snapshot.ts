@@ -36,7 +36,13 @@ export function mapActivity(a: any) {
     movingTimeSecs: a.moving_time ?? null,
     distanceMetres: a.icu_distance ?? null,
     avgHR: a.average_heartrate ?? null,
+    // CONFIRMED (real data, 1 Dec 2026): `icu_training_load` is the load that feeds CTL/ATL (from power when the ride has it, else from heart rate).
+    // `hr_load` is the heart-rate-only load, so for a power ride the two differ (ZRL race 24 Nov: hr_load 87, icu_training_load 66).
+    trainingLoad: a.icu_training_load ?? null,
     hrLoad: a.hr_load ?? null,
+    // `icu_average_watts` = average power (assumed name); `icu_weighted_avg_watts` = normalised power (CONFIRMED). Missing on rides without power.
+    avgPower: a.icu_average_watts ?? null,
+    normalisedPower: a.icu_weighted_avg_watts ?? null,
     eftp: a.icu_rolling_ftp ?? null,
     calories: a.calories ?? null,
     elevationGain: a.total_elevation_gain ?? null,

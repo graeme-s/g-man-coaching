@@ -26,7 +26,9 @@ const GLOSSARY =
   "Form = CTL - ATL (negative means tired, positive means fresh). " +
   "rampRate = how fast CTL is rising or falling (CTL points per week). " +
   "hrZoneTimes = seconds spent in each heart-rate zone, Zone 1 first. " +
-  "hrLoad = heart-rate based training load of one activity.";
+  "trainingLoad = the activity's training load (icu_training_load) that feeds CTL/ATL: power-based when the activity has power, otherwise heart-rate based. " +
+  "hrLoad = heart-rate load only (can differ a lot from trainingLoad on a power ride). " +
+  "avgPower and normalisedPower in W (watts), only on activities with power.";
 
 // Fields may be missing in intervals.icu data. Tool output leaves empty fields out entirely
 // (see stripEmpty in clean.ts), so they are optional here, never null.
@@ -41,7 +43,10 @@ const activitySchema = z.object({
   movingTimeSecs: num.describe("seconds"),
   distanceMetres: num.describe("metres"),
   avgHR: num.describe("bpm"),
-  hrLoad: num,
+  trainingLoad: num.describe("icu_training_load: the load that feeds CTL/ATL (power-based when power exists, else HR-based)"),
+  hrLoad: num.describe("heart-rate load only; not what feeds CTL/ATL on a power ride"),
+  avgPower: num.describe("W, average power (icu_average_watts)"),
+  normalisedPower: num.describe("W, normalised power (icu_weighted_avg_watts)"),
   eftp: num.describe("W"),
   calories: num.describe("kcal"),
   elevationGain: num.describe("metres"),
@@ -292,7 +297,7 @@ export const powerCurveInput = {
   windows: z.array(z.number().int().min(1).max(MAX_WINDOW_DAYS)).max(MAX_WINDOWS).optional()
     .describe(`Windows in days, each ending today (default ${DEFAULT_WINDOWS.join(", ")}; max ${MAX_WINDOW_DAYS} days)`),
   durations: z.array(z.number().int().min(1).max(MAX_DURATION_SECS)).max(MAX_DURATIONS).optional()
-    .describe(`Effort lengths in seconds (default ${DEFAULT_DURATIONS.join(", ")} = 5 s, 1, 5, 20, 60 min)`),
+    .describe(`Effort lengths in seconds (default ${DEFAULT_DURATIONS.join(", ")} = 5 s, 1, 3, 5, 10, 20, 60 min)`),
 };
 export const powerCurveOutput = {
   as_of: AS_OF,
@@ -351,7 +356,7 @@ export const toolDescriptions = {
     "Errors: window outside the ride, end not after start, or shorter than 60 s. Cached for 1 hour. " + GLOSSARY,
   get_power_curve:
     `Best power (watts) for each window in days (default ${DEFAULT_WINDOWS.join(" and ")}, each ending today, Europe/London dates) at each duration ` +
-    `(default 5 s, 1, 5, 20 and 60 min), with the local date and activity id where each best was set. Use get_activity with that id for detail. ` +
+    `(default 5 s, 1, 3, 5, 10, 20 and 60 min), with the local date and activity id where each best was set. Use get_activity with that id for detail. ` +
     "INDOOR ONLY by rule: only non-duplicate rides with real power count (a watts stream or device_watts true), because the athlete has no outdoor power meter; " +
     "type and trainer are never used. A duration with no data is left out of bests. `source` says which data path was used; excluded_efforts counts bests set by a duplicate or a ride without power. " +
     "Cached for 1 hour. " + GLOSSARY,

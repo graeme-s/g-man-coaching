@@ -23,7 +23,7 @@ import { hasPower, splitDuplicates } from "./duplicates";
 import { activityDate } from "./weekly";
 
 export const DEFAULT_WINDOWS = [42, 90];
-export const DEFAULT_DURATIONS = [5, 60, 300, 1200, 3600]; // 5 s, 1, 5, 20 and 60 min
+export const DEFAULT_DURATIONS = [5, 60, 180, 300, 600, 1200, 3600]; // 5 s, 1, 3, 5, 10, 20 and 60 min
 export const MAX_WINDOW_DAYS = 365;
 export const MAX_DURATION_SECS = 6 * 3600;
 export const MAX_WINDOWS = 5;
