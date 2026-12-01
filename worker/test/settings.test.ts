@@ -1,6 +1,6 @@
 // Athlete settings read from recent activities (fake data, no network).
 import { describe, expect, it } from "vitest";
-import { settingsFromActivities } from "../src/settings";
+import { buildSettings, getSportSettings, settingsFromActivities } from "../src/settings";
 import { snapshotTool } from "../src/tools";
 
 const NOW = new Date("2026-11-30T12:00:00Z");
@@ -76,5 +76,114 @@ describe("get_snapshot settings", () => {
     expect(s.weight).toBe(78);
     expect(s.sports.Ride.ftp).toBe(200);
     expect(s.missing_sports).toEqual(["VirtualRide", "Run"]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Issue #45: sport-settings (fixtures shaped from the SportSettings schema in docs/intervals-openapi.json)
+// ---------------------------------------------------------------------------------------------
+const entry = (types: string[], extra: object = {}) => ({
+  id: 1, athlete_id: "i0", types, ftp: 263, indoor_ftp: 257, w_prime: 20000, p_max: 900, lthr: 163, max_hr: 186,
+  power_zones: [55, 75, 90, 105, 120, 150, 999], power_zone_names: ["Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7"],
+  hr_zones: [129, 143, 150, 160, 164, 169, 178], hr_zone_names: ["Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7"],
+  sweet_spot_min: 84, sweet_spot_max: 97, threshold_pace: 3.8, pace_units: "MINS_KM",
+  updated: "2026-12-01T09:30:00", ...extra,
+});
+const SPORT = [entry(["Ride", "VirtualRide"]), entry(["Run"], { ftp: undefined, indoor_ftp: undefined, lthr: 170, threshold_pace: 4.1 })];
+const acts = [ride("a", "Ride", "2026-11-28", { icu_ftp: 250, icu_weight: 78, lthr: 160 })];
+const fetchWith = (sport: () => Response) => async (u: string) =>
+  u.includes("sport-settings") ? sport() : new Response(JSON.stringify(u.includes("/activities") ? acts : u.includes("/wellness/") ? {} : []));
+
+describe("buildSettings (sport-settings)", () => {
+  it("ftp is outdoor and indoor_ftp is indoor, both reported, with the new fields", () => {
+    const s: any = buildSettings(acts, SPORT);
+    expect(s.source).toBe("sport-settings");
+    expect(s.sport_settings_unavailable).toBeUndefined();
+    const ride = s.sports.Ride;
+    expect(ride).toMatchObject({ ftp: 263, indoor_ftp: 257, lthr: 163, max_hr: 186, w_prime: 20000, p_max: 900, sweet_spot_min: 84, sweet_spot_max: 97 });
+    expect(ride.types).toEqual(["Ride", "VirtualRide"]);
+    expect(ride.power_zone_names[0]).toBe("Z1");
+    expect(ride.hr_zones[1]).toEqual({ zone: 2, from: 129, to: 143 });
+    // Watts: zone 4 (90-105 %) from outdoor 263 and from indoor 257.
+    expect(ride.power_zones[3]).toMatchObject({ from_pct: 90, to_pct: 105, from_watts: 237, to_watts: 276, from_watts_indoor: 231, to_watts_indoor: 270 });
+    expect(ride.updated).toBe("2026-12-01T09:30:00+00:00");
+    // VirtualRide shares the entry (matched through `types`).
+    expect(s.sports.VirtualRide).toMatchObject({ ftp: 263, indoor_ftp: 257 });
+  });
+
+  it("keeps the old fields: resting_hr, weight and source_activity still come from the activity", () => {
+    const s: any = buildSettings([ride("a", "Ride", "2026-11-28", { icu_weight: 78 })], SPORT);
+    expect(s.weight).toBe(78);
+    expect(s.sports.Ride.resting_hr).toBe(48);
+    expect(s.sports.Ride.source_activity).toEqual({ id: "a", date: "2026-11-28" });
+    expect(s.sports.Run.threshold_pace).toBe(4.1);
+    expect(s.sports.Run.indoor_ftp).toBeUndefined();
+    expect(s.missing_sports).toEqual([]);
+  });
+
+  it("an indoor_ftp of 0 or missing means 'not set'", () => {
+    const s: any = buildSettings(acts, [entry(["Ride"], { indoor_ftp: 0 })]);
+    expect(s.sports.Ride.indoor_ftp).toBeUndefined();
+    expect(s.sports.Ride.power_zones[0].from_watts_indoor).toBeUndefined();
+  });
+
+  it("falls back to the activities (flagged) when sport-settings is missing or matches nothing", () => {
+    for (const bad of [undefined, [], [entry(["Swim"])]]) {
+      const s: any = buildSettings(acts, bad as any);
+      expect(s.source).toBe("activities (fallback)");
+      expect(s.sport_settings_unavailable).toBe(true);
+      expect(s.sports.Ride.ftp).toBe(250);
+      expect(s.sports.Ride.indoor_ftp).toBeUndefined();
+    }
+  });
+});
+
+describe("getSportSettings (one cached call, never throws)", () => {
+  const cacheOf = () => {
+    const store = new Map<string, Response>();
+    return {
+      store,
+      match: async (r: Request) => store.get(r.url)?.clone(),
+      put: async (r: Request, res: Response) => void store.set(r.url, res),
+    } as any;
+  };
+
+  it("fetches once, then serves from the cache", async () => {
+    let calls = 0;
+    const f = async () => (calls++, new Response(JSON.stringify(SPORT)));
+    const cache = cacheOf();
+    expect(await getSportSettings(env, f, cache)).toHaveLength(2);
+    expect(await getSportSettings(env, f, cache)).toHaveLength(2);
+    expect(calls).toBe(1);
+  });
+
+  it("returns undefined (and caches nothing) on an HTTP error, a thrown error or an empty answer", async () => {
+    const cache = cacheOf();
+    expect(await getSportSettings(env, async () => new Response("no", { status: 500 }), cache)).toBeUndefined();
+    expect(await getSportSettings(env, async () => { throw new Error("network"); }, cache)).toBeUndefined();
+    expect(await getSportSettings(env, async () => new Response("[]"), cache)).toBeUndefined();
+    expect(cache.store.size).toBe(0);
+  });
+});
+
+// Each test uses its own athlete id because the real cache (caches.default) may exist in the test runtime and is keyed by athlete.
+describe("get_snapshot settings with sport-settings", () => {
+  it("success: sport-settings values, source and updated", async () => {
+    const res: any = await snapshotTool({ ...env, INTERVALS_ATHLETE_ID: "i-ok" }, fetchWith(() => new Response(JSON.stringify(SPORT))), NOW);
+    const s = res.structuredContent.settings;
+    expect(s.source).toBe("sport-settings");
+    expect(s.sport_settings_unavailable).toBeUndefined();
+    expect(s.sports.Ride).toMatchObject({ ftp: 263, indoor_ftp: 257, lthr: 163 });
+    expect(s.sports.Ride.updated).toBeTypeOf("string");
+    expect(s.sports.VirtualRide.indoor_ftp).toBe(257);
+  });
+
+  it("failure: the tool still works from activities and flags it", async () => {
+    const res: any = await snapshotTool({ ...env, INTERVALS_ATHLETE_ID: "i-fail" }, fetchWith(() => new Response("boom", { status: 500 })), NOW);
+    expect(res.isError).toBeUndefined();
+    const s = res.structuredContent.settings;
+    expect(s.source).toBe("activities (fallback)");
+    expect(s.sport_settings_unavailable).toBe(true);
+    expect(s.sports.Ride.ftp).toBe(250);
   });
 });
