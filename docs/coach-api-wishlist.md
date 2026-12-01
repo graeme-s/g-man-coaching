@@ -1,9 +1,22 @@
 # G Man Coaching: Intervals.icu API wish list (coach)
 
-Version 2 (1 Dec 2026). Based on the Intervals.icu OpenAPI spec (`openapi-spec.json`): all GET endpoints, the relevant schemas, and the event and sport-settings write endpoints.
+Version 3 (1 Dec 2026). Adds the data ownership principle and two more write tools (#16, #17).
+
+## Data ownership principle (agreed 1 Dec 2026)
+
+> **Data a device can push to Intervals automatically, the athlete's devices push. Data we discuss, or that Claude works out or creates, Claude writes to Intervals.**
+
+| Owner | Examples | Rule |
+|---|---|---|
+| **Devices** (Zwift, Garmin, Apple Health via HealthFit) | Activities and their files; weight, HRV, resting HR, sleep, steps | Claude **never** writes these fields. |
+| **Claude** (from conversation or analysis) | The week's plan; illness, injury, holidays, notes; races; thresholds from a test; race debriefs; RPE and feel the athlete reports; subjective wellness (soreness, motivation, "felt run down"); tags | Claude writes these to Intervals as part of the conversation, then says what it wrote. |
+
+This makes Intervals the single record. The dashboard, the connector and Intervals' own charts all show the same thing, including context that used to live only in chat.
+
+Based on the Intervals.icu OpenAPI spec Based on the Intervals.icu OpenAPI spec (`openapi-spec.json`): all GET endpoints, the relevant schemas, and the event and sport-settings write endpoints.
 
 - **Part A (items 1–12): reads.** GET only, and fits the current read-only connector.
-- **Part B (items 13–15): writes.** A small, tightly limited set of write tools, agreed in principle. They should be built after Part A's high-priority items and only with the guardrails in B0.
+- **Part B (items 13–17): writes.** A small, tightly limited set of write tools, agreed in principle. They should be built after Part A's high-priority items and only with the guardrails in B0.
 
 Paths are relative to `https://intervals.icu`. `{id}` is the athlete id unless noted.
 
@@ -28,6 +41,8 @@ Paths are relative to `https://intervals.icu`. `{id}` is the athlete id unless n
 | 13 | **Write, High** | Write the week's training plan to the calendar at the start of each week (current week only) | `POST /api/v1/athlete/{id}/events/bulk`, `PUT`/`DELETE .../events/{eventId}` |
 | 14 | **Write, Medium** | Add illness, injury, holiday, notes and races when the athlete mentions them | `POST /api/v1/athlete/{id}/events` |
 | 15 | **Write, Medium** | Update FTP, indoor FTP, LTHR and max HR after a test | `PUT /api/v1/athlete/{athleteId}/sport-settings/{id}` |
+| 16 | **Write, Medium** | Race debriefs and notes as activity comments; RPE, feel and tags | `POST /api/v1/activity/{id}/messages`, `PUT /api/v1/activity/{id}` |
+| 17 | **Write, Medium** | Subjective wellness the athlete reports (soreness, motivation, comments) | `PUT /api/v1/athlete/{id}/wellness/{date}` |
 
 ---
 
@@ -207,7 +222,10 @@ The `Wellness` schema supports more than the five we use. Pass these through **o
 ## B0. Guardrails (apply to every write tool)
 
 1. **Narrow tools only.** Each tool does one job, with an allowlist of categories and fields. There is no general "write anything" tool.
-2. **The athlete confirms before every write.** Claude shows the exact change first (e.g. "Indoor FTP 257 → 248, LTHR 163 → 162"). A week's plan is confirmed once as a whole; changes during the week are confirmed one at a time.
+2. **Two tiers of confirmation**, following the ownership principle:
+   - **Write, then tell (no prompt):** calendar context (#14), activity notes, RPE, feel and tags (#16), subjective wellness (#17), and moving or removing a planned session the athlete has said they're skipping (#13). These are low impact, and the conversation itself is the agreement. Claude writes them and states what it wrote in one line (e.g. "Added SICK, 2–6 Nov").
+   - **Confirm first:** threshold settings (#15), because they change every zone and load calculation from then on, and the initial write of a week's plan (#13). The plan is agreed in the weekly chat, and that agreement is the confirmation.
+   - Everything in either tier is in the undo log.
 3. **Ownership.** Every event Claude creates carries:
    - `external_id` = `gman-<ISO week>-<day>-<slug>` (e.g. `gman-2026-W49-thu-ftp-test`), and
    - the tag `g-man`.
@@ -288,12 +306,43 @@ These events also get a `gman-` external_id and the `g-man` tag, so they can be 
 
 ---
 
+## 16. Activity notes, RPE, feel and tags (Medium)
+
+**Endpoints:**
+- `POST /api/v1/activity/{id}/messages`: add a comment to an activity. Used for **race debriefs and session notes**, e.g. "Caught out at first sprint; went deep over Petit KOM summit; 26/59, 2nd team score. Fix: be in position before the first sprint arch."
+- `PUT /api/v1/activity/{id}`: **only** `icu_rpe`, `feel` and `tags`.
+
+**Tools:**
+- `add_activity_note(activity_id, text)`: a debrief or note as a comment. Comments are added, never edited, so nothing the athlete wrote is overwritten.
+- `set_activity_feedback(activity_id, rpe?, feel?, add_tags?[])`: when the athlete reports how a session felt ("that was a 9", "legs were dead"). Tags are added to existing tags, never replacing them. Suggested tags: `race`, `ftp-test`, `race-debrief`, `z2`, `bikepacking`.
+
+**Never changed:** the activity `name`, `description` (these come from Zwift, Strava and Garmin), type, streams, intervals or files.
+
+**What it enables:** `GET .../activities/search` by tag (e.g. every `ftp-test`), and debriefs that show alongside the ride in Intervals and on the dashboard, instead of being buried in chat.
+
+---
+
+## 17. Subjective wellness (Medium)
+
+**Endpoint:** `PUT /api/v1/athlete/{id}/wellness/{date}`, sending **only** the allowed fields (a partial update; nothing else in the record is touched).
+
+**Tool:** `set_wellness_notes(date, soreness?, fatigue?, stress?, mood?, motivation?, injury?, comments?)`
+
+**Allowed fields:** `soreness`, `fatigue`, `stress`, `mood`, `motivation`, `injury`, `comments`. Use Intervals' own scales for the number fields (check the scale against the API before building). `comments` is free text, and Claude adds to it rather than replacing what's there.
+
+**Never written:** `weight`, `restingHR`, `hrv`, `hrvSDNN`, `sleepSecs`, `sleepScore`, `sleepQuality`, `avgSleepingHR`, `steps`, `spO2`, `respiration` and any other field a device supplies.
+
+**Use:** when the athlete says "feeling run down", "calf is tight" or "really motivated today", Claude records it on the right day. Readiness can later use these alongside HRV and resting HR, and patterns become visible (e.g. low motivation before missed weeks).
+
+---
+
 ## Not to be written (kept manual)
 
 | Action | Reason |
 |---|---|
 | Deleting activities (including duplicates) | Can't be undone. The duplicate warning is enough; the athlete deletes them. |
-| Wellness data (weight, HRV, sleep etc.) | Should come only from devices. |
+| Device wellness fields (weight, HRV, resting HR, sleep, steps etc.) | Devices push these (ownership principle). |
+| Activity name, description, streams, intervals, files | Come from the source app or device. |
 | Planned workouts beyond the current week | Agreed: the calendar only shows the current week. |
 | Anything not created by Claude (`gman-` prefix) | The athlete's own entries are never changed. |
 
@@ -315,8 +364,50 @@ These events also get a `gman-` external_id and the `g-man` tag, so they can be 
 8. **B0 guardrails**: ownership check, undo log, dry run.
 9. **#15 threshold settings**: small and immediately useful after the FTP test.
 10. **#14 calendar entries for context.**
-11. **#13 weekly plan**: test with one workout first to check device sync, then the full week.
+11. **#16 activity notes, RPE, feel and tags**: straight away, so race debriefs go into Intervals.
+12. **#13 weekly plan**: test with one workout first to check device sync, then the full week.
+13. **#17 subjective wellness.**
 
 **Later**
 
-12. **#10–12** as needed.
+14. **#10–12** as needed.
+
+---
+
+# Decisions agreed with the coach (1 Dec 2026)
+
+These override the text above where they differ. The tickets carry the same rules.
+
+1. **Allowlists, enforced in the Worker** (not only in tool descriptions). Any other field is rejected in code.
+   - Activity: `icu_rpe`, `feel`, `tags` only. Tags are read, added to and written back, never replaced.
+   - Wellness: `soreness`, `fatigue`, `stress`, `mood`, `motivation`, `injury`, `comments` only. Comments are appended, each prefixed `[Claude <date>]`.
+   - Device fields (weight, HRV, resting HR, sleep, steps, anything from the activity file) are never written.
+2. **Two confirmation tiers.**
+   - **Confirm first** (the athlete says yes after a `dry_run`): #15 thresholds, and the first write of each week's plan (#13).
+   - **Write, then tell**: everything else, including #14 calendar entries and moving or removing a skipped session. The v2 wording "after confirmation" / "with confirmation" no longer applies.
+3. **Activity notes can't be undone.** The API has no delete for activity messages.
+   - After writing a note, Claude says it can't be undone, and corrects a mistake with a follow-up note.
+   - Debriefs are about training only: tactics, numbers, lessons. No health, family or work details, because anyone who can see the activity may see its comments. Personal context goes in the private wellness comments (#17).
+4. **Scales are calibrated from real data.** The athlete sets RPE, feel and each wellness field once by hand. We read the stored values back and record the scale and its direction (is 1 good or bad?) in the code's CONFIRMED table and in the tool description.
+5. **Strava-imported activities can't be updated** through the API. Every activity carries `source` and `can_edit_feedback`, so Claude doesn't attempt a write that will fail. Zwift rides arrive directly. The athlete checks whether Garmin outdoor rides arrive via Strava and, if so, connects Garmin to Intervals directly.
+6. **Plan event ids.** `uid` = `gman-<ISO week>-<day>-<slug>` with `upsertOnUid=true` (also in `external_id`, plus the `g-man` tag). `external_id` upsert only works for OAuth apps, and the connector uses an API key. Edits and deletes check the `gman-` uid prefix, with the `g-man` tag as a second check.
+7. **Per-group write switches.** `WRITE_GROUPS` is a comma list: `thresholds`, `calendar`, `notes`, `plan`, `wellness`. It ships empty, and each group is enabled by its own small PR after a live `dry_run`. `thresholds` is first.
+
+## Release order (replaces "Build order" above)
+
+Changed so the threshold tool can be ready for the FTP test on Thu 3 Dec.
+
+| Release | Tickets | What |
+|---|---|---|
+| R0 | #44 | Safety net: contract tests, deploy smoke test with rollback |
+| R1 | #45 | Settings from sport-settings (ftp, indoor_ftp, LTHR, zones) |
+| R2 | #48, #49 | FTP-test analysis: interval detail, best efforts |
+| R3 | #54 | Write guardrails (B0) and #15 thresholds; enable `thresholds` |
+| R4 | #46, #47 | Activity window and segments via interval-stats |
+| R5 | #55, #63 | Calendar entries, activity notes and feedback; enable `calendar,notes` |
+| R6 | #50, #51 | Aerobic efficiency |
+| R7 | #52, #53 | Calendar read, extra wellness fields |
+| R8 | #56 | Weekly plan; enable `plan` |
+| R9 | #64 | Subjective wellness; enable `wellness` |
+
+**If #15 isn't live by Thursday,** the athlete updates by hand: Intervals `ftp` and `indoor_ftp` (and LTHR if it changes), plus Zwift, Garmin and Strava.
