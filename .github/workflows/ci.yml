@@ -26,6 +26,10 @@ jobs:
       - name: Check index.html
         run: node .github/scripts/check-html.mjs
 
+      # Unit tests for the post-deploy smoke script (fake fetch, no network).
+      - name: Test smoke script
+        run: node --test .github/scripts/smoke.test.mjs
+
       # Worker checks (install, type-check, unit tests).
       - name: Install dependencies
         working-directory: worker
