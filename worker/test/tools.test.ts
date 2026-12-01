@@ -240,3 +240,38 @@ describe("snapshot sync freshness", () => {
     expect(res.structuredContent.last_wellness_sync).toBeUndefined();
   });
 });
+
+describe("get_snapshot wellness: today else yesterday", () => {
+  const withDays = (today: any, range: any[]) => async (url: string) => {
+    let body: any = [];
+    if (url.includes("/wellness/")) body = today;
+    else if (url.includes("/wellness?")) body = range;
+    return new Response(JSON.stringify(body));
+  };
+  const yesterday = { id: "2026-06-14", hrv: 51.1, restingHR: 52, sleepSecs: 22107, steps: 4000, weight: 79.5 };
+
+  it("uses today's values when present and dates them today", async () => {
+    const today = { id: "2026-06-15", hrv: 60, restingHR: 48, sleepSecs: 25000, steps: 10, weight: 80 };
+    const res: any = await snapshotTool(fakeEnv, withDays(today, [yesterday, today]), NOW);
+    expectValid(res, snapshotOutput);
+    expect(res.structuredContent.wellness).toEqual({ hrv: 60, restingHR: 48, sleepSecs: 25000, steps: 10, weight: 80 });
+    expect(Object.values(res.structuredContent.wellness_dates)).toEqual(Array(5).fill("2026-06-15"));
+  });
+  it("falls back to yesterday for what today lacks, and reports each date (early morning)", async () => {
+    const today = { id: "2026-06-15", weight: 80 }; // only weight so far
+    const res: any = await snapshotTool(fakeEnv, withDays(today, [yesterday, today]), NOW);
+    expectValid(res, snapshotOutput);
+    expect(res.structuredContent.wellness).toEqual({ hrv: 51.1, restingHR: 52, sleepSecs: 22107, steps: 4000, weight: 80 });
+    expect(res.structuredContent.wellness_dates).toEqual({
+      hrv: "2026-06-14", restingHR: "2026-06-14", sleepSecs: "2026-06-14", steps: "2026-06-14", weight: "2026-06-15",
+    });
+    // Readiness reads the same fallback.
+    expect(res.structuredContent.readiness.hrv.date).toBe("2026-06-14");
+  });
+  it("does not use values older than yesterday (weight excepted)", async () => {
+    const old = { id: "2026-06-13", hrv: 40, restingHR: 60, sleepSecs: 1000, steps: 5, weight: 78 };
+    const res: any = await snapshotTool(fakeEnv, withDays({ id: "2026-06-15" }, [old]), NOW);
+    expect(res.structuredContent.wellness).toEqual({ weight: 78 });
+    expect(res.structuredContent.wellness_dates).toEqual({ weight: "2026-06-13" });
+  });
+});

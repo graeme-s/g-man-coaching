@@ -20,8 +20,7 @@ export const WEEKLY_FIELDS = {
   ride: /Ride$/,
   // Run types: Run (parkrun too), VirtualRun, TrailRun.
   run: /^(Run|VirtualRun|TrailRun)$/,
-  // ASSUMPTION: strength sessions (Apple Fitness+ weight training) arrive as type "WeightTraining".
-  // Not seen in real data yet; change it here when it is.
+  // CONFIRMED (real data, 1 Dec 2026): strength sessions (Apple Fitness+ weight training) arrive as type "WeightTraining".
   strength: "WeightTraining",
   // Distance in metres. ASSUMPTION (as get_activity): icu_distance, else distance.
   distance: ["icu_distance", "distance"],
@@ -29,7 +28,7 @@ export const WEEKLY_FIELDS = {
   // CONFIRMED by the coach: the athlete has NO outdoor power meter, and Zwift rides also carry a (virtual) latlng
   // stream, so GPS can't tell indoor from outdoor. NEVER `type` or `trainer`.
   // Power zone time: icu_zone_times = [{ id: "Z1", secs }, ...]. Ids that are not Z1..Z7 (e.g. "SS") are ignored.
-  // ASSUMPTION: id is "Z<number>" (a plain number also works).
+  // CONFIRMED (real data, 1 Dec 2026): ids are "Z1".."Z7" plus "SS" (sweet spot); a plain number also works.
   powerZones: "icu_zone_times",
   // HR zone time: icu_hr_zone_times = seconds per zone, zone 1 first.
   hrZones: "icu_hr_zone_times",

@@ -11,9 +11,10 @@ const RHR_UP_BPM = 5; // rhr_up: at least this far above the 60-day mean...
 const SHORT_SLEEP_SECS = 6 * 3600; // short_sleep: strictly under 6 h
 // form_high_risk: form zone is high_risk (percent mode: form% < -30; absolute mode: CTL - ATL < -30). See form.ts.
 
-// ASSUMPTION: intervals.icu stores LAST NIGHT'S sleep on TODAY's wellness record (the day you wake up),
-// so short_sleep reads today's sleepSecs. Field names are the shared FIELDS table in trends.ts
-// (hrv via HRV_FIELDS, restingHR, sleepSecs, ctl, atl). Verify all of these against real data.
+// CONFIRMED (real data, 1 Dec 2026): last night's sleep is stored on TODAY's wellness record once the watch has synced.
+// Early in the morning today's record can still be empty (no HRV, resting HR or sleep yet), so hrv_low and short_sleep use
+// "today's value, else yesterday's" (never older) and say which date they used. Field names are the shared FIELDS table in
+// trends.ts (hrv via HRV_FIELDS, restingHR, sleepSecs, ctl, atl).
 
 export interface Baseline {
   days: number | null; // how many days of data the baseline used (60-day window)
@@ -21,6 +22,7 @@ export interface Baseline {
   today: number | null;
   avg7: number | null;
   reason?: string; // set when there is no baseline (mean is null)
+  date?: string; // the day `today` really came from: today's date, or yesterday's when today's record had no value yet
 }
 export interface HrvBaseline extends Baseline {
   sd: number | null; // SAMPLE standard deviation (n - 1)
@@ -35,14 +37,24 @@ export interface Readiness {
   summary: string;
   flags: { hrv_low: Flag; rhr_up: Flag; short_sleep: Flag; form_high_risk: Flag };
   hrv: HrvBaseline;
-  restingHR: Baseline;
-  sleep: { last_night_hours: number | null };
+  restingHR: Baseline & { dates: string[] }; // the days rhr_up looked at (today + yesterday, or yesterday + the day before)
+  sleep: { last_night_hours: number | null; date: string | null }; // date = the record the sleep came from
   // value = CTL - ATL (absolute); percent = value / CTL * 100; zone and flag use `mode`.
   form: { value: number | null; date: string | null; percent: number | null; zone: FormZone | null; mode: FormMode };
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const round2 = (n: number) => Math.round(n * 100) / 100;
+// Today's value, else yesterday's (never older), from a daily series whose last item is today. `usable` lets a caller
+// treat some values (a sleep of 0) as missing. Returns the value and the date it came from.
+function todayElseYesterday(values: (number | null)[], dates: string[], usable: (v: number) => boolean = () => true) {
+  for (const back of [0, 1]) {
+    const i = values.length - 1 - back;
+    const v = values[i];
+    if (v !== null && v !== undefined && usable(v)) return { value: v, date: dates[i] };
+  }
+  return { value: null, date: null };
+}
 const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
 
 // Sample standard deviation (divides by n - 1).
@@ -83,7 +95,10 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
 
   // HRV: mean, sample SD, normal range = mean +/- 1 SD.
   const { known: hrvKnown, ...hrvBase } = baseline(hrvVals);
-  const hrv: HrvBaseline = { ...hrvBase, sd: null, low: null, high: null };
+  // The HRV "today" is today's value, else yesterday's (see the note at the top).
+  const hrvNow = todayElseYesterday(hrvVals, dates);
+  const hrv: HrvBaseline = { ...hrvBase, today: hrvNow.value, sd: null, low: null, high: null };
+  if (hrvNow.date) hrv.date = hrvNow.date;
   let exactLow: number | null = null; // flags compare against exact numbers, not the rounded ones shown
   if (hrv.mean !== null) {
     const sd = sampleSd(hrvKnown);
@@ -92,24 +107,29 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
     hrv.low = round1(exactLow);
     hrv.high = round1(mean(hrvKnown) + sd);
   }
-  const { known: rhrKnown, ...restingHR } = baseline(rhrVals);
+  const { known: rhrKnown, ...rhrBase } = baseline(rhrVals);
+  // Which two days rhr_up reads: today + yesterday, or yesterday + the day before when today has no value yet.
+  const last = rhrVals.length - 1;
+  const rhrStart = rhrVals[last] === null ? last - 1 : last;
+  const rhrDays = [rhrStart, rhrStart - 1];
+  const restingHR = { ...rhrBase, dates: rhrDays.map((i) => dates[i]).reverse() };
 
-  // Flag: HRV low = today below the normal range (strictly).
+  // Flag: HRV low = today's value (else yesterday's) below the normal range (strictly).
   const hrv_low: Flag = hrv.today === null || exactLow === null ? null : hrv.today < exactLow;
 
-  // Flag: resting HR is 5+ bpm above the 60-day mean on today AND yesterday.
+  // Flag: resting HR is 5+ bpm above the 60-day mean on both of the two days chosen above.
   // One day clearly below the line makes it false even if the other day is missing.
   let rhr_up: Flag = null;
   if (restingHR.mean !== null) {
     const limit = mean(rhrKnown) + RHR_UP_BPM;
-    const two = [rhrVals[rhrVals.length - 1], rhrVals[rhrVals.length - 2]];
+    const two = rhrDays.map((i) => rhrVals[i]);
     if (two.some((v) => v !== null && v < limit)) rhr_up = false;
     else if (two.every((v) => v !== null)) rhr_up = true;
   }
 
-  // Flag: last night under 6 h. A 0 means "not recorded", so it counts as missing.
-  const sleepToday = series(FIELDS.sleepSecs)[BASELINE_DAYS - 1];
-  const sleepKnown = sleepToday !== null && sleepToday > 0 ? sleepToday : null;
+  // Flag: last night under 6 h. A 0 means "not recorded", so it counts as missing. Today's record, else yesterday's.
+  const sleepNow = todayElseYesterday(series(FIELDS.sleepSecs), dates, (v) => v > 0);
+  const sleepKnown = sleepNow.value;
   const short_sleep: Flag = sleepKnown === null ? null : sleepKnown < SHORT_SLEEP_SECS;
 
   // Flag: form in the high_risk zone (percent of CTL or absolute, per mode), from the latest day that has both CTL and ATL.
@@ -140,7 +160,7 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
 
   return {
     status, unknown_flags, summary, flags, hrv, restingHR,
-    sleep: { last_night_hours: sleepKnown === null ? null : round2(sleepKnown / 3600) },
+    sleep: { last_night_hours: sleepKnown === null ? null : round2(sleepKnown / 3600), date: sleepNow.date },
     form: { value: form, date: formDate, percent: formPct, zone, mode },
   };
 }

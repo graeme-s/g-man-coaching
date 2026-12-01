@@ -46,17 +46,16 @@ export function mapActivity(a: any) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// SYNC FRESHNESS: the field names below are the ONLY place we guess where intervals.icu keeps
-// "when did this data last arrive". We can't reach intervals.icu from the sandbox, so every name
-// is an ASSUMPTION to check against a real record (the tool also reports which field it used).
+// SYNC FRESHNESS: the field names below are the ONLY place we choose where intervals.icu keeps
+// "when did this data last arrive". The tool also reports which field it used.
 // Each list is tried in order; the first field present on a record wins.
 // ---------------------------------------------------------------------------------------------
 export const SYNC_FIELDS = {
-  // ASSUMPTION: activity `icu_sync_date` = when intervals.icu last synced/analysed the activity (UTC timestamp).
+  // CONFIRMED to exist (real data, 1 Dec 2026): activity `icu_sync_date` = when intervals.icu last synced/analysed the activity (UTC timestamp).
   // ASSUMPTION: activity `analyzed` = when the analysis finished (timestamp).
   // ASSUMPTION: activity `updated` = last edit time.
   activity: ["icu_sync_date", "analyzed", "updated"],
-  // ASSUMPTION: wellness record `updated` = when the day's record was last written (UTC timestamp).
+  // CONFIRMED to exist (real data, 1 Dec 2026): wellness record `updated` = when the day's record was last written (UTC timestamp).
   wellness: ["updated"],
 } as const;
 
@@ -98,6 +97,38 @@ export function syncFreshness(acts: any[], wellness: any[]) {
   };
 }
 
+// MCP TOOLS ONLY (the page's ?mode=snapshot JSON is untouched): early in the morning today's wellness record is often
+// empty (no HRV, resting HR or sleep yet). For each value use today's if present, else YESTERDAY's (never older),
+// and report which day each value came from. Weight is the one exception: it changes slowly, so if yesterday has none
+// either we keep the snapshot's older "most recent weight in 14 days" and report its own date.
+export function wellnessWithFallback(
+  snapshotWellness: Record<string, any>, today: string, todayRecord: any, days: any[],
+) {
+  const yesterday = shiftDate(today, -1);
+  const yRecord = days.find((d) => d?.id === yesterday);
+  // One reader per value, each returning a number or null. Sleep of 0 means "not recorded".
+  const read: Record<string, (r: any) => number | null> = {
+    hrv: (r) => HRV_FIELDS.map((f) => r?.[f]).find((v) => v != null) ?? null,
+    restingHR: (r) => r?.restingHR ?? null,
+    sleepSecs: (r) => (r?.sleepSecs > 0 ? r.sleepSecs : null),
+    steps: (r) => r?.steps ?? null,
+    weight: (r) => r?.weight ?? null,
+  };
+  const wellness: Record<string, any> = { ...snapshotWellness };
+  const dates: Record<string, string> = {};
+  for (const [name, get] of Object.entries(read)) {
+    const t = get(todayRecord), y = get(yRecord);
+    if (t !== null) { wellness[name] = t; dates[name] = today; }
+    else if (y !== null) { wellness[name] = y; dates[name] = yesterday; }
+    else if (name === "weight" && snapshotWellness.weight != null) {
+      wellness[name] = snapshotWellness.weight;
+      const older = days.slice().reverse().find((d) => d?.weight === snapshotWellness.weight && typeof d?.id === "string");
+      if (older) dates[name] = older.id;
+    } else wellness[name] = null;
+  }
+  return { wellness, wellness_dates: dates };
+}
+
 // Everything the snapshot needs, in one fetch: the page JSON (`snapshot`), the raw sorted
 // activities (for MCP tool extras like start time) and the sync freshness. Same 3 requests as before.
 export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
@@ -137,7 +168,7 @@ export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), f
   };
   // Today's record counts too (the range call may not include fresh edits).
   const sync = syncFreshness(rawActivities, [...wellnessDays, ...(w && typeof w === "object" ? [{ id: today, ...w }] : [])]);
-  return { snapshot, rawActivities, sync };
+  return { snapshot, rawActivities, sync, wellnessToday: w, wellnessDays };
 }
 
 // ?mode=snapshot: today's wellness, latest fitness numbers, and the last 14 days of activities

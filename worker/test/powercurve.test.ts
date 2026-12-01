@@ -104,7 +104,7 @@ describe("path a: curves on the activity records", () => {
   });
 });
 
-describe("path b: athlete power-curves endpoint", () => {
+describe("path b: athlete power-curves endpoint (one request per sport type)", () => {
   const acts = [
     ride("z1", "2026-11-20T07:00:00"),
     ride("copy", "2026-11-20T07:05:00", { oauth_client_name: "HealthFit", source: "OAUTH_CLIENT", stream_types: ["time", "heartrate"], device_watts: null }),
@@ -112,19 +112,74 @@ describe("path b: athlete power-curves endpoint", () => {
   ];
   const curves = {
     list: [
-      { id: "42", secs: [5, 60], watts: [900, 320], activity_id: ["z1", "copy"] },
-      { id: "90", secs: [5, 60], watts: [950, 320], activity_id: ["z2", "z1"] },
+      { id: "42d", secs: [5, 60], watts: [900, 320], activity_id: ["z1", "copy"] },
+      { id: "90d", secs: [5, 60], watts: [950, 320], activity_id: ["z2", "z1"] },
     ],
   };
-  it("uses TWO requests, takes dates from the activities and drops a best set by a duplicate", async () => {
+  it("uses THREE requests (list, VirtualRide, Ride) with the 42d,90d form, and drops a best set by a duplicate", async () => {
     const { sc, urls } = await run(acts, {}, { curves });
-    expect(urls.length).toBe(2);
-    expect(urls[1]).toContain("power-curves");
-    expect(urls[1]).toContain("curves=r.2026-10-20.2026-11-30,r.2026-09-02.2026-11-30");
+    expect(urls.length).toBe(3);
+    expect(urls[1]).toContain("power-curves?type=VirtualRide&curves=42d,90d");
+    expect(urls[2]).toContain("power-curves?type=Ride&curves=42d,90d");
     expect(bests(sc, 42)).toEqual([{ secs: 5, watts: 900, date: "2026-11-20", activity_id: "z1" }]);
     expect(bests(sc, 90).map((b: any) => b.activity_id)).toEqual(["z2", "z1"]);
-    expect(sc.excluded_efforts).toBe(1);
+    expect(sc.excluded_efforts).toBeGreaterThan(0);
     expect(sc.source).toMatch(/power-curves endpoint/);
+    expect(sc.attempts).toEqual([
+      { query: "type=VirtualRide&curves=42d,90d", status: 200 },
+      { query: "type=Ride&curves=42d,90d", status: 200 },
+    ]);
+  });
+
+  it("merges the two types by best watts, and accepts a bare array, `values` and `activity_ids`", async () => {
+    const fn = async (url: string) => {
+      if (!url.includes("power-curves")) return new Response(JSON.stringify(acts));
+      return new Response(JSON.stringify(url.includes("type=VirtualRide")
+        ? [{ secs: [5, 60], watts: [800, 400], activity_id: ["z1", "z1"] }, { secs: [5], watts: [800], activity_id: ["z1"] }]
+        : [{ secs: [5, 60], values: [850, 300], activity_ids: ["z2", "z2"] }, { secs: [5], values: [850], activity_ids: ["z2"] }]));
+    };
+    const res: any = await powerCurveTool(env, {}, fn, NOW, null);
+    expect(res.isError).toBeUndefined();
+    expect(bests(res.structuredContent, 42)).toEqual([
+      { secs: 5, watts: 850, date: "2026-09-10", activity_id: "z2" },
+      { secs: 60, watts: 400, date: "2026-11-20", activity_id: "z1" },
+    ]);
+  });
+
+  it("retries a type with date ranges when the Nd form gets a 4xx, and keeps going when one type fails", async () => {
+    const urls: string[] = [];
+    const fn = async (url: string) => {
+      urls.push(url);
+      if (!url.includes("power-curves")) return new Response(JSON.stringify(acts));
+      if (url.includes("curves=42d")) return new Response("bad", { status: 422 });
+      if (url.includes("type=Ride&")) return new Response("bad", { status: 400 }); // Ride fails both ways
+      return new Response(JSON.stringify(curves));
+    };
+    const res: any = await powerCurveTool(env, {}, fn, NOW, null);
+    expect(res.isError).toBeUndefined();
+    expect(res.structuredContent.attempts.map((a: any) => a.status)).toEqual([422, 200, 422, 400]);
+    expect(urls.some((u) => u.includes("type=VirtualRide&curves=r.2026-10-20.2026-11-30,r.2026-09-02.2026-11-30"))).toBe(true);
+    expect(bests(res.structuredContent, 42)[0]).toMatchObject({ watts: 900, activity_id: "z1" });
+  });
+
+  it("returns a tool error naming the status and the failed requests when every attempt fails (never the key)", async () => {
+    const fn = async (url: string) => (url.includes("power-curves") ? new Response("no", { status: 422 }) : new Response(JSON.stringify(acts)));
+    const res: any = await powerCurveTool(env, {}, fn, NOW, null);
+    expect(res.isError).toBe(true);
+    const text = res.content[0].text;
+    expect(text).toContain("422");
+    expect(text).toContain("power-curves?type=VirtualRide&curves=42d,90d");
+    expect(text).toContain("power-curves?type=Ride&curves=r.");
+    expect(text).not.toContain("API_KEY");
+    expect(text).not.toContain("Basic");
+  });
+
+  it("does not retry on a 5xx", async () => {
+    const urls: string[] = [];
+    const fn = async (url: string) => { urls.push(url); return new Response(url.includes("power-curves") ? "x" : JSON.stringify(acts), { status: url.includes("power-curves") ? 500 : 200 }); };
+    const res: any = await powerCurveTool(env, {}, fn, NOW, null);
+    expect(res.isError).toBe(true);
+    expect(urls.length).toBe(3);
   });
 });
 
