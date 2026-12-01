@@ -145,10 +145,15 @@ export const snapshotOutput = {
     weight: num.describe("kg"),
     restingHR: num.describe("bpm"),
     hrv: num.describe("ms"),
-    steps: num,
+    steps: num.describe("steps SO FAR TODAY (a running count, not a daily total; see steps_display)"),
+    steps_as_of: z.string().optional().describe("When today's wellness record, and so the steps count, was last updated (local time)"),
+    steps_yesterday: z.object({ value: z.number(), date: z.string() }).optional().describe("Yesterday's full step total, with its date"),
+    steps_display: z.enum(["today", "yesterday"]).describe(
+      "Which steps figure to headline: 'yesterday' (steps_yesterday) before 12:00 Europe/London, 'today' (steps) from 12:00. Both values are always returned",
+    ),
     sleepSecs: num.describe("seconds"),
   }).optional().describe(
-    "Omitted if there is no wellness data. restingHR, hrv, sleepSecs and steps are TODAY's record only (sleep, HRV and resting HR on a date belong to the night before that date); " +
+    "Omitted if there is no wellness data. restingHR, hrv, sleepSecs and steps are TODAY's record only (sleep, HRV and resting HR on a date belong to the night before that date); `steps` is steps so far today (partial until the day ends): headline `steps_yesterday` while `steps_display` is 'yesterday' (before 12:00 Europe/London), `steps` from midday; `steps_as_of` says when the count was last updated; " +
     "if today has none, the value is missing: nothing was recorded. Weight falls back to the most recent in 14 days (see wellness_dates)",
   ),
   wellness_dates: z.record(z.string(), z.string()).optional().describe(
@@ -224,7 +229,7 @@ export const listInput = {
 const point = z.object({ date: z.string(), value: z.number().optional() });
 const metricTrend = z.object({
   series: z.array(point).describe("Daily values, oldest first; a day with no data has no `value`"),
-  rolling7: z.array(point).optional().describe("7-day rolling average (only weight, hrv, restingHR, sleepSecs, steps)"),
+  rolling7: z.array(point).optional().describe("7-day rolling average (only weight, hrv, restingHR, sleepSecs, steps; for steps today's point is null because today is excluded)"),
   current: z.number().optional().describe("Latest value; omitted if no data"),
   avg7: z.number().optional().describe("Latest 7-day average"),
   change7d: z.number().optional().describe("Change over 7 days, same unit as the metric"),
@@ -361,7 +366,7 @@ export const toolDescriptions = {
     "type and trainer are never used. A duration with no data is left out of bests. `source` says which data path was used; excluded_efforts counts bests set by a duplicate or a ride without power. " +
     "Cached for 1 hour. " + GLOSSARY,
   get_snapshot:
-    "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep). Sleep, HRV and resting HR stored on a date belong to the night BEFORE that date, so `wellness` holds TODAY's record only: if the athlete did not wear the watch, those values are missing and must NOT be reported as last night. Weight falls back to the most recent in 14 days (wellness_dates.weight says which day). `wellness_last_known` gives the latest hrv / restingHR / sleepSecs / steps with their dates, as context only (never as last night, never feeding the flags). " +
+    "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep). Sleep, HRV and resting HR stored on a date belong to the night BEFORE that date, so `wellness` holds TODAY's record only: if the athlete did not wear the watch, those values are missing and must NOT be reported as last night. Weight falls back to the most recent in 14 days (wellness_dates.weight says which day). `wellness.steps` is steps SO FAR today (not a daily total) with `steps_as_of` (when it was updated); `wellness.steps_yesterday` is yesterday's full total with its date; `wellness.steps_display` is \"yesterday\" before 12:00 Europe/London and \"today\" from 12:00, so quote the figure it names (and say which it is). `wellness_last_known` gives the latest hrv / restingHR / sleepSecs / steps with their dates, as context only (never as last night, never feeding the flags). " +
     "and the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
     "sync_source says whether each is a real sync time or a proxy). Every tool response has as_of (local time). " +
     "Probable duplicate activities (e.g. a HealthFit copy of a Zwift or Garmin ride) are left out of recentActivities and listed in " +
@@ -421,6 +426,7 @@ export const toolDescriptions = {
     "now = mean of the days with data in the last 7 days (last 14 if none); then = mean of the days with data in a 7-day window centred 28 days ago (widened to +-7 days, then up to 42 days back if empty; for change7d a window of 4 to 6 days just before the last 7 days). " +
     "change28d_basis gives the dates and the number of values behind each side (now_from, now_to, now_n, then_from, then_to, then_n); low_data: true means either side has fewer than 3 values, so say the change is only indicative. " +
     "If either side has no data within those limits, the change and direction are omitted. avg7 and rolling7 are unchanged (need 4 of 7 days). " +
+    "steps EXCLUDES TODAY from rolling7, avg7, change7d and change28d, because today's count is still partial; today's raw value stays in `series` (and `current`). " +
     "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " + GLOSSARY,
 };
 
@@ -472,7 +478,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
     return ok(env, now, {
       ...snapshot,
       // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
-      ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays),
+      ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, env.TIMEZONE || undefined),
       readiness,
       settings: settingsFromActivities(rawActivities),
       recentActivities: kept.map(toolActivity),

@@ -248,10 +248,15 @@ export function eftpFromActivities(activities: any[], dates: string[]): { values
 
 // Build one metric's output from its daily values (oldest first). `padding` = number of leading
 // days that are only there to warm up the rolling average and are not returned.
-export function buildMetric(metric: Metric, dates: string[], raw: (number | null)[], padding: number): MetricTrend {
+// `excludeToday` (used for steps): today's value is a partial running count, so it is left out of rolling7, avg7 and
+// the change windows. It stays in `series` and `current`. Today is the last entry of `raw`.
+export function buildMetric(metric: Metric, dates: string[], raw: (number | null)[], padding: number, excludeToday = false): MetricTrend {
   const smoothed = (ROLLING_METRICS as readonly string[]).includes(metric);
   const base = metric === "eftp" ? stepSeries(raw) : raw;
-  const rolling = rollingAverage(base);
+  // What the averages and changes are worked out from: the same values, but without today when asked.
+  const calc = excludeToday ? [...base.slice(0, -1), null] : base;
+  const rolling = rollingAverage(calc);
+  if (excludeToday && rolling.length) rolling[rolling.length - 1] = null; // today gets no average point
   const basis = base;
   const toPoints = (vals: (number | null)[]): Point[] =>
     vals.slice(padding).map((value, i) => ({ date: dates[padding + i], value }));
@@ -266,9 +271,12 @@ export function buildMetric(metric: Metric, dates: string[], raw: (number | null
   let lowData = false;
   if (smoothed) {
     // Noisy metrics (weight, hrv, ...): compare the mean of the days that exist around each point (see NOISY_CHANGE).
-    const now = nowLevel(raw, dates);
-    const then28 = now.n ? thenLevel(raw, dates, NOISY_CHANGE.then28) : null;
-    const then7 = now.n ? thenLevel(raw, dates, NOISY_CHANGE.then7, now.startOffset) : null;
+    // With today excluded, "the last 7 days" end yesterday: the windows are shifted back one day.
+    const used = excludeToday ? calc.slice(0, -1) : calc;
+    const usedDates = excludeToday ? dates.slice(0, -1) : dates;
+    const now = nowLevel(used, usedDates);
+    const then28 = now.n ? thenLevel(used, usedDates, NOISY_CHANGE.then28) : null;
+    const then7 = now.n ? thenLevel(used, usedDates, NOISY_CHANGE.then7, now.startOffset) : null;
     change28d = now.mean !== null && then28?.mean != null ? round2(now.mean - then28.mean) : null;
     change7d = now.mean !== null && then7?.mean != null ? round2(now.mean - then7.mean) : null;
     thenFor28 = then28?.mean ?? null;
@@ -345,7 +353,7 @@ export function computeTrends(records: any[], days: number, metrics: Metric[], n
 
   const result: TrendsResult = { days, from: dates[PAD], to: dates[dates.length - 1], metrics: {} };
   for (const m of metrics) {
-    result.metrics[m] = buildMetric(m, dates, raw[m], PAD);
+    result.metrics[m] = buildMetric(m, dates, raw[m], PAD, m === "steps"); // steps: today is partial, so excluded from averages/changes
     if (m === "eftp") result.metrics[m]!.source = eftpFromActs ? EFTP_SOURCE_ACTIVITIES : EFTP_SOURCE_FALLBACK;
     if (m === "form" || m === "form_pct") {
       // Zone of the latest day that has both CTL and ATL, read as % of CTL or absolute points per `mode`.

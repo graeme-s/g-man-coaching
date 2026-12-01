@@ -11,6 +11,17 @@ import {
   shiftDate,
   todayFor,
 } from "./intervals";
+import { localHour, toLocalTimestamp } from "./time";
+
+// Steps headline cut-off: before this local hour (Europe/London unless TIMEZONE says otherwise) today's step
+// count is just a few early-morning steps, so the headline figure is yesterday's full total instead.
+// From this hour on, the headline is today's count so far. Change it here only.
+export const STEPS_SWITCH_HOUR = 12;
+
+// Which steps figure is the headline right now: "yesterday" before the cut-off, "today" from it.
+export function stepsDisplay(now: Date, timeZone?: string): "today" | "yesterday" {
+  return localHour(now, timeZone || undefined) < STEPS_SWITCH_HOUR ? "yesterday" : "today";
+}
 
 // Today (athlete's timezone) and the date 14 days before, as YYYY-MM-DD.
 function window14(env: IntervalsEnv, now: Date) {
@@ -111,6 +122,7 @@ export function syncFreshness(acts: any[], wellness: any[]) {
 const LAST_KNOWN_DAYS = 14;
 export function wellnessWithFallback(
   snapshotWellness: Record<string, any>, today: string, todayRecord: any, days: any[],
+  now: Date = new Date(), timeZone?: string,
 ) {
   // One reader per value, each returning a number or null. Sleep of 0 means "not recorded".
   const read: Record<string, (r: any) => number | null> = {
@@ -126,6 +138,17 @@ export function wellnessWithFallback(
 
   // Overnight metrics: today's record only.
   for (const name of overnight) wellness[name] = read[name](todayRecord);
+
+  // Steps: `steps` is the count SO FAR today (a running total, not a daily total). Alongside it:
+  //  - steps_as_of: when today's wellness record was last updated (local time), i.e. how fresh the count is.
+  //  - steps_yesterday: yesterday's full total with its date (from the same 14-day range, no extra call).
+  //  - steps_display: which of the two is the headline figure: "yesterday" before STEPS_SWITCH_HOUR, "today" after.
+  const updated = toLocalTimestamp(todayRecord?.updated, timeZone);
+  if (wellness.steps !== null && typeof updated === "string") wellness.steps_as_of = updated;
+  const yDate = shiftDate(today, -1);
+  const ySteps = read.steps(days.find((d) => d?.id === yDate));
+  if (ySteps !== null) wellness.steps_yesterday = { value: ySteps, date: yDate };
+  wellness.steps_display = stepsDisplay(now, timeZone);
 
   // Weight: today's, else the most recent weight in the 14 days (already in the snapshot), with its date.
   const wToday = read.weight(todayRecord);

@@ -268,7 +268,10 @@ describe("get_snapshot wellness: today only, with last-known context", () => {
     const today = { id: "2026-06-15", hrv: 60, restingHR: 48, sleepSecs: 25000, steps: 10, weight: 80 };
     const res: any = await snapshotTool(fakeEnv, withDays(today, [yesterday, today]), NOW);
     expectValid(res, snapshotOutput);
-    expect(res.structuredContent.wellness).toEqual({ hrv: 60, restingHR: 48, sleepSecs: 25000, steps: 10, weight: 80 });
+    expect(res.structuredContent.wellness).toEqual({
+      hrv: 60, restingHR: 48, sleepSecs: 25000, steps: 10, weight: 80,
+      steps_yesterday: { value: 4000, date: "2026-06-14" }, steps_display: "today",
+    });
     expect(res.structuredContent.wellness_dates).toEqual({ weight: "2026-06-15" });
     expect(res.structuredContent.wellness_last_known.hrv).toEqual({ value: 60, date: "2026-06-15" });
   });
@@ -276,7 +279,7 @@ describe("get_snapshot wellness: today only, with last-known context", () => {
     const today = { id: "2026-06-15", weight: 80 }; // watch not worn: only weight
     const res: any = await snapshotTool(fakeEnv, withDays(today, [yesterday, today]), NOW);
     expectValid(res, snapshotOutput);
-    expect(res.structuredContent.wellness).toEqual({ weight: 80 });
+    expect(res.structuredContent.wellness).toEqual({ weight: 80, steps_yesterday: { value: 4000, date: "2026-06-14" }, steps_display: "today" });
     expect(res.structuredContent.wellness_dates).toEqual({ weight: "2026-06-15" });
     expect(res.structuredContent.wellness_last_known).toEqual({
       hrv: { value: 51.1, date: "2026-06-14" }, restingHR: { value: 52, date: "2026-06-14" },
@@ -292,11 +295,46 @@ describe("get_snapshot wellness: today only, with last-known context", () => {
   it("weight still falls back to the most recent in 14 days; other values older than 14 days are dropped", async () => {
     const old = { id: "2026-06-13", hrv: 40, restingHR: 60, sleepSecs: 1000, steps: 5, weight: 78 };
     const res: any = await snapshotTool(fakeEnv, withDays({ id: "2026-06-15" }, [old]), NOW);
-    expect(res.structuredContent.wellness).toEqual({ weight: 78 });
+    expect(res.structuredContent.wellness).toEqual({ weight: 78, steps_display: "today" });
     expect(res.structuredContent.wellness_dates).toEqual({ weight: "2026-06-13" });
     expect(res.structuredContent.wellness_last_known.hrv).toEqual({ value: 40, date: "2026-06-13" });
     const ancient = { ...old, id: "2026-05-20" };
     const res2: any = await snapshotTool(fakeEnv, withDays({ id: "2026-06-15" }, [ancient]), NOW);
     expect(res2.structuredContent.wellness_last_known).toBeUndefined();
+  });
+});
+
+describe("get_snapshot steps: so far today vs yesterday, switching at 12:00 London", () => {
+  // Wellness range holds yesterday's full total and today's partial count (with its update time, UTC).
+  const run = (now: string, day: string, prev: string, updated: string) => {
+    const today = { id: day, steps: 121, updated };
+    const yest = { id: prev, steps: 9500 };
+    const fn = async (url: string) =>
+      new Response(JSON.stringify(url.includes("/wellness/") ? today : url.includes("/wellness?") ? [yest, today] : []));
+    return snapshotTool(fakeEnv, fn, new Date(now)) as Promise<any>;
+  };
+  // 06:30 and 14:00 London time, in winter (GMT = UTC) and summer (BST = UTC+1).
+  it.each([
+    ["GMT 06:30", "2026-01-15T06:30:00Z", "2026-01-15", "2026-01-14", "yesterday", "2026-01-15T06:25:00+00:00"],
+    ["GMT 14:00", "2026-01-15T14:00:00Z", "2026-01-15", "2026-01-14", "today", "2026-01-15T06:25:00+00:00"],
+    ["BST 06:30", "2026-06-15T05:30:00Z", "2026-06-15", "2026-06-14", "yesterday", "2026-06-15T06:25:00+01:00"],
+    ["BST 14:00", "2026-06-15T13:00:00Z", "2026-06-15", "2026-06-14", "today", "2026-06-15T06:25:00+01:00"],
+    ["BST 11:59", "2026-06-15T10:59:00Z", "2026-06-15", "2026-06-14", "yesterday", "2026-06-15T06:25:00+01:00"],
+    ["BST 12:00", "2026-06-15T11:00:00Z", "2026-06-15", "2026-06-14", "today", "2026-06-15T06:25:00+01:00"],
+    ["GMT 11:59", "2026-01-15T11:59:00Z", "2026-01-15", "2026-01-14", "yesterday", "2026-01-15T06:25:00+00:00"],
+    ["GMT 12:00", "2026-01-15T12:00:00Z", "2026-01-15", "2026-01-14", "today", "2026-01-15T06:25:00+00:00"],
+  ])("%s", async (_n, now, day, prev, display, asOfLocal) => {
+    const updated = asOfLocal.endsWith("+01:00") ? day + "T05:25:00Z" : day + "T06:25:00Z";
+    const res = await run(now, day, prev, updated);
+    expectValid(res, snapshotOutput);
+    const w = res.structuredContent.wellness;
+    expect(w.steps).toBe(121); // so far today, always returned
+    expect(w.steps_yesterday).toEqual({ value: 9500, date: prev });
+    expect(w.steps_display).toBe(display);
+    expect(w.steps_as_of).toBe(asOfLocal);
+  });
+  it("describes steps as so far today", () => {
+    expect(toolDescriptions.get_snapshot).toContain("steps SO FAR today");
+    expect(toolDescriptions.get_snapshot).toContain("12:00 Europe/London");
   });
 });
