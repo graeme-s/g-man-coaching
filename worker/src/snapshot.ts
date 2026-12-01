@@ -97,15 +97,16 @@ export function syncFreshness(acts: any[], wellness: any[]) {
   };
 }
 
-// MCP TOOLS ONLY (the page's ?mode=snapshot JSON is untouched): early in the morning today's wellness record is often
-// empty (no HRV, resting HR or sleep yet). For each value use today's if present, else YESTERDAY's (never older),
-// and report which day each value came from. Weight is the one exception: it changes slowly, so if yesterday has none
-// either we keep the snapshot's older "most recent weight in 14 days" and report its own date.
+// MCP TOOLS ONLY (the page's ?mode=snapshot JSON is untouched).
+// intervals.icu stores a night's sleep, HRV and resting HR on the day you WAKE UP. So yesterday's record is the night
+// BEFORE last, and must never be presented as "last night". Rules:
+//  - hrv, restingHR, sleepSecs and steps: TODAY's record only. If today has none, the value is simply missing.
+//  - wellness_last_known: for context, the most recent record of each of those four in the last 14 days, with its date.
+//  - weight changes slowly, so it keeps its fallback (most recent weight in 14 days) and says which day it came from.
+const LAST_KNOWN_DAYS = 14;
 export function wellnessWithFallback(
   snapshotWellness: Record<string, any>, today: string, todayRecord: any, days: any[],
 ) {
-  const yesterday = shiftDate(today, -1);
-  const yRecord = days.find((d) => d?.id === yesterday);
   // One reader per value, each returning a number or null. Sleep of 0 means "not recorded".
   const read: Record<string, (r: any) => number | null> = {
     hrv: (r) => HRV_FIELDS.map((f) => r?.[f]).find((v) => v != null) ?? null,
@@ -114,19 +115,36 @@ export function wellnessWithFallback(
     steps: (r) => r?.steps ?? null,
     weight: (r) => r?.weight ?? null,
   };
+  const overnight = ["hrv", "restingHR", "sleepSecs", "steps"];
   const wellness: Record<string, any> = { ...snapshotWellness };
   const dates: Record<string, string> = {};
-  for (const [name, get] of Object.entries(read)) {
-    const t = get(todayRecord), y = get(yRecord);
-    if (t !== null) { wellness[name] = t; dates[name] = today; }
-    else if (y !== null) { wellness[name] = y; dates[name] = yesterday; }
-    else if (name === "weight" && snapshotWellness.weight != null) {
-      wellness[name] = snapshotWellness.weight;
-      const older = days.slice().reverse().find((d) => d?.weight === snapshotWellness.weight && typeof d?.id === "string");
-      if (older) dates[name] = older.id;
-    } else wellness[name] = null;
+
+  // Overnight metrics: today's record only.
+  for (const name of overnight) wellness[name] = read[name](todayRecord);
+
+  // Weight: today's, else the most recent weight in the 14 days (already in the snapshot), with its date.
+  const wToday = read.weight(todayRecord);
+  if (wToday !== null) { wellness.weight = wToday; dates.weight = today; }
+  else if (snapshotWellness.weight != null) {
+    wellness.weight = snapshotWellness.weight;
+    const older = days.slice().reverse().find((d) => d?.weight === snapshotWellness.weight && typeof d?.id === "string");
+    if (older) dates.weight = older.id;
+  } else wellness.weight = null;
+
+  // Last known readings: newest first, today's record (if it has the value) before the 14-day range.
+  const oldest = shiftDate(today, -(LAST_KNOWN_DAYS - 1));
+  const newestFirst = [
+    { ...(todayRecord && typeof todayRecord === "object" ? todayRecord : {}), id: today },
+    ...days.slice().reverse().filter((d) => typeof d?.id === "string" && d.id !== today && d.id >= oldest && d.id <= today),
+  ];
+  const last_known: Record<string, { value: number; date: string }> = {};
+  for (const name of overnight) {
+    for (const rec of newestFirst) {
+      const v = read[name](rec);
+      if (v !== null) { last_known[name] = { value: v, date: rec.id }; break; }
+    }
   }
-  return { wellness, wellness_dates: dates };
+  return { wellness, wellness_dates: dates, wellness_last_known: last_known };
 }
 
 // Everything the snapshot needs, in one fetch: the page JSON (`snapshot`), the raw sorted

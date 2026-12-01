@@ -241,7 +241,7 @@ describe("snapshot sync freshness", () => {
   });
 });
 
-describe("get_snapshot wellness: today else yesterday", () => {
+describe("get_snapshot wellness: today only, with last-known context", () => {
   const withDays = (today: any, range: any[]) => async (url: string) => {
     let body: any = [];
     if (url.includes("/wellness/")) body = today;
@@ -250,28 +250,39 @@ describe("get_snapshot wellness: today else yesterday", () => {
   };
   const yesterday = { id: "2026-06-14", hrv: 51.1, restingHR: 52, sleepSecs: 22107, steps: 4000, weight: 79.5 };
 
-  it("uses today's values when present and dates them today", async () => {
+  it("uses today's values when present; weight is dated today", async () => {
     const today = { id: "2026-06-15", hrv: 60, restingHR: 48, sleepSecs: 25000, steps: 10, weight: 80 };
     const res: any = await snapshotTool(fakeEnv, withDays(today, [yesterday, today]), NOW);
     expectValid(res, snapshotOutput);
     expect(res.structuredContent.wellness).toEqual({ hrv: 60, restingHR: 48, sleepSecs: 25000, steps: 10, weight: 80 });
-    expect(Object.values(res.structuredContent.wellness_dates)).toEqual(Array(5).fill("2026-06-15"));
+    expect(res.structuredContent.wellness_dates).toEqual({ weight: "2026-06-15" });
+    expect(res.structuredContent.wellness_last_known.hrv).toEqual({ value: 60, date: "2026-06-15" });
   });
-  it("falls back to yesterday for what today lacks, and reports each date (early morning)", async () => {
-    const today = { id: "2026-06-15", weight: 80 }; // only weight so far
+  it("does NOT fall back to yesterday for overnight metrics; reports them as last known", async () => {
+    const today = { id: "2026-06-15", weight: 80 }; // watch not worn: only weight
     const res: any = await snapshotTool(fakeEnv, withDays(today, [yesterday, today]), NOW);
     expectValid(res, snapshotOutput);
-    expect(res.structuredContent.wellness).toEqual({ hrv: 51.1, restingHR: 52, sleepSecs: 22107, steps: 4000, weight: 80 });
-    expect(res.structuredContent.wellness_dates).toEqual({
-      hrv: "2026-06-14", restingHR: "2026-06-14", sleepSecs: "2026-06-14", steps: "2026-06-14", weight: "2026-06-15",
+    expect(res.structuredContent.wellness).toEqual({ weight: 80 });
+    expect(res.structuredContent.wellness_dates).toEqual({ weight: "2026-06-15" });
+    expect(res.structuredContent.wellness_last_known).toEqual({
+      hrv: { value: 51.1, date: "2026-06-14" }, restingHR: { value: 52, date: "2026-06-14" },
+      sleepSecs: { value: 22107, date: "2026-06-14" }, steps: { value: 4000, date: "2026-06-14" },
     });
-    // Readiness reads the same fallback.
-    expect(res.structuredContent.readiness.hrv.date).toBe("2026-06-14");
+    // Readiness agrees: unknown flags, last_known filled, status counts the unknowns.
+    const r = res.structuredContent.readiness;
+    expect(r.hrv.recorded_today).toBe(false);
+    expect(r.hrv.last_known.date).toBe("2026-06-14");
+    expect(r.sleep.recorded_last_night).toBe(false);
+    expect(r.unknown_flags).toBeGreaterThanOrEqual(3);
   });
-  it("does not use values older than yesterday (weight excepted)", async () => {
+  it("weight still falls back to the most recent in 14 days; other values older than 14 days are dropped", async () => {
     const old = { id: "2026-06-13", hrv: 40, restingHR: 60, sleepSecs: 1000, steps: 5, weight: 78 };
     const res: any = await snapshotTool(fakeEnv, withDays({ id: "2026-06-15" }, [old]), NOW);
     expect(res.structuredContent.wellness).toEqual({ weight: 78 });
     expect(res.structuredContent.wellness_dates).toEqual({ weight: "2026-06-13" });
+    expect(res.structuredContent.wellness_last_known.hrv).toEqual({ value: 40, date: "2026-06-13" });
+    const ancient = { ...old, id: "2026-05-20" };
+    const res2: any = await snapshotTool(fakeEnv, withDays({ id: "2026-06-15" }, [ancient]), NOW);
+    expect(res2.structuredContent.wellness_last_known).toBeUndefined();
   });
 });

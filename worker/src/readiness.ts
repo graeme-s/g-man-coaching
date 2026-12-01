@@ -11,10 +11,12 @@ const RHR_UP_BPM = 5; // rhr_up: at least this far above the 60-day mean...
 const SHORT_SLEEP_SECS = 6 * 3600; // short_sleep: strictly under 6 h
 // form_high_risk: form zone is high_risk (percent mode: form% < -30; absolute mode: CTL - ATL < -30). See form.ts.
 
-// CONFIRMED (real data, 1 Dec 2026): last night's sleep is stored on TODAY's wellness record once the watch has synced.
-// Early in the morning today's record can still be empty (no HRV, resting HR or sleep yet), so hrv_low and short_sleep use
-// "today's value, else yesterday's" (never older) and say which date they used. Field names are the shared FIELDS table in
-// trends.ts (hrv via HRV_FIELDS, restingHR, sleepSecs, ctl, atl).
+// CONFIRMED (real data, 1 Dec 2026): intervals.icu stores a night's sleep, HRV and resting HR on the date you WAKE UP,
+// so "last night" lives on TODAY's record. If today's record is empty (watch not worn, or not synced yet) those flags are
+// UNKNOWN. Yesterday's record is the night before last, so it is never used as "last night". The most recent older
+// reading (within 14 days) is reported as `last_known`, for context only: it never feeds a flag.
+// Field names are the shared FIELDS table in trends.ts (hrv via HRV_FIELDS, restingHR, sleepSecs, ctl, atl).
+const LAST_KNOWN_DAYS = 14;
 
 export interface Baseline {
   days: number | null; // how many days of data the baseline used (60-day window)
@@ -22,7 +24,8 @@ export interface Baseline {
   today: number | null;
   avg7: number | null;
   reason?: string; // set when there is no baseline (mean is null)
-  date?: string; // the day `today` really came from: today's date, or yesterday's when today's record had no value yet
+  recorded_today: boolean; // false = today's record has no value, so `today` is null and the flag is unknown
+  last_known?: { value: number; date: string }; // most recent reading in the last 14 days (context only)
 }
 export interface HrvBaseline extends Baseline {
   sd: number | null; // SAMPLE standard deviation (n - 1)
@@ -37,23 +40,27 @@ export interface Readiness {
   summary: string;
   flags: { hrv_low: Flag; rhr_up: Flag; short_sleep: Flag; form_high_risk: Flag };
   hrv: HrvBaseline;
-  restingHR: Baseline & { dates: string[] }; // the days rhr_up looked at (today + yesterday, or yesterday + the day before)
-  sleep: { last_night_hours: number | null; date: string | null }; // date = the record the sleep came from
+  restingHR: Baseline & { dates: string[] }; // the two days rhr_up looks at: yesterday and today
+  sleep: {
+    last_night_hours: number | null; // from today's record only
+    date: string | null; // today's date when sleep was recorded
+    recorded_last_night: boolean;
+    last_known?: { hours: number; date: string }; // most recent sleep in the last 14 days (context only)
+  };
   // value = CTL - ATL (absolute); percent = value / CTL * 100; zone and flag use `mode`.
   form: { value: number | null; date: string | null; percent: number | null; zone: FormZone | null; mode: FormMode };
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const round2 = (n: number) => Math.round(n * 100) / 100;
-// Today's value, else yesterday's (never older), from a daily series whose last item is today. `usable` lets a caller
-// treat some values (a sleep of 0) as missing. Returns the value and the date it came from.
-function todayElseYesterday(values: (number | null)[], dates: string[], usable: (v: number) => boolean = () => true) {
-  for (const back of [0, 1]) {
-    const i = values.length - 1 - back;
+// The most recent usable value in the last 14 days (today included) from a daily series whose last item is today.
+// `usable` lets a caller treat some values (a sleep of 0) as missing. Context only: never feeds a flag.
+function lastKnown(values: (number | null)[], dates: string[], usable: (v: number) => boolean = () => true) {
+  for (let i = values.length - 1; i >= values.length - LAST_KNOWN_DAYS && i >= 0; i--) {
     const v = values[i];
     if (v !== null && v !== undefined && usable(v)) return { value: v, date: dates[i] };
   }
-  return { value: null, date: null };
+  return undefined;
 }
 const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
 
@@ -73,6 +80,7 @@ function baseline(values: (number | null)[]): Baseline & { known: number[] } {
     days: known.length,
     mean: null,
     today: values[values.length - 1] ?? null,
+    recorded_today: (values[values.length - 1] ?? null) !== null,
     avg7: last7.length >= 4 ? round1(mean(last7)) : null,
   };
   if (known.length >= MIN_BASELINE_DAYS) out.mean = round1(mean(known));
@@ -93,12 +101,12 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   const hrvVals = series(FIELDS.hrv);
   const rhrVals = series(FIELDS.restingHR);
 
-  // HRV: mean, sample SD, normal range = mean +/- 1 SD.
+  // HRV: mean, sample SD, normal range = mean +/- 1 SD. `today` is today's record only (null if not recorded).
   const { known: hrvKnown, ...hrvBase } = baseline(hrvVals);
-  // The HRV "today" is today's value, else yesterday's (see the note at the top).
-  const hrvNow = todayElseYesterday(hrvVals, dates);
-  const hrv: HrvBaseline = { ...hrvBase, today: hrvNow.value, sd: null, low: null, high: null };
-  if (hrvNow.date) hrv.date = hrvNow.date;
+  const hrvToday = hrvVals[hrvVals.length - 1] ?? null;
+  const hrv: HrvBaseline = { ...hrvBase, today: hrvToday, recorded_today: hrvToday !== null, sd: null, low: null, high: null };
+  const hrvLast = lastKnown(hrvVals, dates);
+  if (hrvLast) hrv.last_known = hrvLast;
   let exactLow: number | null = null; // flags compare against exact numbers, not the rounded ones shown
   if (hrv.mean !== null) {
     const sd = sampleSd(hrvKnown);
@@ -108,29 +116,33 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
     hrv.high = round1(mean(hrvKnown) + sd);
   }
   const { known: rhrKnown, ...rhrBase } = baseline(rhrVals);
-  // Which two days rhr_up reads: today + yesterday, or yesterday + the day before when today has no value yet.
   const last = rhrVals.length - 1;
-  const rhrStart = rhrVals[last] === null ? last - 1 : last;
-  const rhrDays = [rhrStart, rhrStart - 1];
-  const restingHR = { ...rhrBase, dates: rhrDays.map((i) => dates[i]).reverse() };
+  const rhrToday = rhrVals[last];
+  const restingHR: Readiness["restingHR"] = {
+    ...rhrBase, recorded_today: rhrToday !== null, dates: [dates[last - 1], dates[last]],
+  };
+  const rhrLast = lastKnown(rhrVals, dates);
+  if (rhrLast) restingHR.last_known = rhrLast;
 
-  // Flag: HRV low = today's value (else yesterday's) below the normal range (strictly).
-  const hrv_low: Flag = hrv.today === null || exactLow === null ? null : hrv.today < exactLow;
+  // Flag: HRV low = today's value below the normal range (strictly). No HRV today = unknown.
+  const hrv_low: Flag = hrvToday === null || exactLow === null ? null : hrvToday < exactLow;
 
-  // Flag: resting HR is 5+ bpm above the 60-day mean on both of the two days chosen above.
-  // One day clearly below the line makes it false even if the other day is missing.
+  // Flag: resting HR is 5+ bpm above the 60-day mean on BOTH today and yesterday.
+  // No value today = unknown (we never shift to yesterday + the day before). A known day below the line makes it false.
   let rhr_up: Flag = null;
-  if (restingHR.mean !== null) {
+  if (restingHR.mean !== null && rhrToday !== null) {
     const limit = mean(rhrKnown) + RHR_UP_BPM;
-    const two = rhrDays.map((i) => rhrVals[i]);
-    if (two.some((v) => v !== null && v < limit)) rhr_up = false;
-    else if (two.every((v) => v !== null)) rhr_up = true;
+    const yesterday = rhrVals[last - 1];
+    if (rhrToday < limit || (yesterday !== null && yesterday < limit)) rhr_up = false;
+    else if (yesterday !== null) rhr_up = true;
   }
 
-  // Flag: last night under 6 h. A 0 means "not recorded", so it counts as missing. Today's record, else yesterday's.
-  const sleepNow = todayElseYesterday(series(FIELDS.sleepSecs), dates, (v) => v > 0);
-  const sleepKnown = sleepNow.value;
+  // Flag: last night under 6 h. A 0 means "not recorded", so it counts as missing. Today's record only.
+  const sleepVals = series(FIELDS.sleepSecs);
+  const sleepToday = sleepVals[sleepVals.length - 1];
+  const sleepKnown = sleepToday !== null && sleepToday > 0 ? sleepToday : null;
   const short_sleep: Flag = sleepKnown === null ? null : sleepKnown < SHORT_SLEEP_SECS;
+  const sleepLast = lastKnown(sleepVals, dates, (v) => v > 0);
 
   // Flag: form in the high_risk zone (percent of CTL or absolute, per mode), from the latest day that has both CTL and ATL.
   const ctl = series(FIELDS.ctl);
@@ -154,13 +166,34 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   const status: Status = form_high_risk === true || trueCount >= 2 ? "red" : trueCount === 1 ? "amber" : "green";
 
   const raised = Object.entries(flags).filter(([, f]) => f === true).map(([k]) => k);
+  // Say WHY flags are unknown. Overnight ones usually just mean nothing was recorded last night.
+  const missingLastNight: string[] = [];
+  if (hrv_low === null && hrvToday === null) missingLastNight.push("HRV");
+  if (rhr_up === null && rhrToday === null) missingLastNight.push("resting HR");
+  if (short_sleep === null && sleepKnown === null) missingLastNight.push("sleep");
+  const reasons: string[] = [];
+  if (missingLastNight.length) {
+    const list = missingLastNight.length > 1 ? `${missingLastNight.slice(0, -1).join(", ")} or ${missingLastNight.slice(-1)}` : missingLastNight[0];
+    reasons.push(`no ${list} recorded last night`);
+  }
+  const otherUnknown = Object.entries(flags).filter(([k, f]) => {
+    if (f !== null) return false;
+    return k === "form_high_risk" || (k === "hrv_low" && hrvToday !== null) || (k === "rhr_up" && rhrToday !== null) || (k === "short_sleep" && sleepKnown !== null);
+  });
+  if (otherUnknown.length) reasons.push("not enough other data for " + otherUnknown.map(([k]) => k).join(", "));
   const summary =
     `${status.toUpperCase()}: ` + (raised.length ? `flags raised: ${raised.join(", ")}` : "no flags raised") +
-    (unknown_flags ? `; ${unknown_flags} of 4 flags unknown (missing data)` : "") + ".";
+    (unknown_flags ? `; ${unknown_flags} of 4 flags unknown (${reasons.join("; ")})` : "") + ".";
+
+  const sleep: Readiness["sleep"] = {
+    last_night_hours: sleepKnown === null ? null : round2(sleepKnown / 3600),
+    date: sleepKnown === null ? null : today,
+    recorded_last_night: sleepKnown !== null,
+  };
+  if (sleepLast) sleep.last_known = { hours: round2(sleepLast.value / 3600), date: sleepLast.date };
 
   return {
-    status, unknown_flags, summary, flags, hrv, restingHR,
-    sleep: { last_night_hours: sleepKnown === null ? null : round2(sleepKnown / 3600), date: sleepNow.date },
+    status, unknown_flags, summary, flags, hrv, restingHR, sleep,
     form: { value: form, date: formDate, percent: formPct, zone, mode },
   };
 }
