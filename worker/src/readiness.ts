@@ -4,6 +4,7 @@
 import { type FetchFn, type IntervalsEnv, getWellnessRange, shiftDate, todayFor } from "./intervals";
 import { type FormMode, type FormZone, formPercent, formZone, parseFormMode } from "./form";
 import { FIELDS, computeForm, firstNumber } from "./trends";
+import { isoWithOffset } from "./time";
 
 export const BASELINE_DAYS = 60;
 export const MIN_BASELINE_DAYS = 14; // fewer days of data than this: no baseline (null + a reason)
@@ -11,11 +12,40 @@ const RHR_UP_BPM = 5; // rhr_up: at least this far above the 60-day mean...
 const SHORT_SLEEP_SECS = 6 * 3600; // short_sleep: strictly under 6 h
 // form_high_risk: form zone is high_risk (percent mode: form% < -30; absolute mode: CTL - ATL < -30). See form.ts.
 
-// CONFIRMED (real data, 1 Dec 2026): intervals.icu stores a night's sleep, HRV and resting HR on the date you WAKE UP,
-// so "last night" lives on TODAY's record. If today's record is empty (watch not worn, or not synced yet) those flags are
-// UNKNOWN. Yesterday's record is the night before last, so it is never used as "last night". The most recent older
-// reading (within 14 days) is reported as `last_known`, for context only: it never feeds a flag.
+// ASSUMPTIONS TABLE (what we believe about intervals.icu wellness records, and how sure we are)
+//
+// | Assumption                                   | Status                      | Evidence                                  |
+// |----------------------------------------------|-----------------------------|-------------------------------------------|
+// | Sleep, HRV and resting HR are stored on the  | CONFIRMED (1 Dec 2026)      | The watch was NOT worn on the night of    |
+// | date you WAKE UP, so "last night" is on      |                             | Mon 30 Nov -> Tue 1 Dec, and the 1 Dec    |
+// | TODAY's record.                              |                             | record has no sleep. The latest sleep is  |
+// |                                              |                             | dated 30 Nov (6.1 h): that is the night   |
+// |                                              |                             | of Sun 29 -> Mon 30 Nov. (Had sleep been  |
+// |                                              |                             | stored on the bedtime date, 1 Dec would   |
+// |                                              |                             | have held the 30 Nov night.)              |
+// | Overnight values usually arrive by about     | OBSERVED (1 Dec 2026)       | 1 Dec HRV and resting HR synced at 06:57. |
+// | 10am local time.                             | (a rule of thumb, not a     | Sleep can arrive later, hence the cut-off |
+// |                                              | guarantee)                  | OVERNIGHT_PENDING_UNTIL below.            |
+//
+// Consequences: if today's record has no value, the flag that needs it is UNKNOWN. Yesterday's record is the night
+// before last, so it is never used as "last night". The most recent older reading (within 14 days) is reported as
+// `last_known`, for context only: it never feeds a flag.
 // Field names are the shared FIELDS table in trends.ts (hrv via HRV_FIELDS, restingHR, sleepSecs, ctl, atl).
+//
+// PENDING vs NOT RECORDED: a missing overnight value before this local time (Europe/London unless TIMEZONE says
+// otherwise) is "pending" (the watch may simply not have synced yet); from this time it is "not_recorded".
+// Change the cut-off here only.
+export const OVERNIGHT_PENDING_UNTIL = "10:00";
+
+// True while overnight values may still be on their way: local time of day (HH:MM) is before OVERNIGHT_PENDING_UNTIL.
+export function overnightPending(now: Date, timeZone?: string): boolean {
+  return isoWithOffset(now, timeZone || undefined).slice(11, 16) < OVERNIGHT_PENDING_UNTIL; // "07:05" < "10:00"
+}
+// The cut-off as people say it: "10:00" -> "10am", "13:30" -> "1:30pm".
+function cutoffText(): string {
+  const [h, m] = OVERNIGHT_PENDING_UNTIL.split(":").map(Number);
+  return `${h % 12 || 12}${m ? ":" + String(m).padStart(2, "0") : ""}${h < 12 ? "am" : "pm"}`;
+}
 const LAST_KNOWN_DAYS = 14;
 
 export interface Baseline {
@@ -24,6 +54,7 @@ export interface Baseline {
   today: number | null;
   avg7: number | null;
   reason?: string; // set when there is no baseline (mean is null)
+  status: OvernightStatus; // recorded / pending / not_recorded (see OVERNIGHT_PENDING_UNTIL)
   recorded_today: boolean; // false = today's record has no value, so `today` is null and the flag is unknown
   last_known?: { value: number; date: string }; // most recent reading in the last 14 days (context only)
 }
@@ -32,11 +63,19 @@ export interface HrvBaseline extends Baseline {
   low: number | null; // normal range = mean - 1 SD ...
   high: number | null; // ... to mean + 1 SD
 }
+// recorded = today's record has the value; pending = missing but still early (before OVERNIGHT_PENDING_UNTIL);
+// not_recorded = missing and past the cut-off (watch not worn, or sync failed).
+export type OvernightStatus = "recorded" | "pending" | "not_recorded";
 export type Flag = boolean | null; // null = unknown (data missing), never "false"
 export type Status = "green" | "amber" | "red";
 export interface Readiness {
   status: Status;
+  // Flags that could not be worked out and are NOT just waiting for an overnight sync: not_recorded overnight values
+  // plus other gaps (e.g. too little baseline data, no form data). Excludes pending_flags.
   unknown_flags: number;
+  // Flags that are unknown only because an overnight value (sleep, HRV, resting HR) is still pending. These are
+  // left out of the status like unknown flags, but expected to fill in soon. unknown_flags + pending_flags + known = 4.
+  pending_flags: number;
   summary: string;
   flags: { hrv_low: Flag; rhr_up: Flag; short_sleep: Flag; form_high_risk: Flag };
   hrv: HrvBaseline;
@@ -44,6 +83,7 @@ export interface Readiness {
   sleep: {
     last_night_hours: number | null; // from today's record only
     date: string | null; // today's date when sleep was recorded
+    status: OvernightStatus; // recorded / pending / not_recorded (see OVERNIGHT_PENDING_UNTIL)
     recorded_last_night: boolean;
     last_known?: { hours: number; date: string }; // most recent sleep in the last 14 days (context only)
   };
@@ -72,10 +112,10 @@ function sampleSd(v: number[]): number {
 
 // Baseline from daily values (oldest first, null = no data). The 7-day average covers the last 7
 // calendar days and needs at least 4 values (same rule as the trends rolling average).
-function baseline(values: (number | null)[]): Baseline & { known: number[] } {
+function baseline(values: (number | null)[]): Omit<Baseline, "status"> & { known: number[] } {
   const known = values.filter((v): v is number => v !== null);
   const last7 = values.slice(-7).filter((v): v is number => v !== null);
-  const out: Baseline & { known: number[] } = {
+  const out: Omit<Baseline, "status"> & { known: number[] } = {
     known,
     days: known.length,
     mean: null,
@@ -89,7 +129,9 @@ function baseline(values: (number | null)[]): Baseline & { known: number[] } {
 }
 
 // Pure: wellness records (any order, `id` = YYYY-MM-DD) + today's date -> readiness.
-export function computeReadiness(wellnessDays: any[], today: string, mode: FormMode = "percent"): Readiness {
+// `pending` = it is still before OVERNIGHT_PENDING_UNTIL local time (see overnightPending()); default false.
+export function computeReadiness(wellnessDays: any[], today: string, mode: FormMode = "percent", pending = false): Readiness {
+  const statusOf = (recorded: boolean): OvernightStatus => (recorded ? "recorded" : pending ? "pending" : "not_recorded");
   const byDate = new Map<string, any>();
   for (const r of Array.isArray(wellnessDays) ? wellnessDays : []) {
     if (typeof r?.id === "string") byDate.set(r.id.slice(0, 10), r);
@@ -104,7 +146,7 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   // HRV: mean, sample SD, normal range = mean +/- 1 SD. `today` is today's record only (null if not recorded).
   const { known: hrvKnown, ...hrvBase } = baseline(hrvVals);
   const hrvToday = hrvVals[hrvVals.length - 1] ?? null;
-  const hrv: HrvBaseline = { ...hrvBase, today: hrvToday, recorded_today: hrvToday !== null, sd: null, low: null, high: null };
+  const hrv: HrvBaseline = { ...hrvBase, today: hrvToday, status: statusOf(hrvToday !== null), recorded_today: hrvToday !== null, sd: null, low: null, high: null };
   const hrvLast = lastKnown(hrvVals, dates);
   if (hrvLast) hrv.last_known = hrvLast;
   let exactLow: number | null = null; // flags compare against exact numbers, not the rounded ones shown
@@ -119,7 +161,7 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   const last = rhrVals.length - 1;
   const rhrToday = rhrVals[last];
   const restingHR: Readiness["restingHR"] = {
-    ...rhrBase, recorded_today: rhrToday !== null, dates: [dates[last - 1], dates[last]],
+    ...rhrBase, status: statusOf(rhrToday !== null), recorded_today: rhrToday !== null, dates: [dates[last - 1], dates[last]],
   };
   const rhrLast = lastKnown(rhrVals, dates);
   if (rhrLast) restingHR.last_known = rhrLast;
@@ -161,39 +203,46 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   const flags = { hrv_low, rhr_up, short_sleep, form_high_risk };
   const values = Object.values(flags);
   const trueCount = values.filter((f) => f === true).length;
-  const unknown_flags = values.filter((f) => f === null).length;
-  // Status uses known flags only.
+  // An unknown overnight flag whose value is missing today is "pending" before the cut-off. Only those are pending.
+  const pendingNames: string[] = [];
+  if (pending && hrv_low === null && hrvToday === null) pendingNames.push("HRV");
+  if (pending && rhr_up === null && rhrToday === null) pendingNames.push("resting HR");
+  if (pending && short_sleep === null && sleepKnown === null) pendingNames.push("sleep");
+  const pending_flags = pendingNames.length;
+  const unknown_flags = values.filter((f) => f === null).length - pending_flags;
+  // Status uses known flags only (pending and unknown flags never count).
   const status: Status = form_high_risk === true || trueCount >= 2 ? "red" : trueCount === 1 ? "amber" : "green";
 
   const raised = Object.entries(flags).filter(([, f]) => f === true).map(([k]) => k);
   // Say WHY flags are unknown. Overnight ones usually just mean nothing was recorded last night.
   const missingLastNight: string[] = [];
-  if (hrv_low === null && hrvToday === null) missingLastNight.push("HRV");
-  if (rhr_up === null && rhrToday === null) missingLastNight.push("resting HR");
-  if (short_sleep === null && sleepKnown === null) missingLastNight.push("sleep");
+  if (!pending && hrv_low === null && hrvToday === null) missingLastNight.push("HRV");
+  if (!pending && rhr_up === null && rhrToday === null) missingLastNight.push("resting HR");
+  if (!pending && short_sleep === null && sleepKnown === null) missingLastNight.push("sleep");
+  const joinList = (l: string[], word = "and") => (l.length > 1 ? `${l.slice(0, -1).join(", ")} ${word} ${l[l.length - 1]}` : l[0]);
   const reasons: string[] = [];
-  if (missingLastNight.length) {
-    const list = missingLastNight.length > 1 ? `${missingLastNight.slice(0, -1).join(", ")} or ${missingLastNight.slice(-1)}` : missingLastNight[0];
-    reasons.push(`no ${list} recorded last night`);
-  }
+  if (missingLastNight.length) reasons.push(`no ${joinList(missingLastNight, "or")} recorded last night`);
   const otherUnknown = Object.entries(flags).filter(([k, f]) => {
     if (f !== null) return false;
     return k === "form_high_risk" || (k === "hrv_low" && hrvToday !== null) || (k === "rhr_up" && rhrToday !== null) || (k === "short_sleep" && sleepKnown !== null);
   });
   if (otherUnknown.length) reasons.push("not enough other data for " + otherUnknown.map(([k]) => k).join(", "));
+  // e.g. "GREEN: no flags raised; sleep pending (usually syncs by 10am); 1 of 4 flags unknown (no HRV recorded last night)."
   const summary =
     `${status.toUpperCase()}: ` + (raised.length ? `flags raised: ${raised.join(", ")}` : "no flags raised") +
+    (pending_flags ? `; ${joinList(pendingNames)} pending (usually ${pending_flags > 1 ? "sync" : "syncs"} by ${cutoffText()})` : "") +
     (unknown_flags ? `; ${unknown_flags} of 4 flags unknown (${reasons.join("; ")})` : "") + ".";
 
   const sleep: Readiness["sleep"] = {
     last_night_hours: sleepKnown === null ? null : round2(sleepKnown / 3600),
     date: sleepKnown === null ? null : today,
+    status: statusOf(sleepKnown !== null),
     recorded_last_night: sleepKnown !== null,
   };
   if (sleepLast) sleep.last_known = { hours: round2(sleepLast.value / 3600), date: sleepLast.date };
 
   return {
-    status, unknown_flags, summary, flags, hrv, restingHR, sleep,
+    status, unknown_flags, pending_flags, summary, flags, hrv, restingHR, sleep,
     form: { value: form, date: formDate, percent: formPct, zone, mode },
   };
 }
@@ -203,5 +252,5 @@ export async function getReadiness(env: IntervalsEnv, now: Date = new Date(), fe
   const today = todayFor(env, now);
   const records = await getWellnessRange(env, shiftDate(today, -(BASELINE_DAYS - 1)), today, fetchFn);
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
-  return computeReadiness(records, today, parseFormMode(env.FORM_BAND_MODE));
+  return computeReadiness(records, today, parseFormMode(env.FORM_BAND_MODE), overnightPending(now, env.TIMEZONE || undefined));
 }

@@ -34,3 +34,9 @@ export function toLocalTimestamp(value: unknown, timeZone?: string): unknown {
   const d = new Date(hasZone ? value : value + "Z");
   return Number.isNaN(d.getTime()) ? value : isoWithOffset(d, timeZone || DEFAULT_TIMEZONE);
 }
+
+// The hour of day (0-23) of a moment in the athlete's timezone. Used for the midday steps cut-off.
+export function localHour(moment: Date, timeZone: string = DEFAULT_TIMEZONE): number {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone, hourCycle: "h23", hour: "2-digit" }).formatToParts(moment);
+  return Number(parts.find((p) => p.type === "hour")!.value);
+}

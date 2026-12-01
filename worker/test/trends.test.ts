@@ -4,7 +4,7 @@ import { z } from "zod";
 import { shiftDate } from "../src/intervals";
 import { toolDescriptions, trendsOutput, trendsTool } from "../src/tools";
 import {
-  buildMetric, change, computeForm, direction, eftpFromActivities, extractEftp, getTrends, parseMetrics, rollingAverage, stepSeries,
+  buildMetric, change, computeForm, computeTrends, direction, eftpFromActivities, extractEftp, getTrends, parseMetrics, rollingAverage, stepSeries,
 } from "../src/trends";
 
 const NOW = new Date("2026-06-15T12:00:00Z");
@@ -374,5 +374,38 @@ describe("eftp from activities", () => {
       new Response(JSON.stringify(url.includes("/activities") ? [] : records())), null);
     expect(t.metrics.eftp!.current).toBe(250);
     expect(t.metrics.eftp!.source).toMatch(/FALLBACK/);
+  });
+});
+
+describe("steps exclude today (a partial count)", () => {
+  // 50 days of steps ending today: 8000 every completed day, but only 100 so far today.
+  const dates = Array.from({ length: 50 }, (_, i) => shiftDate("2026-06-15", i - 49));
+  const steps = dates.map((_, i) => (i === 49 ? 100 : 8000));
+
+  it("today stays in the series but not in rolling7, avg7 or the changes", () => {
+    const m = buildMetric("steps", dates, steps, 7, true);
+    expect(m.series[m.series.length - 1]).toEqual({ date: "2026-06-15", value: 100 });
+    expect(m.current).toBe(100);
+    expect(m.avg7).toBe(8000);
+    expect(m.rolling7![m.rolling7!.length - 1].value).toBeNull();
+    expect(m.rolling7![m.rolling7!.length - 2].value).toBe(8000);
+    expect(m.change7d).toBe(0);
+    expect(m.change28d).toBe(0);
+    expect(m.change28d_basis!.now_to).toBe("2026-06-14");
+    expect(m.direction).toBe("flat");
+  });
+  it("without the exclusion the partial count drags the average down (the old behaviour)", () => {
+    expect(buildMetric("steps", dates, steps, 7).avg7).toBeLessThan(7000);
+  });
+  it("computeTrends excludes today for steps only; other metrics still use today", () => {
+    const recs = dates.map((id, i) => ({ id, steps: steps[i], restingHR: i === 49 ? 80 : 50 }));
+    const t = computeTrends(recs, 30, ["steps", "restingHR"], NOW, undefined, "percent", null);
+    expect(t.metrics.steps!.avg7).toBe(8000);
+    expect(t.metrics.steps!.series.at(-1)!.value).toBe(100);
+    expect(t.metrics.restingHR!.rolling7!.at(-1)!.value).not.toBeNull();
+    expect(t.metrics.restingHR!.avg7).toBeGreaterThan(50);
+  });
+  it("the tool description documents the exclusion", () => {
+    expect(toolDescriptions.get_trends).toContain("steps EXCLUDES TODAY");
   });
 });

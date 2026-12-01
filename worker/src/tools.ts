@@ -26,7 +26,9 @@ const GLOSSARY =
   "Form = CTL - ATL (negative means tired, positive means fresh). " +
   "rampRate = how fast CTL is rising or falling (CTL points per week). " +
   "hrZoneTimes = seconds spent in each heart-rate zone, Zone 1 first. " +
-  "hrLoad = heart-rate based training load of one activity.";
+  "trainingLoad = the activity's training load (icu_training_load) that feeds CTL/ATL: power-based when the activity has power, otherwise heart-rate based. " +
+  "hrLoad = heart-rate load only (can differ a lot from trainingLoad on a power ride). " +
+  "avgPower and normalisedPower in W (watts), only on activities with power.";
 
 // Fields may be missing in intervals.icu data. Tool output leaves empty fields out entirely
 // (see stripEmpty in clean.ts), so they are optional here, never null.
@@ -41,7 +43,10 @@ const activitySchema = z.object({
   movingTimeSecs: num.describe("seconds"),
   distanceMetres: num.describe("metres"),
   avgHR: num.describe("bpm"),
-  hrLoad: num,
+  trainingLoad: num.describe("icu_training_load: the load that feeds CTL/ATL (power-based when power exists, else HR-based)"),
+  hrLoad: num.describe("heart-rate load only; not what feeds CTL/ATL on a power ride"),
+  avgPower: num.describe("W, average power (icu_average_watts)"),
+  normalisedPower: num.describe("W, normalised power (icu_weighted_avg_watts)"),
   eftp: num.describe("W"),
   calories: num.describe("kcal"),
   elevationGain: num.describe("metres"),
@@ -54,6 +59,9 @@ const baselineFields = {
   days: z.number().optional().describe("Days of data in the 60-day window"),
   mean: num.describe("60-day mean; omitted if too little data"),
   today: num.describe("Today's record only (this is last night's reading: overnight values are stored on the wake-up date). Omitted if today has none"),
+  status: z.enum(["recorded", "pending", "not_recorded"]).describe(
+    "recorded = today's record has it; pending = missing but before 10:00 local time (probably not synced yet, check again later); not_recorded = missing from 10:00 on (watch not worn or sync failed)",
+  ),
   recorded_today: z.boolean().describe("false = nothing recorded today (e.g. watch not worn), so the flag that needs it is unknown"),
   last_known: z.object({ value: z.number(), date: z.string() }).optional().describe(
     "Most recent reading in the last 14 days and its date (YYYY-MM-DD). The reading belongs to the night before that date. Context only: never feeds the flags",
@@ -63,7 +71,8 @@ const baselineFields = {
 };
 const readinessSchema = z.object({
   status: z.enum(["green", "amber", "red"]).describe("green = no flags; amber = 1 flag; red = 2+ flags or form_high_risk. Known flags only"),
-  unknown_flags: z.number().describe("How many of the 4 flags could not be worked out (missing data)"),
+  unknown_flags: z.number().describe("How many of the 4 flags could not be worked out and are NOT pending: overnight values not recorded (from 10:00 local) plus other missing data. Excludes pending_flags"),
+  pending_flags: z.number().describe("How many of the 4 flags are unknown only because sleep, HRV or resting HR has not synced yet (before 10:00 local). Expected to fill in; not counted in unknown_flags"),
   summary: z.string(),
   flags: z.object({
     hrv_low: flag.describe("Today's HRV is below the normal range (mean - 1 SD)"),
@@ -84,6 +93,9 @@ const readinessSchema = z.object({
   sleep: z.object({
     last_night_hours: num.describe("Hours slept last night, from today's wellness record only. Omitted if not recorded"),
     date: z.string().optional().describe("Wellness day the sleep came from (today), when recorded"),
+    status: z.enum(["recorded", "pending", "not_recorded"]).describe(
+      "recorded = sleep is on today's record; pending = missing but before 10:00 local time (probably not synced yet); not_recorded = missing from 10:00 on",
+    ),
     recorded_last_night: z.boolean().describe("false = no sleep recorded for last night (e.g. watch not worn)"),
     last_known: z.object({ hours: z.number(), date: z.string() }).optional().describe(
       "Most recent sleep in the last 14 days; it is the night before `date`. Context only: never feeds short_sleep",
@@ -140,10 +152,15 @@ export const snapshotOutput = {
     weight: num.describe("kg"),
     restingHR: num.describe("bpm"),
     hrv: num.describe("ms"),
-    steps: num,
+    steps: num.describe("steps SO FAR TODAY (a running count, not a daily total; see steps_display)"),
+    steps_as_of: z.string().optional().describe("When today's wellness record, and so the steps count, was last updated (local time)"),
+    steps_yesterday: z.object({ value: z.number(), date: z.string() }).optional().describe("Yesterday's full step total, with its date"),
+    steps_display: z.enum(["today", "yesterday"]).describe(
+      "Which steps figure to headline: 'yesterday' (steps_yesterday) before 12:00 Europe/London, 'today' (steps) from 12:00. Both values are always returned",
+    ),
     sleepSecs: num.describe("seconds"),
   }).optional().describe(
-    "Omitted if there is no wellness data. restingHR, hrv, sleepSecs and steps are TODAY's record only (sleep, HRV and resting HR on a date belong to the night before that date); " +
+    "Omitted if there is no wellness data. restingHR, hrv, sleepSecs and steps are TODAY's record only (sleep, HRV and resting HR on a date belong to the night before that date); `steps` is steps so far today (partial until the day ends): headline `steps_yesterday` while `steps_display` is 'yesterday' (before 12:00 Europe/London), `steps` from midday; `steps_as_of` says when the count was last updated; " +
     "if today has none, the value is missing: nothing was recorded. Weight falls back to the most recent in 14 days (see wellness_dates)",
   ),
   wellness_dates: z.record(z.string(), z.string()).optional().describe(
@@ -219,7 +236,7 @@ export const listInput = {
 const point = z.object({ date: z.string(), value: z.number().optional() });
 const metricTrend = z.object({
   series: z.array(point).describe("Daily values, oldest first; a day with no data has no `value`"),
-  rolling7: z.array(point).optional().describe("7-day rolling average (only weight, hrv, restingHR, sleepSecs, steps)"),
+  rolling7: z.array(point).optional().describe("7-day rolling average (only weight, hrv, restingHR, sleepSecs, steps; for steps today's point is null because today is excluded)"),
   current: z.number().optional().describe("Latest value; omitted if no data"),
   avg7: z.number().optional().describe("Latest 7-day average"),
   change7d: z.number().optional().describe("Change over 7 days, same unit as the metric"),
@@ -292,7 +309,7 @@ export const powerCurveInput = {
   windows: z.array(z.number().int().min(1).max(MAX_WINDOW_DAYS)).max(MAX_WINDOWS).optional()
     .describe(`Windows in days, each ending today (default ${DEFAULT_WINDOWS.join(", ")}; max ${MAX_WINDOW_DAYS} days)`),
   durations: z.array(z.number().int().min(1).max(MAX_DURATION_SECS)).max(MAX_DURATIONS).optional()
-    .describe(`Effort lengths in seconds (default ${DEFAULT_DURATIONS.join(", ")} = 5 s, 1, 5, 20, 60 min)`),
+    .describe(`Effort lengths in seconds (default ${DEFAULT_DURATIONS.join(", ")} = 5 s, 1, 3, 5, 10, 20, 60 min)`),
 };
 export const powerCurveOutput = {
   as_of: AS_OF,
@@ -351,12 +368,12 @@ export const toolDescriptions = {
     "Errors: window outside the ride, end not after start, or shorter than 60 s. Cached for 1 hour. " + GLOSSARY,
   get_power_curve:
     `Best power (watts) for each window in days (default ${DEFAULT_WINDOWS.join(" and ")}, each ending today, Europe/London dates) at each duration ` +
-    `(default 5 s, 1, 5, 20 and 60 min), with the local date and activity id where each best was set. Use get_activity with that id for detail. ` +
+    `(default 5 s, 1, 3, 5, 10, 20 and 60 min), with the local date and activity id where each best was set. Use get_activity with that id for detail. ` +
     "INDOOR ONLY by rule: only non-duplicate rides with real power count (a watts stream or device_watts true), because the athlete has no outdoor power meter; " +
     "type and trainer are never used. A duration with no data is left out of bests. `source` says which data path was used; excluded_efforts counts bests set by a duplicate or a ride without power. " +
     "Cached for 1 hour. " + GLOSSARY,
   get_snapshot:
-    "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep). Sleep, HRV and resting HR stored on a date belong to the night BEFORE that date, so `wellness` holds TODAY's record only: if the athlete did not wear the watch, those values are missing and must NOT be reported as last night. Weight falls back to the most recent in 14 days (wellness_dates.weight says which day). `wellness_last_known` gives the latest hrv / restingHR / sleepSecs / steps with their dates, as context only (never as last night, never feeding the flags). " +
+    "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep). Sleep, HRV and resting HR stored on a date belong to the night BEFORE that date, so `wellness` holds TODAY's record only: if the athlete did not wear the watch, those values are missing and must NOT be reported as last night. Weight falls back to the most recent in 14 days (wellness_dates.weight says which day). `wellness.steps` is steps SO FAR today (not a daily total) with `steps_as_of` (when it was updated); `wellness.steps_yesterday` is yesterday's full total with its date; `wellness.steps_display` is \"yesterday\" before 12:00 Europe/London and \"today\" from 12:00, so quote the figure it names (and say which it is). `wellness_last_known` gives the latest hrv / restingHR / sleepSecs / steps with their dates, as context only (never as last night, never feeding the flags). " +
     "and the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
     "sync_source says whether each is a real sync time or a proxy). Every tool response has as_of (local time). " +
     "Probable duplicate activities (e.g. a HealthFit copy of a Zwift or Garmin ride) are left out of recentActivities and listed in " +
@@ -371,7 +388,9 @@ export const toolDescriptions = {
     "readiness.form has value (CTL - ATL), percent, zone (transition >+20, fresh +5..+20, grey -10..+5, optimal -30..-10, high_risk <-30) and mode (percent or absolute). " +
     "hrv.recorded_today / restingHR.recorded_today / sleep.recorded_last_night say whether last night was recorded; hrv.last_known, restingHR.last_known and sleep.last_known give older readings with dates, as context only. " +
     "Red = 2+ flags or form_high_risk; amber = 1 flag; green = none. A flag that is missing from the output is UNKNOWN (no data, e.g. watch not worn), not false; " +
-    "unknown_flags counts them, so say when the status rests on incomplete data. " + GLOSSARY,
+    "unknown_flags counts them, so say when the status rests on incomplete data. " +
+    "Overnight metrics (sleep, HRV, resting HR) are stored on the wake-up date and usually sync by about 10am local time: hrv.status / restingHR.status / sleep.status is recorded, pending (missing before 10:00 local: probably not synced yet, say 'pending' and suggest checking later, do NOT call it a missed night) or not_recorded (missing from 10:00 on). " +
+    "pending_flags counts flags unknown only because of pending values; unknown_flags excludes them. Pending and unknown flags never count towards the status, so a GREEN with pending flags can still change once they sync. " + GLOSSARY,
   get_activity:
     'One activity in detail: id (or "latest" = newest non-duplicate activity of the last 14 days). detail "summary" (default) or "full" (the raw intervals.icu record). ' +
     "Summary fields: name, type, start_local, moving_time_secs, distance_metres, elevation_metres; avg_power_w, normalised_power_w, " +
@@ -416,6 +435,7 @@ export const toolDescriptions = {
     "now = mean of the days with data in the last 7 days (last 14 if none); then = mean of the days with data in a 7-day window centred 28 days ago (widened to +-7 days, then up to 42 days back if empty; for change7d a window of 4 to 6 days just before the last 7 days). " +
     "change28d_basis gives the dates and the number of values behind each side (now_from, now_to, now_n, then_from, then_to, then_n); low_data: true means either side has fewer than 3 values, so say the change is only indicative. " +
     "If either side has no data within those limits, the change and direction are omitted. avg7 and rolling7 are unchanged (need 4 of 7 days). " +
+    "steps EXCLUDES TODAY from rolling7, avg7, change7d and change28d, because today's count is still partial; today's raw value stays in `series` (and `current`). " +
     "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " + GLOSSARY,
 };
 
@@ -467,7 +487,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
     return ok(env, now, {
       ...snapshot,
       // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
-      ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays),
+      ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, env.TIMEZONE || undefined),
       readiness,
       settings: settingsFromActivities(rawActivities),
       recentActivities: kept.map(toolActivity),
