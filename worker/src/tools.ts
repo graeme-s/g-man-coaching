@@ -53,8 +53,11 @@ const formZoneSchema = z.enum(["transition", "fresh", "grey", "optimal", "high_r
 const baselineFields = {
   days: z.number().optional().describe("Days of data in the 60-day window"),
   mean: num.describe("60-day mean; omitted if too little data"),
-  today: num.describe("Today's value; if today's record has none yet (early morning), yesterday's: see `date`"),
-  date: z.string().optional().describe("Day `today` really came from (YYYY-MM-DD)"),
+  today: num.describe("Today's record only (this is last night's reading: overnight values are stored on the wake-up date). Omitted if today has none"),
+  recorded_today: z.boolean().describe("false = nothing recorded today (e.g. watch not worn), so the flag that needs it is unknown"),
+  last_known: z.object({ value: z.number(), date: z.string() }).optional().describe(
+    "Most recent reading in the last 14 days and its date (YYYY-MM-DD). The reading belongs to the night before that date. Context only: never feeds the flags",
+  ),
   avg7: num.describe("7-day average"),
   reason: z.string().optional().describe("Why there is no baseline"),
 };
@@ -64,8 +67,8 @@ const readinessSchema = z.object({
   summary: z.string(),
   flags: z.object({
     hrv_low: flag.describe("Today's HRV is below the normal range (mean - 1 SD)"),
-    rhr_up: flag.describe("Resting HR 5+ bpm above the 60-day mean on today AND yesterday"),
-    short_sleep: flag.describe("Last night under 6 h"),
+    rhr_up: flag.describe("Resting HR 5+ bpm above the 60-day mean on today AND yesterday. Unknown if today has no resting HR"),
+    short_sleep: flag.describe("Last night under 6 h (today's record). Unknown if no sleep was recorded"),
     form_high_risk: flag.describe("Form zone is high_risk: form below -30, as a % of CTL in percent mode (default) or in points in absolute mode (see readiness.form.mode)"),
   }).optional().describe("A flag that is OMITTED is unknown (data missing), not false; omitted entirely if all four are unknown"),
   hrv: z.object({
@@ -76,11 +79,15 @@ const readinessSchema = z.object({
   }).optional(),
   restingHR: z.object({
     ...baselineFields,
-    dates: z.array(z.string()).optional().describe("The two days rhr_up looked at: today and yesterday, or yesterday and the day before if today has no value yet"),
+    dates: z.array(z.string()).optional().describe("The two days rhr_up looks at: yesterday and today"),
   }).optional(),
   sleep: z.object({
-    last_night_hours: num.describe("Hours, from today's wellness record, else yesterday's"),
-    date: z.string().optional().describe("Wellness day the sleep came from (YYYY-MM-DD)"),
+    last_night_hours: num.describe("Hours slept last night, from today's wellness record only. Omitted if not recorded"),
+    date: z.string().optional().describe("Wellness day the sleep came from (today), when recorded"),
+    recorded_last_night: z.boolean().describe("false = no sleep recorded for last night (e.g. watch not worn)"),
+    last_known: z.object({ hours: z.number(), date: z.string() }).optional().describe(
+      "Most recent sleep in the last 14 days; it is the night before `date`. Context only: never feeds short_sleep",
+    ),
   }).optional(),
   form: z.object({
     value: num.describe("CTL - ATL (absolute points)"),
@@ -136,10 +143,15 @@ export const snapshotOutput = {
     steps: num,
     sleepSecs: num.describe("seconds"),
   }).optional().describe(
-    "Omitted if there is no wellness data. Each value is today's, or yesterday's if today's record has none yet (early morning); see wellness_dates",
+    "Omitted if there is no wellness data. restingHR, hrv, sleepSecs and steps are TODAY's record only (sleep, HRV and resting HR on a date belong to the night before that date); " +
+    "if today has none, the value is missing: nothing was recorded. Weight falls back to the most recent in 14 days (see wellness_dates)",
   ),
   wellness_dates: z.record(z.string(), z.string()).optional().describe(
-    "Which day each wellness value came from, e.g. {hrv: '2026-11-30'}. Only today or yesterday (weight may be older: it changes slowly)",
+    "Day the weight came from, e.g. {weight: '2026-11-30'} (weight falls back to the most recent in 14 days: it changes slowly)",
+  ),
+  wellness_last_known: z.record(z.string(), z.object({ value: z.number(), date: z.string() })).optional().describe(
+    "Context only: the most recent hrv, restingHR, sleepSecs and steps within the last 14 days, each with its record date (sleep, HRV and resting HR on a date belong to the night before it). " +
+    "Never use these as last night's values and they never feed readiness",
   ),
   fitness: z.object({
     ctl: num.describe("fitness"),
@@ -344,7 +356,7 @@ export const toolDescriptions = {
     "type and trainer are never used. A duration with no data is left out of bests. `source` says which data path was used; excluded_efforts counts bests set by a duplicate or a ride without power. " +
     "Cached for 1 hour. " + GLOSSARY,
   get_snapshot:
-    "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep; each is today's value, or yesterday's if today's record has none yet, early in the morning; wellness_dates says which day each came from) " +
+    "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep). Sleep, HRV and resting HR stored on a date belong to the night BEFORE that date, so `wellness` holds TODAY's record only: if the athlete did not wear the watch, those values are missing and must NOT be reported as last night. Weight falls back to the most recent in 14 days (wellness_dates.weight says which day). `wellness_last_known` gives the latest hrv / restingHR / sleepSecs / steps with their dates, as context only (never as last night, never feeding the flags). " +
     "and the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
     "sync_source says whether each is a real sync time or a proxy). Every tool response has as_of (local time). " +
     "Probable duplicate activities (e.g. a HealthFit copy of a Zwift or Garmin ride) are left out of recentActivities and listed in " +
@@ -354,10 +366,11 @@ export const toolDescriptions = {
     "`settings` = FTP, LTHR, max HR, resting HR, HR zones (bpm) and power zones (% of FTP and watts) per sport (VirtualRide, Ride, Run), plus current weight; " +
     "they come from the latest non-duplicate activity of each sport in the last 14 days, so a sport with no recent activity is listed in settings.missing_sports. " +
     "`readiness` is the green/amber/red answer to 'does a test or hard session go ahead today?': USE IT whenever deciding that. " +
-    "It compares today's HRV and resting HR with 60-day baselines (hrv normal range = mean +/- 1 SD) and raises flags: " +
+    "It compares today's (last night's) HRV and resting HR with 60-day baselines (hrv normal range = mean +/- 1 SD) and raises flags: " +
     "hrv_low, rhr_up (5+ bpm above baseline two days running), short_sleep (under 6 h last night), form_high_risk (form zone is high_risk: form below -30 as a PERCENTAGE OF CTL by default, i.e. (CTL - ATL) / CTL below -30%; or below -30 points if the worker is set to absolute mode). " +
     "readiness.form has value (CTL - ATL), percent, zone (transition >+20, fresh +5..+20, grey -10..+5, optimal -30..-10, high_risk <-30) and mode (percent or absolute). " +
-    "Red = 2+ flags or form_high_risk; amber = 1 flag; green = none. A flag that is missing from the output is UNKNOWN (no data), not false; " +
+    "hrv.recorded_today / restingHR.recorded_today / sleep.recorded_last_night say whether last night was recorded; hrv.last_known, restingHR.last_known and sleep.last_known give older readings with dates, as context only. " +
+    "Red = 2+ flags or form_high_risk; amber = 1 flag; green = none. A flag that is missing from the output is UNKNOWN (no data, e.g. watch not worn), not false; " +
     "unknown_flags counts them, so say when the status rests on incomplete data. " + GLOSSARY,
   get_activity:
     'One activity in detail: id (or "latest" = newest non-duplicate activity of the last 14 days). detail "summary" (default) or "full" (the raw intervals.icu record). ' +

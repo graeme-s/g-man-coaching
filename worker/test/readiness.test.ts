@@ -54,25 +54,27 @@ describe("hrv_low", () => {
     expect(flags(make({ 0: { hrv: 58 } })).hrv_low).toBe(false);
     expect(flags(make({ 0: { hrv: 70 } })).hrv_low).toBe(false);
   });
-  it("is null when neither today nor yesterday has HRV", () => {
+  it("is null when today has no HRV, even if yesterday does", () => {
+    expect(flags(make({ 0: { hrv: null }, 1: { hrv: 30 } })).hrv_low).toBeNull();
     expect(flags(make({ 0: { hrv: null }, 1: { hrv: null } })).hrv_low).toBeNull();
   });
   it("uses today's HRV when present, and says so", () => {
     const r = computeReadiness(make({ 0: { hrv: 70 }, 1: { hrv: 30 } }), TODAY);
     expect(r.flags.hrv_low).toBe(false);
     expect(r.hrv.today).toBe(70);
-    expect(r.hrv.date).toBe(TODAY);
+    expect(r.hrv.recorded_today).toBe(true);
+    expect(r.hrv.last_known).toEqual({ value: 70, date: TODAY });
   });
-  it("falls back to yesterday's HRV when today has none (early morning), and says which date", () => {
+  it("with today missing: no current value, yesterday only as last_known", () => {
     const r = computeReadiness(make({ 0: { hrv: null }, 1: { hrv: 30 } }), TODAY);
-    expect(r.flags.hrv_low).toBe(true);
-    expect(r.hrv.today).toBe(30);
-    expect(r.hrv.date).toBe(day(1));
+    expect(r.hrv.today).toBeNull();
+    expect(r.hrv.recorded_today).toBe(false);
+    expect(r.hrv.last_known).toEqual({ value: 30, date: day(1) });
   });
-  it("never looks further back than yesterday", () => {
-    const r = computeReadiness(make({ 0: { hrv: null }, 1: { hrv: null }, 2: { hrv: 30 } }), TODAY);
-    expect(r.flags.hrv_low).toBeNull();
-    expect(r.hrv.date).toBeUndefined();
+  it("last_known looks back 14 days, not further", () => {
+    const miss = (upTo: number) => Object.fromEntries(Array.from({ length: upTo + 1 }, (_, n) => [n, { hrv: null }]));
+    expect(computeReadiness(make({ ...miss(12), 13: { hrv: 40 } }), TODAY).hrv.last_known).toEqual({ value: 40, date: day(13) });
+    expect(computeReadiness(make({ ...miss(13), 14: { hrv: 40 } }), TODAY).hrv.last_known).toBeUndefined();
   });
   it("uses the fallback HRV field names", () => {
     const days = make({}, { hrv: undefined, hrv4TrainingHRV: 60 });
@@ -103,12 +105,12 @@ describe("rhr_up", () => {
     expect(flags(make({ 0: { restingHR: 50 }, 1: { restingHR: null } })).rhr_up).toBe(false);
     expect(flags(make({ 0: { restingHR: null }, 1: { restingHR: null }, 2: { restingHR: null } })).rhr_up).toBeNull();
   });
-  it("with today missing, uses yesterday and the day before", () => {
-    const over = (a: number, b: number) => make({ 0: { restingHR: null }, 1: { restingHR: a }, 2: { restingHR: b }, 3: { restingHR: 45 }, 4: { restingHR: 45 } });
-    const hi = computeReadiness(over(70, 70), TODAY);
-    expect(hi.flags.rhr_up).toBe(true);
-    expect(hi.restingHR.dates).toEqual([day(2), day(1)]);
-    expect(computeReadiness(over(70, 50), TODAY).flags.rhr_up).toBe(false);
+  it("with today missing it is unknown (never shifts to yesterday + the day before)", () => {
+    const r = computeReadiness(make({ 0: { restingHR: null }, 1: { restingHR: 70 }, 2: { restingHR: 70 }, 3: { restingHR: 45 }, 4: { restingHR: 45 } }), TODAY);
+    expect(r.flags.rhr_up).toBeNull();
+    expect(r.restingHR.recorded_today).toBe(false);
+    expect(r.restingHR.today).toBeNull();
+    expect(r.restingHR.last_known).toEqual({ value: 70, date: day(1) });
   });
   it("with today present, reports today and yesterday as the days used", () => {
     expect(computeReadiness(make(), TODAY).restingHR.dates).toEqual([day(1), day(0)]);
@@ -125,13 +127,14 @@ describe("short_sleep", () => {
     expect(flags(make({ 0: { sleepSecs: null }, 1: { sleepSecs: null } })).short_sleep).toBeNull();
     expect(flags(make({ 0: { sleepSecs: 0 }, 1: { sleepSecs: 0 } })).short_sleep).toBeNull();
   });
-  it("falls back to yesterday's sleep when today's is missing or 0, and says which date", () => {
+  it("with today missing or 0, sleep is unknown and yesterday is only last_known", () => {
     for (const today of [null, 0]) {
       const r = computeReadiness(make({ 0: { sleepSecs: today }, 1: { sleepSecs: 5 * 3600 } }), TODAY);
-      expect(r.flags.short_sleep).toBe(true);
-      expect(r.sleep).toEqual({ last_night_hours: 5, date: day(1) });
+      expect(r.flags.short_sleep).toBeNull();
+      expect(r.sleep).toEqual({ last_night_hours: null, date: null, recorded_last_night: false, last_known: { hours: 5, date: day(1) } });
     }
-    expect(computeReadiness(make({ 0: { sleepSecs: 8 * 3600 }, 1: { sleepSecs: 5 * 3600 } }), TODAY).sleep.date).toBe(TODAY);
+    const ok = computeReadiness(make({ 0: { sleepSecs: 8 * 3600 }, 1: { sleepSecs: 5 * 3600 } }), TODAY);
+    expect(ok.sleep).toMatchObject({ date: TODAY, recorded_last_night: true, last_known: { hours: 8, date: TODAY } });
   });
   it("reports last night's hours", () => {
     expect(computeReadiness(make({ 0: { sleepSecs: 5.5 * 3600 } }), TODAY).sleep.last_night_hours).toBe(5.5);
@@ -252,5 +255,24 @@ describe("get_snapshot readiness", () => {
     expect(r.flags).toEqual({ rhr_up: false, short_sleep: true, form_high_risk: false });
     expect(r.unknown_flags).toBe(1);
     expect(r.hrv.mean).toBeGreaterThan(0);
+  });
+});
+
+describe("nothing recorded last night", () => {
+  const empty = () => make({ 0: { hrv: null, restingHR: null, sleepSecs: null } });
+  it("leaves the overnight flags unknown, counts them, and keeps last_known", () => {
+    const r = computeReadiness(empty(), TODAY);
+    expect(r.flags).toEqual({ hrv_low: null, rhr_up: null, short_sleep: null, form_high_risk: false });
+    expect(r.unknown_flags).toBe(3);
+    expect(r.status).toBe("green");
+    expect(r.hrv.last_known?.date).toBe(day(1));
+    expect(r.sleep.last_known?.date).toBe(day(1));
+  });
+  it("words the summary from the unknown flags", () => {
+    expect(computeReadiness(empty(), TODAY).summary)
+      .toBe("GREEN: no flags raised; 3 of 4 flags unknown (no HRV, resting HR or sleep recorded last night).");
+    expect(computeReadiness(make({ 0: { hrv: null, sleepSecs: null } }), TODAY).summary)
+      .toBe("GREEN: no flags raised; 2 of 4 flags unknown (no HRV or sleep recorded last night).");
+    expect(computeReadiness(make(), TODAY).summary).toBe("GREEN: no flags raised.");
   });
 });
