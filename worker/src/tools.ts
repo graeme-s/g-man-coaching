@@ -59,6 +59,9 @@ const baselineFields = {
   days: z.number().optional().describe("Days of data in the 60-day window"),
   mean: num.describe("60-day mean; omitted if too little data"),
   today: num.describe("Today's record only (this is last night's reading: overnight values are stored on the wake-up date). Omitted if today has none"),
+  status: z.enum(["recorded", "pending", "not_recorded"]).describe(
+    "recorded = today's record has it; pending = missing but before 10:00 local time (probably not synced yet, check again later); not_recorded = missing from 10:00 on (watch not worn or sync failed)",
+  ),
   recorded_today: z.boolean().describe("false = nothing recorded today (e.g. watch not worn), so the flag that needs it is unknown"),
   last_known: z.object({ value: z.number(), date: z.string() }).optional().describe(
     "Most recent reading in the last 14 days and its date (YYYY-MM-DD). The reading belongs to the night before that date. Context only: never feeds the flags",
@@ -68,7 +71,8 @@ const baselineFields = {
 };
 const readinessSchema = z.object({
   status: z.enum(["green", "amber", "red"]).describe("green = no flags; amber = 1 flag; red = 2+ flags or form_high_risk. Known flags only"),
-  unknown_flags: z.number().describe("How many of the 4 flags could not be worked out (missing data)"),
+  unknown_flags: z.number().describe("How many of the 4 flags could not be worked out and are NOT pending: overnight values not recorded (from 10:00 local) plus other missing data. Excludes pending_flags"),
+  pending_flags: z.number().describe("How many of the 4 flags are unknown only because sleep, HRV or resting HR has not synced yet (before 10:00 local). Expected to fill in; not counted in unknown_flags"),
   summary: z.string(),
   flags: z.object({
     hrv_low: flag.describe("Today's HRV is below the normal range (mean - 1 SD)"),
@@ -89,6 +93,9 @@ const readinessSchema = z.object({
   sleep: z.object({
     last_night_hours: num.describe("Hours slept last night, from today's wellness record only. Omitted if not recorded"),
     date: z.string().optional().describe("Wellness day the sleep came from (today), when recorded"),
+    status: z.enum(["recorded", "pending", "not_recorded"]).describe(
+      "recorded = sleep is on today's record; pending = missing but before 10:00 local time (probably not synced yet); not_recorded = missing from 10:00 on",
+    ),
     recorded_last_night: z.boolean().describe("false = no sleep recorded for last night (e.g. watch not worn)"),
     last_known: z.object({ hours: z.number(), date: z.string() }).optional().describe(
       "Most recent sleep in the last 14 days; it is the night before `date`. Context only: never feeds short_sleep",
@@ -381,7 +388,9 @@ export const toolDescriptions = {
     "readiness.form has value (CTL - ATL), percent, zone (transition >+20, fresh +5..+20, grey -10..+5, optimal -30..-10, high_risk <-30) and mode (percent or absolute). " +
     "hrv.recorded_today / restingHR.recorded_today / sleep.recorded_last_night say whether last night was recorded; hrv.last_known, restingHR.last_known and sleep.last_known give older readings with dates, as context only. " +
     "Red = 2+ flags or form_high_risk; amber = 1 flag; green = none. A flag that is missing from the output is UNKNOWN (no data, e.g. watch not worn), not false; " +
-    "unknown_flags counts them, so say when the status rests on incomplete data. " + GLOSSARY,
+    "unknown_flags counts them, so say when the status rests on incomplete data. " +
+    "Overnight metrics (sleep, HRV, resting HR) are stored on the wake-up date and usually sync by about 10am local time: hrv.status / restingHR.status / sleep.status is recorded, pending (missing before 10:00 local: probably not synced yet, say 'pending' and suggest checking later, do NOT call it a missed night) or not_recorded (missing from 10:00 on). " +
+    "pending_flags counts flags unknown only because of pending values; unknown_flags excludes them. Pending and unknown flags never count towards the status, so a GREEN with pending flags can still change once they sync. " + GLOSSARY,
   get_activity:
     'One activity in detail: id (or "latest" = newest non-duplicate activity of the last 14 days). detail "summary" (default) or "full" (the raw intervals.icu record). ' +
     "Summary fields: name, type, start_local, moving_time_secs, distance_metres, elevation_metres; avg_power_w, normalised_power_w, " +

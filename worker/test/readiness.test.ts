@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeReadiness, getReadiness } from "../src/readiness";
+import { OVERNIGHT_PENDING_UNTIL, computeReadiness, getReadiness, overnightPending } from "../src/readiness";
 import { shiftDate } from "../src/intervals";
 import { snapshotTool } from "../src/tools";
 
@@ -131,7 +131,7 @@ describe("short_sleep", () => {
     for (const today of [null, 0]) {
       const r = computeReadiness(make({ 0: { sleepSecs: today }, 1: { sleepSecs: 5 * 3600 } }), TODAY);
       expect(r.flags.short_sleep).toBeNull();
-      expect(r.sleep).toEqual({ last_night_hours: null, date: null, recorded_last_night: false, last_known: { hours: 5, date: day(1) } });
+      expect(r.sleep).toEqual({ last_night_hours: null, date: null, status: "not_recorded", recorded_last_night: false, last_known: { hours: 5, date: day(1) } });
     }
     const ok = computeReadiness(make({ 0: { sleepSecs: 8 * 3600 }, 1: { sleepSecs: 5 * 3600 } }), TODAY);
     expect(ok.sleep).toMatchObject({ date: TODAY, recorded_last_night: true, last_known: { hours: 8, date: TODAY } });
@@ -274,5 +274,96 @@ describe("nothing recorded last night", () => {
     expect(computeReadiness(make({ 0: { hrv: null, sleepSecs: null } }), TODAY).summary)
       .toBe("GREEN: no flags raised; 2 of 4 flags unknown (no HRV or sleep recorded last night).");
     expect(computeReadiness(make(), TODAY).summary).toBe("GREEN: no flags raised.");
+  });
+});
+
+// ---- Pending vs not recorded (issue #39) ----
+describe("overnight pending window", () => {
+  const envOf = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
+  const emptyNight = () => make({ 0: { hrv: null, restingHR: null, sleepSecs: null } });
+  const run = (iso: string, days: any[]) =>
+    getReadiness(envOf, new Date(iso), async () => new Response(JSON.stringify(days)));
+
+  it("OVERNIGHT_PENDING_UNTIL is 10:00", () => {
+    expect(OVERNIGHT_PENDING_UNTIL).toBe("10:00");
+  });
+  it("overnightPending switches at 10:00 local, in GMT and BST", () => {
+    expect(overnightPending(new Date("2026-12-01T09:59:00Z"))).toBe(true); // GMT: 09:59
+    expect(overnightPending(new Date("2026-12-01T10:00:00Z"))).toBe(false);
+    expect(overnightPending(new Date("2026-06-15T08:59:00Z"))).toBe(true); // BST: 09:59
+    expect(overnightPending(new Date("2026-06-15T09:00:00Z"))).toBe(false); // BST: 10:00
+  });
+  it("07:00 GMT: everything missing is pending, not unknown", async () => {
+    const r = await run("2026-12-01T07:00:00Z", make({ 0: { hrv: null, restingHR: null, sleepSecs: null } }).map((d, i, a) => ({ ...d, id: shiftDate("2026-12-01", i - 59) })));
+    expect(r.sleep.status).toBe("pending");
+    expect(r.hrv.status).toBe("pending");
+    expect(r.restingHR.status).toBe("pending");
+    expect(r.pending_flags).toBe(3);
+    expect(r.unknown_flags).toBe(0);
+    expect(r.status).toBe("green");
+    expect(r.summary).toBe("GREEN: no flags raised; HRV, resting HR and sleep pending (usually sync by 10am).");
+  });
+  it("07:00 BST (06:00 UTC): pending; 11:00 BST (10:00 UTC): not recorded", async () => {
+    const early = await run("2026-06-15T06:00:00Z", emptyNight());
+    expect([early.sleep.status, early.hrv.status, early.restingHR.status]).toEqual(["pending", "pending", "pending"]);
+    const late = await run("2026-06-15T10:00:00Z", emptyNight());
+    expect([late.sleep.status, late.hrv.status, late.restingHR.status]).toEqual(["not_recorded", "not_recorded", "not_recorded"]);
+    expect(late.pending_flags).toBe(0);
+    expect(late.unknown_flags).toBe(3);
+  });
+  it("11:00 GMT: not_recorded, unknown, with the old wording", async () => {
+    const days = make({ 0: { sleepSecs: null } }).map((d, i) => ({ ...d, id: shiftDate("2026-12-01", i - 59) }));
+    const r = await run("2026-12-01T11:00:00Z", days);
+    expect(r.sleep.status).toBe("not_recorded");
+    expect(r.pending_flags).toBe(0);
+    expect(r.unknown_flags).toBe(1);
+    expect(r.summary).toBe("GREEN: no flags raised; 1 of 4 flags unknown (no sleep recorded last night).");
+  });
+  it("recorded values are 'recorded' at any time of day", () => {
+    for (const pending of [true, false]) {
+      const r = computeReadiness(make(), TODAY, "percent", pending);
+      expect([r.sleep.status, r.hrv.status, r.restingHR.status]).toEqual(["recorded", "recorded", "recorded"]);
+      expect(r.pending_flags).toBe(0);
+    }
+  });
+  it("a sleep of 0 counts as missing (pending early)", () => {
+    expect(computeReadiness(make({ 0: { sleepSecs: 0 } }), TODAY, "percent", true).sleep.status).toBe("pending");
+  });
+  it("pending sleep with a known raised flag: status uses known flags only", () => {
+    const r = computeReadiness(make({ 0: { sleepSecs: null, hrv: 40 } }), TODAY, "percent", true);
+    expect(r.flags.hrv_low).toBe(true);
+    expect(r.status).toBe("amber");
+    expect(r.pending_flags).toBe(1);
+    expect(r.summary).toBe("AMBER: flags raised: hrv_low; sleep pending (usually syncs by 10am).");
+  });
+  it("pending and genuinely unknown together are counted separately", () => {
+    // Sleep pending; form has no CTL/ATL at all, so form_high_risk is unknown for another reason.
+    const r = computeReadiness(make({ 0: { sleepSecs: null } }, { ctl: null, atl: null }), TODAY, "percent", true);
+    expect(r.pending_flags).toBe(1);
+    expect(r.unknown_flags).toBe(1);
+    expect(r.summary).toBe("GREEN: no flags raised; sleep pending (usually syncs by 10am); 1 of 4 flags unknown (not enough other data for form_high_risk).");
+  });
+  it("early with no data at all: 3 pending + form unknown", () => {
+    const r = computeReadiness([], TODAY, "percent", true);
+    expect(r.pending_flags).toBe(3);
+    expect(r.unknown_flags).toBe(1);
+  });
+});
+
+describe("wake-date convention (CONFIRMED 1 Dec 2026)", () => {
+  it("no watch on the night of 30 Nov -> 1 Dec: 1 Dec has no sleep, the 6.1 h on 30 Nov is the night of 29 -> 30 Nov", () => {
+    const today = "2026-12-01";
+    const days: any[] = [];
+    for (let n = 59; n >= 0; n--) days.push({ id: shiftDate(today, -n), hrv: n % 2 ? 58 : 62, restingHR: 50, sleepSecs: 7 * 3600, ctl: 50, atl: 60 });
+    days[59] = { id: today, hrv: 60, restingHR: 50, ctl: 50, atl: 60 }; // 1 Dec: HRV and RHR synced at 06:57, no sleep
+    days[58] = { ...days[58], sleepSecs: 6.1 * 3600 }; // 30 Nov
+    const early = computeReadiness(days, today, "percent", true); // 07:00
+    expect(early.sleep).toEqual({ last_night_hours: null, date: null, status: "pending", recorded_last_night: false, last_known: { hours: 6.1, date: "2026-11-30" } });
+    expect(early.hrv.status).toBe("recorded");
+    expect(early.restingHR.status).toBe("recorded");
+    expect(early.flags.short_sleep).toBeNull(); // 30 Nov's 6.1 h is NOT last night's sleep
+    const late = computeReadiness(days, today, "percent", false); // 11:00
+    expect(late.sleep.status).toBe("not_recorded");
+    expect(late.sleep.last_known).toEqual({ hours: 6.1, date: "2026-11-30" }); // context only, the night of 29 -> 30 Nov
   });
 });
