@@ -54,8 +54,25 @@ describe("hrv_low", () => {
     expect(flags(make({ 0: { hrv: 58 } })).hrv_low).toBe(false);
     expect(flags(make({ 0: { hrv: 70 } })).hrv_low).toBe(false);
   });
-  it("is null when today has no HRV", () => {
-    expect(flags(make({ 0: { hrv: null } })).hrv_low).toBeNull();
+  it("is null when neither today nor yesterday has HRV", () => {
+    expect(flags(make({ 0: { hrv: null }, 1: { hrv: null } })).hrv_low).toBeNull();
+  });
+  it("uses today's HRV when present, and says so", () => {
+    const r = computeReadiness(make({ 0: { hrv: 70 }, 1: { hrv: 30 } }), TODAY);
+    expect(r.flags.hrv_low).toBe(false);
+    expect(r.hrv.today).toBe(70);
+    expect(r.hrv.date).toBe(TODAY);
+  });
+  it("falls back to yesterday's HRV when today has none (early morning), and says which date", () => {
+    const r = computeReadiness(make({ 0: { hrv: null }, 1: { hrv: 30 } }), TODAY);
+    expect(r.flags.hrv_low).toBe(true);
+    expect(r.hrv.today).toBe(30);
+    expect(r.hrv.date).toBe(day(1));
+  });
+  it("never looks further back than yesterday", () => {
+    const r = computeReadiness(make({ 0: { hrv: null }, 1: { hrv: null }, 2: { hrv: 30 } }), TODAY);
+    expect(r.flags.hrv_low).toBeNull();
+    expect(r.hrv.date).toBeUndefined();
   });
   it("uses the fallback HRV field names", () => {
     const days = make({}, { hrv: undefined, hrv4TrainingHRV: 60 });
@@ -84,7 +101,17 @@ describe("rhr_up", () => {
   it("is false when a known day is below the line, null when it cannot be known", () => {
     expect(flags(make({ 0: { restingHR: 62 }, 1: { restingHR: null } })).rhr_up).toBeNull();
     expect(flags(make({ 0: { restingHR: 50 }, 1: { restingHR: null } })).rhr_up).toBe(false);
-    expect(flags(make({ 0: { restingHR: null }, 1: { restingHR: null } })).rhr_up).toBeNull();
+    expect(flags(make({ 0: { restingHR: null }, 1: { restingHR: null }, 2: { restingHR: null } })).rhr_up).toBeNull();
+  });
+  it("with today missing, uses yesterday and the day before", () => {
+    const over = (a: number, b: number) => make({ 0: { restingHR: null }, 1: { restingHR: a }, 2: { restingHR: b }, 3: { restingHR: 45 }, 4: { restingHR: 45 } });
+    const hi = computeReadiness(over(70, 70), TODAY);
+    expect(hi.flags.rhr_up).toBe(true);
+    expect(hi.restingHR.dates).toEqual([day(2), day(1)]);
+    expect(computeReadiness(over(70, 50), TODAY).flags.rhr_up).toBe(false);
+  });
+  it("with today present, reports today and yesterday as the days used", () => {
+    expect(computeReadiness(make(), TODAY).restingHR.dates).toEqual([day(1), day(0)]);
   });
 });
 
@@ -95,8 +122,16 @@ describe("short_sleep", () => {
     expect(flags(make({ 0: { sleepSecs: 8 * 3600 } })).short_sleep).toBe(false);
   });
   it("is null when sleep is missing or 0", () => {
-    expect(flags(make({ 0: { sleepSecs: null } })).short_sleep).toBeNull();
-    expect(flags(make({ 0: { sleepSecs: 0 } })).short_sleep).toBeNull();
+    expect(flags(make({ 0: { sleepSecs: null }, 1: { sleepSecs: null } })).short_sleep).toBeNull();
+    expect(flags(make({ 0: { sleepSecs: 0 }, 1: { sleepSecs: 0 } })).short_sleep).toBeNull();
+  });
+  it("falls back to yesterday's sleep when today's is missing or 0, and says which date", () => {
+    for (const today of [null, 0]) {
+      const r = computeReadiness(make({ 0: { sleepSecs: today }, 1: { sleepSecs: 5 * 3600 } }), TODAY);
+      expect(r.flags.short_sleep).toBe(true);
+      expect(r.sleep).toEqual({ last_night_hours: 5, date: day(1) });
+    }
+    expect(computeReadiness(make({ 0: { sleepSecs: 8 * 3600 }, 1: { sleepSecs: 5 * 3600 } }), TODAY).sleep.date).toBe(TODAY);
   });
   it("reports last night's hours", () => {
     expect(computeReadiness(make({ 0: { sleepSecs: 5.5 * 3600 } }), TODAY).sleep.last_night_hours).toBe(5.5);
@@ -169,7 +204,7 @@ describe("status", () => {
     expect(r.status).toBe("red");
   });
   it("uses known flags only and counts the unknown ones", () => {
-    const r = computeReadiness(make({ 0: { ...bad.sleep, hrv: null } }), TODAY);
+    const r = computeReadiness(make({ 0: { ...bad.sleep, hrv: null }, 1: { hrv: null } }), TODAY);
     expect(r.flags.hrv_low).toBeNull();
     expect(r.unknown_flags).toBe(1);
     expect(r.status).toBe("amber");
@@ -203,7 +238,7 @@ describe("get_snapshot readiness", () => {
   it("includes readiness, with unknown flags omitted from the output", async () => {
     const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
     const now = new Date("2026-06-15T12:00:00Z");
-    const wellness = make({ 0: { sleepSecs: 5 * 3600, hrv: null } });
+    const wellness = make({ 0: { sleepSecs: 5 * 3600, hrv: null }, 1: { hrv: null } });
     const f = async (url: string) => {
       let body: any = [];
       if (url.includes("/wellness/")) body = wellness[59];

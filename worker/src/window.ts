@@ -7,14 +7,16 @@
 import { type FetchFn, type IntervalsEnv, intervalsGetRoot } from "./intervals";
 
 // ---------------------------------------------------------------------------------------------
-// ASSUMPTIONS TABLE. Nothing here has been checked against real intervals.icu data (the sandbox can't reach it).
+// FIELD TABLE. CONFIRMED by a live call (1 Dec 2026): the streams call and the single-activity endpoint /activity/{id}
+// work and returned real data; a Zwift ride's stream_types are time, watts, cadence, heartrate, distance, altitude,
+// latlng, velocity_smooth, torque. Items still marked ASSUMPTION below were not separately checked.
 // ---------------------------------------------------------------------------------------------
 export const STREAMS = {
-  // ASSUMPTION: GET /api/v1/activity/{id}/streams?types=... (API root, like get_activity) with ONE call for all four streams.
+  // CONFIRMED (worked live): GET /api/v1/activity/{id}/streams?types=... (API root, like get_activity) with ONE call for all four streams.
   path: (id: string) => `activity/${encodeURIComponent(id)}/streams?types=time,watts,heartrate,distance`,
   // ASSUMPTION: the answer is an array of { type, data: number[] }. An object keyed by type is accepted too
   // ({ watts: [...] } or { watts: { data: [...] } }).
-  // ASSUMPTION: stream names (type values) are these:
+  // CONFIRMED (stream_types of a real Zwift ride): stream names (type values) are these:
   time: "time",           // seconds from the start of the activity
   power: "watts",         // watts
   hr: "heartrate",        // bpm

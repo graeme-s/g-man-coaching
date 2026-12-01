@@ -21,10 +21,10 @@ export const SETTINGS_FIELDS = {
   maxHr: "athlete_max_hr", // CONFIRMED, bpm
   restingHr: "icu_resting_hr", // CONFIRMED, bpm
   weight: "icu_weight", // CONFIRMED, kg
-  // CONFIRMED name, bpm. ASSUMPTION: each number is the UPPER bound of its zone (zone 1 starts at 0,
-  // zone N starts where zone N-1 ends), as in the intervals.icu zone settings.
+  // CONFIRMED name and shape (real data, 1 Dec 2026), bpm: each number is the UPPER bound of its zone, e.g.
+  // [129,143,150,160,164,169,178] (zone 1 starts at 0, zone N starts where zone N-1 ends).
   hrZones: "icu_hr_zones",
-  // CONFIRMED name, % of FTP. ASSUMPTION: same upper-bound reading; a huge last value (999) means "no limit".
+  // CONFIRMED name, % of FTP: same upper-bound reading; the last value is 999, which means "no limit" (confirmed 1 Dec 2026).
   powerZones: "icu_power_zones",
 } as const;
 

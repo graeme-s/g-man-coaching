@@ -42,18 +42,26 @@ const SIMPLE_FIELDS: Array<[out: string, raw: string]> = [
 ];
 // Distance in metres. ASSUMPTION: icu_distance (as the snapshot uses), else distance.
 const DISTANCE_FIELDS = ["icu_distance", "distance"];
-// Segments. ASSUMPTION (endpoint, not confirmed): GET /activity/{id}/segments, an array of efforts
-// (or an object holding one under `efforts` / `segment_efforts`). Effort field names are guesses too.
+// Segments. CONFIRMED: the endpoint GET /activity/{id}/segments exists and gives each effort's NAME. The other effort
+// fields (time, power, HR) came back missing from the real answer, so their real names are still unknown: we try many
+// candidates, also one level down inside nested objects (see EFFORT_NESTED). For the next live test, get_activity with
+// detail "full" also returns the first 5 raw entries as `segments_raw`, which will show the real shape.
 export const SEGMENTS_PATH = (id: string | number) => `activity/${id}/segments`;
 const EFFORT_LISTS = ["efforts", "segment_efforts"];
+const EFFORT_NESTED = ["effort", "segment_effort", "stats", "segment"];
 const EFFORT_FIELDS = {
   name: ["name", "segment_name"],
-  time_secs: ["elapsed_time", "moving_time", "time"],
-  avg_watts: ["average_watts", "icu_average_watts", "avg_watts"],
-  avg_hr: ["average_heartrate", "avg_hr"],
+  time_secs: ["elapsed_time", "moving_time", "time", "duration", "secs"],
+  avg_watts: ["average_watts", "avg_watts", "watts", "icu_average_watts", "average_power"],
+  avg_hr: ["average_heartrate", "avg_hr", "heartrate", "average_hr"],
 };
+// How many raw segment entries get_activity "full" shows.
+export const SEGMENTS_RAW_LIMIT = 5;
 
 const first = (o: any, names: string[]) => names.map((n) => o?.[n]).find((v) => v !== undefined && v !== null);
+// Like `first`, but if the effort itself has none of the names, look inside its nested objects (effort, stats...).
+const firstDeep = (o: any, names: string[]) =>
+  first(o, names) ?? EFFORT_NESTED.map((k) => first(o?.[k], names)).find((v) => v !== undefined);
 
 // A race is detected by NAME: the `race` field is false even for races (coach, 30 Nov).
 export const isRaceName = (name: unknown): boolean =>
@@ -69,8 +77,19 @@ export function summariseActivity(raw: any, dup: DuplicateInfo) {
   out.start_local = raw?.start_date_local; // already the athlete's local time
   out.distance_metres = first(raw, DISTANCE_FIELDS);
   // Power zone time: icu_zone_times is [{id, secs}]. HR zone time: array of seconds, zone 1 first.
+  // CONFIRMED real ids: "Z1".."Z7" plus "SS" (sweet spot, which overlaps the zones and is NOT a zone). Zones come out as
+  // numbers 1..7; SS goes to its own field, next to the sweet spot range (% of FTP).
   if (Array.isArray(raw?.icu_zone_times)) {
-    out.power_zone_times = raw.icu_zone_times.map((z: any) => ({ zone: z?.id, secs: z?.secs }));
+    const zones: Array<{ zone: number; secs: unknown }> = [];
+    for (const z of raw.icu_zone_times) {
+      const m = /^Z?(\d+)$/i.exec(String(z?.id));
+      if (m) zones.push({ zone: Number(m[1]), secs: z?.secs });
+      else if (String(z?.id).toUpperCase() === "SS") out.sweet_spot_secs = z?.secs;
+    }
+    out.power_zone_times = zones;
+  }
+  if (raw?.icu_sweet_spot_min != null || raw?.icu_sweet_spot_max != null) {
+    out.sweet_spot_pct = { min: raw.icu_sweet_spot_min, max: raw.icu_sweet_spot_max };
   }
   out.hr_zone_times_secs = raw?.icu_hr_zone_times;
   out.source = sourceOf(raw);
@@ -80,15 +99,23 @@ export function summariseActivity(raw: any, dup: DuplicateInfo) {
   return out;
 }
 
+// The first few raw entries of a segments response, as received, so the real shape can be read. A bare array is cut to
+// SEGMENTS_RAW_LIMIT; an object holding the list under efforts / segment_efforts has that list cut; anything else is returned whole.
+export function capSegmentsRaw(data: any): unknown {
+  if (Array.isArray(data)) return data.slice(0, SEGMENTS_RAW_LIMIT);
+  const key = EFFORT_LISTS.find((k) => Array.isArray(data?.[k]));
+  return key ? { ...data, [key]: data[key].slice(0, SEGMENTS_RAW_LIMIT) } : data;
+}
+
 // Map the segments response to [{name, time_secs, avg_watts, avg_hr}].
 export function mapSegments(data: any) {
   const list = Array.isArray(data) ? data : EFFORT_LISTS.map((k) => data?.[k]).find(Array.isArray);
   if (!Array.isArray(list)) throw new Error("unexpected segments response");
   return list.map((e: any) => ({
-    name: first(e, EFFORT_FIELDS.name),
-    time_secs: first(e, EFFORT_FIELDS.time_secs),
-    avg_watts: first(e, EFFORT_FIELDS.avg_watts),
-    avg_hr: first(e, EFFORT_FIELDS.avg_hr),
+    name: firstDeep(e, EFFORT_FIELDS.name),
+    time_secs: firstDeep(e, EFFORT_FIELDS.time_secs),
+    avg_watts: firstDeep(e, EFFORT_FIELDS.avg_watts),
+    avg_hr: firstDeep(e, EFFORT_FIELDS.avg_hr),
   }));
 }
 
@@ -126,5 +153,16 @@ export async function getSegments(env: IntervalsEnv, raw: any, fetchFn?: FetchFn
     return { segments: mapSegments(await intervalsGetRoot(env, SEGMENTS_PATH(raw.id), fetchFn)) };
   } catch {
     return { segments_unavailable: true };
+  }
+}
+
+// For get_activity detail "full": the raw segments answer (first 5 entries), for diagnosing the real shape.
+// Only when the record says it has segments. A failure is reported as text, never thrown.
+export async function getSegmentsRaw(env: IntervalsEnv, raw: any, fetchFn?: FetchFn) {
+  if (raw?.has_segments !== true || raw?.id === undefined) return {};
+  try {
+    return { segments_raw: capSegmentsRaw(await intervalsGetRoot(env, SEGMENTS_PATH(raw.id), fetchFn)) };
+  } catch (err) {
+    return { segments_raw_error: (err as Error).message };
   }
 }

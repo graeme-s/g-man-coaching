@@ -2,11 +2,11 @@
 // Handlers are plain functions (env in, result out) so tests can call them without an MCP connection.
 import { z } from "zod";
 import { type FetchFn, type IntervalsEnv, getActivities, shiftDate, todayFor } from "./intervals";
-import { buildSnapshot, mapActivity, sortNewestFirst } from "./snapshot";
+import { buildSnapshot, mapActivity, sortNewestFirst, wellnessWithFallback } from "./snapshot";
 import { stripEmpty } from "./clean";
 import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
-import { getActivityData, getSegments, summariseActivity } from "./activity";
+import { getActivityData, getSegments, getSegmentsRaw, summariseActivity } from "./activity";
 import { settingsFromActivities } from "./settings";
 import { getReadiness } from "./readiness";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
@@ -53,7 +53,8 @@ const formZoneSchema = z.enum(["transition", "fresh", "grey", "optimal", "high_r
 const baselineFields = {
   days: z.number().optional().describe("Days of data in the 60-day window"),
   mean: num.describe("60-day mean; omitted if too little data"),
-  today: num,
+  today: num.describe("Today's value; if today's record has none yet (early morning), yesterday's: see `date`"),
+  date: z.string().optional().describe("Day `today` really came from (YYYY-MM-DD)"),
   avg7: num.describe("7-day average"),
   reason: z.string().optional().describe("Why there is no baseline"),
 };
@@ -73,8 +74,14 @@ const readinessSchema = z.object({
     low: num.describe("Normal range lower bound (mean - 1 SD)"),
     high: num.describe("Normal range upper bound (mean + 1 SD)"),
   }).optional(),
-  restingHR: z.object(baselineFields).optional(),
-  sleep: z.object({ last_night_hours: num.describe("Hours, from today's wellness record") }).optional(),
+  restingHR: z.object({
+    ...baselineFields,
+    dates: z.array(z.string()).optional().describe("The two days rhr_up looked at: today and yesterday, or yesterday and the day before if today has no value yet"),
+  }).optional(),
+  sleep: z.object({
+    last_night_hours: num.describe("Hours, from today's wellness record, else yesterday's"),
+    date: z.string().optional().describe("Wellness day the sleep came from (YYYY-MM-DD)"),
+  }).optional(),
   form: z.object({
     value: num.describe("CTL - ATL (absolute points)"),
     percent: num.describe("(CTL - ATL) / CTL * 100; omitted if CTL is 0 or missing"),
@@ -128,7 +135,12 @@ export const snapshotOutput = {
     hrv: num.describe("ms"),
     steps: num,
     sleepSecs: num.describe("seconds"),
-  }).optional().describe("Omitted if there is no wellness data"),
+  }).optional().describe(
+    "Omitted if there is no wellness data. Each value is today's, or yesterday's if today's record has none yet (early morning); see wellness_dates",
+  ),
+  wellness_dates: z.record(z.string(), z.string()).optional().describe(
+    "Which day each wellness value came from, e.g. {hrv: '2026-11-30'}. Only today or yesterday (weight may be older: it changes slowly)",
+  ),
   fitness: z.object({
     ctl: num.describe("fitness"),
     atl: num.describe("fatigue"),
@@ -271,6 +283,8 @@ export const powerCurveOutput = {
   source: z.string().describe("Which data path was used"),
   rides_considered: z.number().describe("Non-duplicate rides with power in the longest window"),
   excluded_efforts: z.number().optional().describe("Bests set by an activity that is a duplicate or has no power, left out"),
+  attempts: z.array(z.object({ query: z.string(), status: z.union([z.number(), z.string()]) })).optional()
+    .describe("Every power-curves request made (query string and HTTP status, 200 = worked); for diagnosing"),
 };
 
 export const windowInput = {
@@ -318,7 +332,7 @@ export const toolDescriptions = {
     "type and trainer are never used. A duration with no data is left out of bests. `source` says which data path was used; excluded_efforts counts bests set by a duplicate or a ride without power. " +
     "Cached for 1 hour. " + GLOSSARY,
   get_snapshot:
-    "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep) " +
+    "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep; each is today's value, or yesterday's if today's record has none yet, early in the morning; wellness_dates says which day each came from) " +
     "and the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
     "sync_source says whether each is a real sync time or a proxy). Every tool response has as_of (local time). " +
     "Probable duplicate activities (e.g. a HealthFit copy of a Zwift or Garmin ride) are left out of recentActivities and listed in " +
@@ -338,8 +352,8 @@ export const toolDescriptions = {
     "Summary fields: name, type, start_local, moving_time_secs, distance_metres, elevation_metres; avg_power_w, normalised_power_w, " +
     "intensity_factor_pct (IF as a PERCENTAGE, e.g. 82.5 = 0.825), variability_index, training_load, power_load, hr_load, eftp_w; avg_hr, max_hr, avg_cadence; " +
     "decoupling_pct, efficiency_factor / power_hr (power:HR), wbal_max_depletion_joules (W' max depletion), joules_above_ftp; " +
-    "power_zone_times ([{zone, secs}], indoor rides) and hr_zone_times_secs (Zone 1 first); interval_summary (detected intervals, e.g. \"2x 7m16s 251w\"); " +
-    "segments ([{name, time_secs, avg_watts, avg_hr}], only when the activity has segments; segments_unavailable is true if they could not be read); " +
+    "power_zone_times ([{zone: 1..7, secs}], indoor rides), sweet_spot_secs and sweet_spot_pct ({min, max} as % of FTP; the sweet spot overlaps the zones, so it is NOT a zone) and hr_zone_times_secs (Zone 1 first); interval_summary (detected intervals, e.g. \"2x 7m16s 251w\"); " +
+    "segments ([{name, time_secs, avg_watts, avg_hr}], only when the activity has segments; segments_unavailable is true if they could not be read; detail \"full\" adds segments_raw = the first 5 raw entries); " +
     "source (ZWIFT, Garmin, HealthFit...), is_duplicate and duplicate_of (probable duplicate, e.g. a HealthFit copy); " +
     'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged. Missing fields are left out. ' +
     GLOSSARY,
@@ -408,7 +422,7 @@ function fail(err: unknown) {
 export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
   try {
     // Readiness is one extra wellness call, fetched alongside the existing ones.
-    const [{ snapshot, rawActivities, sync }, readiness] = await Promise.all([
+    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, readiness] = await Promise.all([
       buildSnapshot(env, now, fetchFn),
       getReadiness(env, now, fetchFn),
     ]);
@@ -422,6 +436,8 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
     const duplicate_load_7d = possible_duplicates.reduce((t, d) => (d.date && d.date >= since ? t + (d.load ?? 0) : t), 0);
     return ok(env, now, {
       ...snapshot,
+      // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
+      ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays),
       readiness,
       settings: settingsFromActivities(rawActivities),
       recentActivities: kept.map(toolActivity),
@@ -449,7 +465,8 @@ export async function activityTool(
     const detail = args.detail ?? "summary";
     const found = await getActivityData(env, args.id, now, fetchFn);
     if (!found) return ok(env, now, { detail });
-    if (detail === "full") return ok(env, now, { detail, activity: localiseRawActivity(found.raw, env) });
+    // Full: the raw record, plus (when it has segments) the raw segments answer so its real shape can be seen.
+    if (detail === "full") return ok(env, now, { detail, activity: { ...localiseRawActivity(found.raw, env), ...(await getSegmentsRaw(env, found.raw, fetchFn)) } });
     const summary = summariseActivity(found.raw, found.dup);
     return ok(env, now, { detail, activity: { ...summary, ...(await getSegments(env, found.raw, fetchFn)) } });
   } catch (err) {

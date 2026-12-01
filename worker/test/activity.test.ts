@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { activityOutput, activityTool } from "../src/tools";
-import { isRaceName, summariseActivity } from "../src/activity";
+import { isRaceName, mapSegments, summariseActivity } from "../src/activity";
 
 const NOW = new Date("2026-11-30T12:00:00Z");
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
@@ -14,7 +14,7 @@ const zwift: any = {
   icu_intensity: 82.5, icu_variability_index: 1.07, icu_training_load: 70, power_load: 70, hr_load: 65,
   icu_rolling_ftp: 248, average_heartrate: 150, max_heartrate: 180, average_cadence: 90, decoupling: 2.1,
   icu_efficiency_factor: 1.5, icu_max_wbal_depletion: 12000, icu_joules_above_ftp: 20000,
-  icu_zone_times: [{ id: "Z1", secs: 600 }, { id: "Z2", secs: 3000 }], icu_hr_zone_times: [100, 200, 300],
+  icu_zone_times: [{ id: "Z1", secs: 600 }, { id: "Z2", secs: 3000 }, { id: "SS", secs: 90 }], icu_sweet_spot_min: 84, icu_sweet_spot_max: 97, icu_hr_zone_times: [100, 200, 300],
   interval_summary: ["2x 7m16s 251w"], stream_types: ["time", "watts", "latlng", "heartrate"], device_watts: true,
   has_segments: true,
 };
@@ -93,7 +93,7 @@ describe("get_activity", () => {
       avg_power_w: 220, normalised_power_w: 235, intensity_factor_pct: 82.5, variability_index: 1.07,
       training_load: 70, power_load: 70, hr_load: 65, eftp_w: 248, avg_hr: 150, max_hr: 180, avg_cadence: 90,
       decoupling_pct: 2.1, efficiency_factor: 1.5, wbal_max_depletion_joules: 12000, joules_above_ftp: 20000,
-      power_zone_times: [{ zone: "Z1", secs: 600 }, { zone: "Z2", secs: 3000 }], hr_zone_times_secs: [100, 200, 300],
+      power_zone_times: [{ zone: 1, secs: 600 }, { zone: 2, secs: 3000 }], sweet_spot_secs: 90, sweet_spot_pct: { min: 84, max: 97 }, hr_zone_times_secs: [100, 200, 300],
       interval_summary: ["2x 7m16s 251w"], source: "ZWIFT", is_race: true,
     });
   });
@@ -115,9 +115,24 @@ describe("get_activity", () => {
     expect("is_race" in a).toBe(false);
     expect(a.has_segments).toBe(true);
   });
-  it("full makes no segments call", async () => {
+  it("full also returns the raw segments (first 5 entries only) as segments_raw", async () => {
+    const many = Array.from({ length: 8 }, (_, i) => ({ name: `S${i}`, mystery: i }));
+    const f = fake({ segments: many });
+    const a = valid(await activityTool(env, { id: "i100", detail: "full" }, f.fn, NOW)).activity;
+    expect(a.segments_raw).toEqual(many.slice(0, 5));
+    expect(f.urls).toContain("https://intervals.icu/api/v1/activity/i100/segments");
+  });
+  it("full caps a segments answer that wraps its list, and reports a failure as text", async () => {
+    const wrapped = { efforts: Array.from({ length: 7 }, (_, i) => ({ name: `S${i}` })), note: "x" };
+    const a = valid(await activityTool(env, { id: "i100", detail: "full" }, fake({ segments: wrapped }).fn, NOW)).activity;
+    expect(a.segments_raw.efforts).toHaveLength(5);
+    expect(a.segments_raw.note).toBe("x");
+    const bad = valid(await activityTool(env, { id: "i100", detail: "full" }, fake({ segStatus: 500 }).fn, NOW)).activity;
+    expect(bad.segments_raw_error).toContain("500");
+  });
+  it("full makes no segments call when has_segments is not true", async () => {
     const f = fake();
-    await activityTool(env, { id: "i100", detail: "full" }, f.fn, NOW);
+    await activityTool(env, { id: "i50", detail: "full" }, f.fn, NOW);
     expect(f.urls.some((u) => u.includes("segments"))).toBe(false);
   });
 });
@@ -131,6 +146,50 @@ describe("is_race", () => {
     const s: any = summariseActivity({ name: "Zwift Racing League: Week 3", race: false }, { isDuplicate: false });
     expect(s.is_race).toBe(true);
     expect((summariseActivity({ name: "Social", race: true }, { isDuplicate: false }) as any).is_race).toBe(false);
+  });
+});
+
+describe("power zones and sweet spot", () => {
+  it("zones are numbers 1..7, SS is separate, and a record with no SS has no sweet_spot fields", () => {
+    const ids = ["Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7", "SS"].map((id, i) => ({ id, secs: i * 10 }));
+    const s: any = summariseActivity({ icu_zone_times: ids, icu_sweet_spot_min: 88, icu_sweet_spot_max: 94 }, { isDuplicate: false });
+    expect(s.power_zone_times.map((z: any) => z.zone)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(s.power_zone_times[6]).toEqual({ zone: 7, secs: 60 });
+    expect(s.sweet_spot_secs).toBe(70);
+    expect(s.sweet_spot_pct).toEqual({ min: 88, max: 94 });
+    const t: any = summariseActivity({ icu_zone_times: [{ id: "Z1", secs: 5 }] }, { isDuplicate: false });
+    expect("sweet_spot_secs" in t && t.sweet_spot_secs !== undefined).toBe(false);
+    expect(t.sweet_spot_pct).toBeUndefined();
+  });
+});
+
+describe("mapSegments candidate field names", () => {
+  it("tries the alternative names for time, power and heart rate", () => {
+    const out = mapSegments([
+      { name: "A", moving_time: 100, avg_watts: 250, heartrate: 150 },
+      { segment_name: "B", duration: 90, watts: 260, average_hr: 155 },
+      { name: "C", secs: 80, icu_average_watts: 270, avg_hr: 160 },
+      { name: "D", time: 70, average_power: 280, average_heartrate: 165 },
+    ]);
+    expect(out).toEqual([
+      { name: "A", time_secs: 100, avg_watts: 250, avg_hr: 150 },
+      { name: "B", time_secs: 90, avg_watts: 260, avg_hr: 155 },
+      { name: "C", time_secs: 80, avg_watts: 270, avg_hr: 160 },
+      { name: "D", time_secs: 70, avg_watts: 280, avg_hr: 165 },
+    ]);
+  });
+  it("looks one level down in effort / segment_effort / stats objects", () => {
+    const out = mapSegments({ segment_efforts: [
+      { name: "Loopin Lava", effort: { elapsed_time: 200, average_watts: 300 }, stats: { average_heartrate: 171 } },
+      { segment: { name: "Jarvis KOM" }, segment_effort: { moving_time: 150, avg_hr: 160 } },
+    ] });
+    expect(out).toEqual([
+      { name: "Loopin Lava", time_secs: 200, avg_watts: 300, avg_hr: 171 },
+      { name: "Jarvis KOM", time_secs: 150, avg_watts: undefined, avg_hr: 160 },
+    ]);
+  });
+  it("a top-level value wins over a nested one", () => {
+    expect(mapSegments([{ name: "X", elapsed_time: 1, effort: { elapsed_time: 2 } }])[0].time_secs).toBe(1);
   });
 });
 
