@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import worker from "../src/index";
+import { shiftDate } from "../src/intervals";
 import { toolDescriptions, trendsOutput, trendsTool } from "../src/tools";
 import {
   buildMetric, change, computeForm, direction, eftpFromActivities, extractEftp, getTrends, parseMetrics, rollingAverage, stepSeries,
@@ -28,6 +29,8 @@ function fakeFetch(body: any = records()) {
   const urls: string[] = [];
   return { urls, fn: async (url: string) => (urls.push(url), new Response(JSON.stringify(body))) };
 }
+
+const round = (n: number) => Math.round(n * 100) / 100;
 
 describe("rollingAverage", () => {
   it("averages the available values in a 7-day window", () => {
@@ -100,9 +103,12 @@ describe("buildMetric", () => {
     expect(m.rolling7![0].value).toBe(96); // mean of 100..94, valid thanks to the padding
     expect(m.current).toBe(61);
     expect(m.avg7).toBe(64);
-    expect(m.change7d).toBe(-7);
-    expect(m.change28d).toBe(-28);
+    // Noisy metric: mean of the last 7 raw days (64) minus the mean of days -31..-25 (89) / -10..-7 (69.5).
+    expect(m.change7d).toBe(-5.5);
+    expect(m.change28d).toBe(-25);
     expect(m.direction).toBe("down");
+    expect(m.change28d_basis).toEqual({ now_from: "d33", now_to: "d39", now_n: 7, then_from: "d8", then_to: "d14", then_n: 7 });
+    expect(m.low_data).toBeUndefined();
   });
   it("eftp is a step series with no rolling7", () => {
     const m = buildMetric("eftp", ["a", "b", "c", "d"], [null, 250, null, null], 0);
@@ -125,16 +131,16 @@ describe("parseMetrics", () => {
 });
 
 describe("getTrends", () => {
-  it("makes one wellness call (plus one activities call for eftp) with 7 extra days, and returns only the window", async () => {
+  it("makes one wellness call (plus one activities call for eftp) with 42 extra days, and returns only the window", async () => {
     const f = fakeFetch();
     const t = await getTrends(fakeEnv, { days: 30 }, NOW, f.fn, null);
     expect(f.urls.sort()).toEqual([
-      "https://intervals.icu/api/v1/athlete/i0/activities?oldest=2026-05-10&newest=2026-06-15",
-      "https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-05-10&newest=2026-06-15",
+      "https://intervals.icu/api/v1/athlete/i0/activities?oldest=2026-04-05&newest=2026-06-15",
+      "https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-04-05&newest=2026-06-15",
     ]);
     const noEftp = fakeFetch();
     await getTrends(fakeEnv, { days: 30, metrics: ["weight"] }, NOW, noEftp.fn, null);
-    expect(noEftp.urls).toEqual(["https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-05-10&newest=2026-06-15"]);
+    expect(noEftp.urls).toEqual(["https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-04-05&newest=2026-06-15"]);
     expect(t).toMatchObject({ days: 30, from: "2026-05-17", to: "2026-06-15" });
     expect(t.metrics.weight!.series).toHaveLength(30);
     expect(t.metrics.weight!.series.some((p) => p.value === null)).toBe(true);
@@ -241,6 +247,102 @@ describe("get_trends tool", () => {
   });
 });
 
+// 62 days ending 30 Nov, weight logged on the real gap pattern: 17-20, 24-27 and 30 Nov, nothing 28 Oct - 16 Nov.
+function weightGapSeries() {
+  const dates: string[] = [];
+  for (let i = 0; i < 62; i++) dates.push(shiftDate("2026-09-30", i)); // 30 Sep .. 30 Nov
+  const logged: Record<string, number> = {
+    "2026-11-17": 80, "2026-11-18": 80.4, "2026-11-19": 80.2, "2026-11-20": 80.6,
+    "2026-11-24": 81, "2026-11-25": 80.8, "2026-11-26": 81.2, "2026-11-27": 81, "2026-11-30": 80.5,
+    "2026-10-22": 82.6, "2026-10-24": 82.4, // older data, 37-39 days back (the only data in reach)
+  };
+  return { dates, raw: dates.map((d) => logged[d] ?? null) };
+}
+
+describe("change of noisy metrics from the available days", () => {
+  it("weight with gaps: change28d exists, with its basis", () => {
+    const { dates, raw } = weightGapSeries();
+    const m = buildMetric("weight", dates, raw, 0);
+    // The old rule (rolling average 28 days apart) gave null here.
+    expect(m.change28d).not.toBeNull();
+    expect(m.change28d_basis).toMatchObject({ now_from: "2026-11-24", now_to: "2026-11-30", now_n: 5 });
+    // 28 days before 30 Nov is 2 Nov. -31..-25 (30 Oct - 5 Nov) and +-7 days (26 Oct - 9 Nov) are empty,
+    // so it falls back to the week 36-42 days back (19-25 Oct): two values, mean 82.5.
+    expect(m.change28d_basis).toMatchObject({ then_from: "2026-10-19", then_to: "2026-10-25", then_n: 2 });
+    expect(m.change28d).toBe(round(80.9 - 82.5)); // now mean (81+80.8+81.2+81+80.5)/5 = 80.9
+    expect(m.direction).toBe("down"); // -1.6 kg is beyond the 0.5 kg flat band
+    expect(m.low_data).toBe(true); // "then" has only 2 values
+    // avg7 and rolling7 keep their 4-of-7 rule
+    expect(m.avg7).toBe(80.9);
+  });
+  it("widens the 'then' window to +-7 days, then to the week before, and gives up past 42 days", () => {
+    const dates = Array.from({ length: 60 }, (_, i) => `d${i}`);
+    const last = 59;
+    const mk = (offsets: number[]) => dates.map((_, i) => (offsets.includes(i - last) ? 70 : null));
+    const withNow = (offsets: number[]) => buildMetric("weight", dates, mk([0, -1, -2, ...offsets]), 0);
+    // -33 is outside -31..-25 but inside -35..-21
+    expect(withNow([-33]).change28d_basis).toMatchObject({ then_from: "d24", then_to: "d38", then_n: 1 });
+    // -40 is only reached by the last fallback (-42..-36)
+    expect(withNow([-40]).change28d_basis).toMatchObject({ then_from: "d17", then_to: "d23", then_n: 1 });
+    // data only 43+ days back, or only in the 21-42 gap... nothing usable
+    expect(withNow([-45]).change28d).toBeNull();
+    expect(withNow([-45]).direction).toBeNull();
+    expect(withNow([-45]).change28d_basis).toBeUndefined();
+  });
+  it("is missing when there is no data in the last 14 days", () => {
+    const dates = Array.from({ length: 60 }, (_, i) => `d${i}`);
+    const raw = dates.map((_, i) => (i === 25 ? 70 : null)); // 34 days back from the last day
+    const m = buildMetric("hrv", dates, raw, 0);
+    expect(m.change28d).toBeNull();
+    expect(m.change7d).toBeNull();
+  });
+  it("uses the last 14 days as 'now' when the last 7 are empty", () => {
+    const dates = Array.from({ length: 60 }, (_, i) => `d${i}`);
+    const raw = dates.map((_, i) => (i === 59 - 10 || i === 59 - 30 ? 60 : null));
+    const m = buildMetric("hrv", dates, raw, 0);
+    expect(m.change28d_basis).toMatchObject({ now_from: "d46", now_to: "d59", now_n: 1, then_n: 1 });
+    expect(m.change28d).toBe(0);
+  });
+  it("low_data is set under 3 values on either side and absent otherwise", () => {
+    const dates = Array.from({ length: 60 }, (_, i) => `d${i}`);
+    const last = 59;
+    // nowN values in the last days, thenN values just before 28 days ago (all inside the first windows)
+    const vals = (nowN: number, thenN: number) =>
+      dates.map((_, i) => {
+        const off = i - last;
+        if (off > -nowN && off <= 0) return 60;
+        if (off <= -28 && off > -28 - thenN) return 58;
+        return null;
+      });
+    expect(buildMetric("hrv", dates, vals(5, 4), 0).low_data).toBeUndefined();
+    expect(buildMetric("hrv", dates, vals(3, 3), 0).low_data).toBeUndefined();
+    expect(buildMetric("hrv", dates, vals(2, 4), 0).low_data).toBe(true);
+    expect(buildMetric("hrv", dates, vals(5, 2), 0).low_data).toBe(true);
+  });
+  it("change7d compares 'now' with the days just before the last 7 (+-3, then +-5, never overlapping)", () => {
+    const dates = Array.from({ length: 40 }, (_, i) => `d${i}`);
+    const last = 39;
+    const m = buildMetric("weight", dates, dates.map((_, i) => (i > last - 7 ? 80 : i === last - 8 ? 82 : null)), 0);
+    expect(m.change7d).toBe(-2); // 80 now, 82 on day -8 (inside -10..-7)
+    const wide = buildMetric("weight", dates, dates.map((_, i) => (i > last - 7 ? 80 : i === last - 12 ? 81 : null)), 0);
+    expect(wide.change7d).toBe(-1); // day -12 only found by the +-5 window
+    const none = buildMetric("weight", dates, dates.map((_, i) => (i > last - 7 ? 80 : i === last - 13 ? 81 : null)), 0);
+    expect(none.change7d).toBeNull();
+    // today's own week is never reused as "then"
+    expect(buildMetric("weight", dates, dates.map((_, i) => (i > last - 7 ? 80 : null)), 0).change7d).toBeNull();
+  });
+  it("ctl and eftp keep their exact-day behaviour (no basis, no low_data)", () => {
+    const dates = Array.from({ length: 40 }, (_, i) => `d${i}`);
+    const ctl = buildMetric("ctl", dates, Array.from({ length: 40 }, (_, i) => 50 + i), 7);
+    expect(ctl).toMatchObject({ current: 89, change7d: 7, change28d: 28, direction: "up" });
+    expect(ctl.change28d_basis).toBeUndefined();
+    expect(ctl.low_data).toBeUndefined();
+    const eftp = buildMetric("eftp", dates, dates.map((_, i) => (i === 5 ? 200 : i === 30 ? 250 : null)), 7);
+    expect(eftp).toMatchObject({ current: 250, change7d: 0, change28d: 50, direction: "up" });
+    expect(eftp.change28d_basis).toBeUndefined();
+  });
+});
+
 describe("ramp and steps", () => {
   it("ramp is flat within +/-1 per week, up or down beyond it", () => {
     expect(direction("ramp", 1, 5)).toBe("flat");
@@ -260,7 +362,7 @@ describe("ramp and steps", () => {
     const m = buildMetric("steps", dates, raw, 7);
     expect(m.rolling7![0].value).toBe(5400); // mean of days 1..7 (needs the padding)
     expect(m.avg7).toBe(8600); // latest window: days 33..39
-    expect(m.change28d).toBe(2800);
+    expect(m.change28d).toBe(2500); // 8600 now minus 6100 (mean of days 8..14)
     expect(m.direction).toBe("up");
     expect(buildMetric("ramp", dates, raw, 7).rolling7).toBeUndefined();
   });

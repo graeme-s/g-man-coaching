@@ -70,10 +70,37 @@ export const FLAT_THRESHOLDS: Record<Metric, { amount: number; relative?: boolea
   steps: { amount: 1000 }, // steps per day, compared on the 7-day average (confirmed by the coach)
 };
 
+// Days of history fetched before the returned window. The 28-day change may look back as far as 42 days
+// from today (see NOISY_CHANGE below), so this must be at least that. It also warms up the rolling average.
+export const HISTORY_PAD = 42;
+
+// Windows for the change of the noisy metrics. All counted in days back from today (0 = today, -7 = a week ago).
+// "Now" = the last 7 days, widened to the last 14 if empty.
+// 28-day "then": 7 days centred on 28 days ago (-31..-25); if empty +-7 days (-35..-21); if still empty the
+//   week before that (-42..-36), and never further back than 42 days.
+// 7-day "then": 7 days centred on 7 days ago would overlap "now", so the window is cut off where "now" starts:
+//   +-3 days (-10..-7), then +-5 days (-12..-7). No further fallback.
+const NOISY_CHANGE = {
+  now: [6, 13], // days back (inclusive) for the first try and the widened try
+  then28: [[-31, -25], [-35, -21], [-42, -36]],
+  then7: [[-10, -7], [-12, -7]],
+  lowDataBelow: 3, // fewer values than this on either side sets low_data
+} as const;
+
 const MIN_ROLLING_VALUES = 4; // a 7-day average needs at least 4 days of data
 
 export type Point = { date: string; value: number | null };
 export type Direction = "up" | "down" | "flat";
+// Which days stood behind a noisy metric's 28-day change: the "now" window and the "then" window, each with
+// its first and last date and how many daily values were actually found in it.
+export interface ChangeBasis {
+  now_from: string;
+  now_to: string;
+  now_n: number;
+  then_from: string;
+  then_to: string;
+  then_n: number;
+}
 export interface MetricTrend {
   series: Point[];
   rolling7?: Point[]; // only for weight, hrv, restingHR, sleepSecs, steps
@@ -81,6 +108,8 @@ export interface MetricTrend {
   avg7: number | null;
   change7d: number | null;
   change28d: number | null;
+  change28d_basis?: ChangeBasis; // noisy metrics only, when change28d exists: which days were averaged
+  low_data?: true; // noisy metrics only: either side of change28d rests on fewer than 3 values
   direction: Direction | null;
   zone?: FormZone | null; // form and form_pct only: band of the latest day, under FORM_BAND_MODE
   source?: string; // eftp only: where the values came from (activities, or the sportInfo fallback)
@@ -144,6 +173,41 @@ export function direction(metric: Metric, change28d: number | null, value28dAgo:
   return change28d > 0 ? "up" : "down";
 }
 
+// Mean of the available values in a window of days counted back from the last day (offsets -6..0 = the last 7 days).
+// Returns the date range looked at and how many values were found (n = 0 means no data, mean = null).
+export function windowMean(values: (number | null)[], dates: string[], fromOffset: number, toOffset: number) {
+  const last = values.length - 1;
+  const lo = Math.max(0, last + fromOffset);
+  const hi = Math.min(last, last + toOffset);
+  const found = hi >= lo ? values.slice(lo, hi + 1).filter((v): v is number => v !== null) : [];
+  return {
+    from: dates[lo],
+    to: dates[Math.max(lo, hi)],
+    n: found.length,
+    mean: found.length ? found.reduce((a, b) => a + b, 0) / found.length : null,
+  };
+}
+
+// Level of a noisy metric today: mean of the last 7 days, else of the last 14 days (startOffset = where that window starts).
+export function nowLevel(values: (number | null)[], dates: string[]) {
+  const [short, wide] = NOISY_CHANGE.now;
+  const first = windowMean(values, dates, -short, 0);
+  if (first.n > 0) return { ...first, startOffset: -short };
+  return { ...windowMean(values, dates, -wide, 0), startOffset: -wide };
+}
+
+// Level of a noisy metric "then": the first window in the list that has any data (null if none does).
+// A window may be cut so it ends before `nowStartOffset` (the first day of the "now" window), so the two never overlap.
+export function thenLevel(values: (number | null)[], dates: string[], windows: readonly (readonly [number, number])[], nowStartOffset = 0) {
+  for (const [from, to] of windows) {
+    const end = Math.min(to, nowStartOffset - 1);
+    if (end < from) continue;
+    const w = windowMean(values, dates, from, end);
+    if (w.n > 0) return w;
+  }
+  return null;
+}
+
 // Form = fitness minus fatigue; null if either is missing.
 export const computeForm = (ctl: number | null, atl: number | null) => (ctl === null || atl === null ? null : round2(ctl - atl));
 
@@ -188,14 +252,31 @@ export function buildMetric(metric: Metric, dates: string[], raw: (number | null
   const smoothed = (ROLLING_METRICS as readonly string[]).includes(metric);
   const base = metric === "eftp" ? stepSeries(raw) : raw;
   const rolling = rollingAverage(base);
-  // For noisy metrics the changes compare the rolling average (single days are too jumpy).
-  const basis = smoothed ? rolling : base;
+  const basis = base;
   const toPoints = (vals: (number | null)[]): Point[] =>
     vals.slice(padding).map((value, i) => ({ date: dates[padding + i], value }));
 
+  // Smooth metrics (ctl, eftp, ...): exact value now vs exactly 7 / 28 days earlier.
   const w = latestAndEarlier(basis.slice(padding), 7);
   const m = latestAndEarlier(basis.slice(padding), 28);
-  const change28d = change(m.current, m.earlier);
+  let change7d = change(w.current, w.earlier);
+  let change28d = change(m.current, m.earlier);
+  let thenFor28 = m.earlier;
+  let changeBasis: ChangeBasis | undefined;
+  let lowData = false;
+  if (smoothed) {
+    // Noisy metrics (weight, hrv, ...): compare the mean of the days that exist around each point (see NOISY_CHANGE).
+    const now = nowLevel(raw, dates);
+    const then28 = now.n ? thenLevel(raw, dates, NOISY_CHANGE.then28) : null;
+    const then7 = now.n ? thenLevel(raw, dates, NOISY_CHANGE.then7, now.startOffset) : null;
+    change28d = now.mean !== null && then28?.mean != null ? round2(now.mean - then28.mean) : null;
+    change7d = now.mean !== null && then7?.mean != null ? round2(now.mean - then7.mean) : null;
+    thenFor28 = then28?.mean ?? null;
+    if (change28d !== null && then28) {
+      changeBasis = { now_from: now.from, now_to: now.to, now_n: now.n, then_from: then28.from, then_to: then28.to, then_n: then28.n };
+      lowData = now.n < NOISY_CHANGE.lowDataBelow || then28.n < NOISY_CHANGE.lowDataBelow;
+    }
+  }
   // "current" is the latest real (or carried-forward, for eftp) value, not the average.
   const cur = latestAndEarlier(base.slice(padding), 0).current;
   const avg7 = rolling.slice(padding).reduceRight<number | null>((acc, v) => acc ?? v, null);
@@ -204,10 +285,12 @@ export function buildMetric(metric: Metric, dates: string[], raw: (number | null
     series: toPoints(base),
     current: cur,
     avg7,
-    change7d: change(w.current, w.earlier),
+    change7d,
     change28d,
-    direction: direction(metric, change28d, m.earlier),
+    direction: direction(metric, change28d, thenFor28),
   };
+  if (changeBasis) out.change28d_basis = changeBasis;
+  if (lowData) out.low_data = true;
   if (smoothed) out.rolling7 = toPoints(rolling);
   return out;
 }
@@ -230,7 +313,7 @@ export const clampDays = (d: unknown) => {
 // Turn raw wellness records into trends. `now` and the records are passed in, so this is easy to test.
 // Dates are counted back from "today" in the athlete's timezone.
 export function computeTrends(records: any[], days: number, metrics: Metric[], now: Date, timeZone?: string, mode: FormMode = "percent", activities: any[] | null = null): TrendsResult {
-  const PAD = 7; // extra days before the window so the first rolling averages are valid
+  const PAD = HISTORY_PAD; // extra days before the window: warm-up for rolling averages and look-back for the changes
   const dates: string[] = [];
   const today = localDate(now, timeZone);
   for (let i = days - 1 + PAD; i >= 0; i--) dates.push(shiftDate(today, -i));
@@ -297,7 +380,7 @@ export async function getTrends(
   if (hit) return hit.json();
 
   const today = todayFor(env, now);
-  const oldest = shiftDate(today, -(days - 1 + 7));
+  const oldest = shiftDate(today, -(days - 1 + HISTORY_PAD));
   const [records, activities] = await Promise.all([
     getWellnessRange(env, oldest, today, fetchFn),
     metrics.includes("eftp") ? getActivities(env, oldest, today, fetchFn) : Promise.resolve(null),
