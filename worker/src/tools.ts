@@ -6,7 +6,7 @@ import { buildSnapshot, mapActivity, sortNewestFirst, wellnessWithFallback } fro
 import { stripEmpty } from "./clean";
 import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
-import { getActivityData, getSegments, getSegmentsRaw, summariseActivity } from "./activity";
+import { getActivityData, getSegments, summariseActivity } from "./activity";
 import { settingsFromActivities } from "./settings";
 import { getReadiness } from "./readiness";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
@@ -353,7 +353,8 @@ export const toolDescriptions = {
     "intensity_factor_pct (IF as a PERCENTAGE, e.g. 82.5 = 0.825), variability_index, training_load, power_load, hr_load, eftp_w; avg_hr, max_hr, avg_cadence; " +
     "decoupling_pct, efficiency_factor / power_hr (power:HR), wbal_max_depletion_joules (W' max depletion), joules_above_ftp; " +
     "power_zone_times ([{zone: 1..7, secs}], indoor rides), sweet_spot_secs and sweet_spot_pct ({min, max} as % of FTP; the sweet spot overlaps the zones, so it is NOT a zone) and hr_zone_times_secs (Zone 1 first); interval_summary (detected intervals, e.g. \"2x 7m16s 251w\"); " +
-    "segments ([{name, time_secs, avg_watts, avg_hr}], only when the activity has segments; segments_unavailable is true if they could not be read; detail \"full\" adds segments_raw = the first 5 raw entries); " +
+    "segments (only when the activity has segments; up to 20, in ride order: [{name, segment_id, start_secs (from the ride start), duration_secs, distance_metres, avg_watts, normalised_power_w, avg_hr, max_hr, decoupling_pct (only for segments of 10 minutes or more)}], worked out from the ride's second-by-second data; " +
+    "segments_total says how many there were if the list was cut at 20; segment_stats_unavailable is true if the second-by-second data could not be read, in which case only name and segment_id are given; segments_unavailable is true if the segment list itself could not be read); " +
     "source (ZWIFT, Garmin, HealthFit...), is_duplicate and duplicate_of (probable duplicate, e.g. a HealthFit copy); " +
     'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged. Missing fields are left out. ' +
     GLOSSARY,
@@ -465,8 +466,8 @@ export async function activityTool(
     const detail = args.detail ?? "summary";
     const found = await getActivityData(env, args.id, now, fetchFn);
     if (!found) return ok(env, now, { detail });
-    // Full: the raw record, plus (when it has segments) the raw segments answer so its real shape can be seen.
-    if (detail === "full") return ok(env, now, { detail, activity: { ...localiseRawActivity(found.raw, env), ...(await getSegmentsRaw(env, found.raw, fetchFn)) } });
+    // Full: the raw record as it is (segment numbers are only worked out for the summary).
+    if (detail === "full") return ok(env, now, { detail, activity: localiseRawActivity(found.raw, env) });
     const summary = summariseActivity(found.raw, found.dup);
     return ok(env, now, { detail, activity: { ...summary, ...(await getSegments(env, found.raw, fetchFn)) } });
   } catch (err) {
