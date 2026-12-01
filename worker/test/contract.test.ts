@@ -1,0 +1,239 @@
+// CONTRACT TESTS (issue #44). The dashboard and Claude's tool descriptions rely on these fields.
+// Each tool has ONE list below: "path: type". If a field disappears or changes type, CI fails.
+//
+// Rules for changing tool output (also in worker/README.md):
+//   * Adding a field is always fine (add it to the list too, if the dashboard will use it).
+//   * Removing or renaming a field, or changing its type, needs a deliberate edit of the list
+//     here AND a matching change to the dashboard. Never do it by accident.
+//
+// Path syntax:  a.b = nested field;  a[].b = field b of EVERY item of array a (arrays must not be empty).
+// Types: number, string, boolean, array, object.
+import { describe, expect, it } from "vitest";
+import {
+  activityTool, listActivitiesTool, powerCurveTool, snapshotTool, toolDescriptions, trendsTool, weeklyTool, windowTool,
+} from "../src/tools";
+
+const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
+const NOW = new Date("2026-11-30T14:00:00Z"); // Monday afternoon, GMT
+
+// ---------------------------------------------------------------------------------------------
+// THE PINNED LISTS (one array per tool)
+// ---------------------------------------------------------------------------------------------
+const ACTIVITY_ROW = [ // one activity in recentActivities (get_snapshot) and activities (list_activities)
+  "date: string", "name: string", "type: string", "movingTimeSecs: number", "distanceMetres: number", "avgHR: number",
+  "hrLoad: number", "trainingLoad: number", "avgPower: number", "normalisedPower: number", "eftp: number", "calories: number",
+  "elevationGain: number", "hrZoneTimes: array", "startLocal: string",
+];
+
+const TRENDS_METRIC = ["series: array", "current: number", "avg7: number", "change7d: number", "change28d: number", "direction: string"];
+
+const PINNED: Record<string, string[]> = {
+  get_snapshot: [
+    "as_of: string", "date: string",
+    "fitness.ctl: number", "fitness.atl: number", "fitness.rampRate: number",
+    "readiness.status: string", "readiness.summary: string", "readiness.flags: object",
+    "readiness.flags.hrv_low: boolean", "readiness.flags.rhr_up: boolean", "readiness.flags.short_sleep: boolean", "readiness.flags.form_high_risk: boolean",
+    "readiness.unknown_flags: number", "readiness.pending_flags: number",
+    "readiness.hrv: object", "readiness.hrv.mean: number", "readiness.hrv.today: number", "readiness.hrv.status: string",
+    "readiness.restingHR: object", "readiness.restingHR.mean: number", "readiness.restingHR.today: number", "readiness.restingHR.status: string",
+    "readiness.sleep: object", "readiness.sleep.status: string", "readiness.sleep.last_night_hours: number", "readiness.sleep.recorded_last_night: boolean",
+    "readiness.form: object", "readiness.form.value: number", "readiness.form.zone: string", "readiness.form.mode: string",
+    "wellness.weight: number", "wellness.hrv: number", "wellness.restingHR: number", "wellness.sleepSecs: number", "wellness.steps: number",
+    "wellness.steps_yesterday.value: number", "wellness.steps_yesterday.date: string", "wellness.steps_display: string",
+    "wellness_dates: object", "wellness_last_known: object",
+    ...ACTIVITY_ROW.map((f) => `recentActivities[].${f}`),
+    "possible_duplicates: array", "duplicate_load_7d: number",
+    "settings: object", "settings.weight: number", "settings.sports: object", "settings.missing_sports: array",
+    "settings.sports.VirtualRide.ftp: number", "settings.sports.VirtualRide.max_hr: number", "settings.sports.VirtualRide.hr_zones: array",
+    "settings.sports.VirtualRide.power_zones: array", "settings.sports.VirtualRide.source_activity: object",
+    "last_activity_sync: string", "last_wellness_sync: string", "sync_source: object", "sync_source.activity: string", "sync_source.wellness: string",
+  ],
+
+  list_activities: [
+    "as_of: string", "days: number", "from: string", "to: string", "count: number", "duplicates_excluded: number",
+    ...ACTIVITY_ROW.map((f) => `activities[].${f}`),
+  ],
+
+  get_trends: [
+    "as_of: string", "days: number", "from: string", "to: string", "metrics: object",
+    ...["weight", "hrv", "restingHR", "sleepSecs", "ctl", "atl", "form", "form_pct", "ramp", "steps"].flatMap((m) => TRENDS_METRIC.map((f) => `metrics.${m}.${f}`)),
+    "metrics.weight.rolling7: array", "metrics.weight.change28d_basis: object", "metrics.weight.change28d_basis.now_n: number",
+    "metrics.form.zone: string", "metrics.form_pct.zone: string",
+    "metrics.eftp.series: array", "metrics.eftp.current: number", "metrics.eftp.source: string",
+    "metrics.weight.series[].date: string",
+  ],
+
+  get_weekly_summary: [
+    "as_of: string", "target: number", "current_streak: number",
+    "this_week.sessions: number", "this_week.target: number", "this_week.remaining: number",
+    "weeks[].week_start: string", "weeks[].in_progress: boolean", "weeks[].sessions: number", "weeks[].target: number", "weeks[].hit: boolean",
+    "weeks[].strength_sessions: number",
+    ...["ride", "run", "strength"].flatMap((s) => ["hours", "distance_km", "load"].map((f) => `weeks[].by_sport.${s}.${f}: number`)),
+  ],
+  // Only on a week that has a session (checked on the week of the fixture ride, not on every week).
+  get_weekly_summary_busy_week: [
+    "counts_by_type: object", "counts_by_type.VirtualRide: number", "time_in_zone: object", "time_in_zone.power_secs: array",
+  ],
+
+  get_power_curve: [
+    "as_of: string", "durations_secs: array", "source: string", "rides_considered: number",
+    "windows[].days: number", "windows[].from: string", "windows[].to: string", "windows[].bests: array",
+    "windows[].bests[].secs: number", "windows[].bests[].watts: number", "windows[].bests[].date: string", "windows[].bests[].activity_id: string",
+  ],
+
+  get_activity: [ // detail "summary" (the default)
+    "as_of: string", "detail: string", "activity: object",
+    "activity.id: string", "activity.name: string", "activity.type: string", "activity.start_local: string", "activity.source: string",
+    "activity.moving_time_secs: number", "activity.distance_metres: number", "activity.elevation_metres: number",
+    "activity.avg_power_w: number", "activity.normalised_power_w: number", "activity.intensity_factor_pct: number", "activity.variability_index: number",
+    "activity.training_load: number", "activity.power_load: number", "activity.hr_load: number", "activity.eftp_w: number",
+    "activity.avg_hr: number", "activity.max_hr: number", "activity.avg_cadence: number", "activity.decoupling_pct: number",
+    "activity.power_zone_times: array", "activity.hr_zone_times_secs: array",
+    "activity.is_duplicate: boolean", "activity.is_race: boolean",
+    "activity.segments: array", "activity.segments[].name: string", "activity.segments[].start_secs: number",
+    "activity.segments[].duration_secs: number", "activity.segments[].avg_watts: number", "activity.segments[].avg_hr: number",
+  ],
+  get_activity_full: [ // detail "full" = the raw intervals.icu record (only the fields we know the dashboard may read)
+    "as_of: string", "detail: string", "activity: object",
+    "activity.id: string", "activity.name: string", "activity.type: string", "activity.start_date_local: string", "activity.moving_time: number",
+    "activity.icu_training_load: number",
+  ],
+
+  get_activity_window: [
+    "as_of: string", "id: string", "unit: string",
+    "start_secs: number", "end_secs: number", "duration_secs: number", "ride_duration_secs: number",
+    "start_metres: number", "end_metres: number", "distance_metres: number", "ride_distance_metres: number",
+    "avg_power_w: number", "normalised_power_w: number", "avg_hr: number", "max_hr: number",
+    "power_hr: number", "first_half_power_hr: number", "second_half_power_hr: number", "decoupling_pct: number",
+  ],
+};
+
+// ---------------------------------------------------------------------------------------------
+// FIXTURES (made-up data, no network). One rich activity, 40 days of wellness, one set of streams.
+// ---------------------------------------------------------------------------------------------
+const range = (n: number, f: (i: number) => number) => Array.from({ length: n }, (_, i) => f(i));
+
+const ride: any = {
+  id: "i100", name: "Race: Stage 3", type: "VirtualRide", source: "ZWIFT", race: false,
+  start_date: "2026-11-29T18:00:00Z", start_date_local: "2026-11-29T18:00:00", moving_time: 3600, elapsed_time: 3600,
+  icu_distance: 30000, total_elevation_gain: 250, icu_average_watts: 220, icu_weighted_avg_watts: 235,
+  icu_intensity: 82.5, icu_variability_index: 1.07, icu_training_load: 70, power_load: 70, hr_load: 65,
+  icu_rolling_ftp: 248, average_heartrate: 150, max_heartrate: 180, average_cadence: 90, decoupling: 2.1, calories: 700,
+  icu_zone_times: [{ id: "Z1", secs: 600 }, { id: "Z2", secs: 3000 }], icu_hr_zone_times: [100, 200, 300],
+  stream_types: ["time", "watts", "latlng", "heartrate"], device_watts: true, has_segments: true,
+  icu_power_curve: { secs: [5, 60, 300], watts: [900, 320, 250] },
+  icu_ftp: 250, icu_lthr: 170, icu_weight: 80, icu_resting_hr: 50, athlete_max_hr: 190,
+  icu_power_zones: [55, 75, 90, 105, 120, 150, 999], icu_hr_zones: [120, 140, 155, 165, 175, 185, 190],
+};
+const wellnessDays = range(40, (i) => i).map((i) => ({
+  id: new Date(NOW.getTime() - (39 - i) * 86400000).toISOString().slice(0, 10),
+  weight: 80, hrv: 60, restingHR: 50, sleepSecs: 27000, steps: 5000, ctl: 40, atl: 50, rampRate: 1,
+}));
+const streams = [
+  { type: "time", data: range(600, (i) => i) }, { type: "watts", data: range(600, () => 200) },
+  { type: "heartrate", data: range(600, () => 140) }, { type: "distance", data: range(600, (i) => i * 10) },
+];
+const segments = [{ id: 1, start_index: 10, end_index: 69, name: "The Grade", segment_id: 555 }];
+
+// Fake intervals.icu: answers by URL shape.
+const fakeFetch = async (url: string) => {
+  const json = (body: unknown) => new Response(JSON.stringify(body));
+  if (url.includes("/segments")) return json(segments);
+  if (url.includes("/streams")) return json(streams);
+  if (url.includes("/wellness/")) return json(wellnessDays[39]);
+  if (url.includes("/wellness")) return json(wellnessDays);
+  if (url.includes("power-curves")) return json({ list: [] });
+  if (url.includes("/activity/")) return json(ride);
+  return json([ride]); // the activities list
+};
+
+// ---------------------------------------------------------------------------------------------
+// THE CHECKER
+// ---------------------------------------------------------------------------------------------
+const typeOf = (v: unknown) => (Array.isArray(v) ? "array" : v === null ? "null" : typeof v);
+
+// Every value a path points at ([] = every array item). Returns [] if the path breaks.
+function valuesAt(root: any, path: string): unknown[] {
+  let current: unknown[] = [root];
+  for (const part of path.split(".")) {
+    const each = part.endsWith("[]");
+    const key = each ? part.slice(0, -2) : part;
+    current = current.flatMap((v: any) => {
+      const next = v && typeof v === "object" ? v[key] : undefined;
+      if (!each) return [next];
+      return Array.isArray(next) && next.length ? next : [undefined]; // an empty array counts as missing
+    });
+  }
+  return current;
+}
+
+// Returns a list of problems (empty = contract kept) so one failure shows ALL missing fields.
+function problems(output: unknown, pinned: string[]): string[] {
+  const out: string[] = [];
+  for (const line of pinned) {
+    const [path, type] = line.split(": ");
+    const found = valuesAt(output, path);
+    const bad = found.filter((v) => typeOf(v) !== type);
+    if (!found.length || bad.length) out.push(`${path}: expected ${type}, got ${found.length ? [...new Set(bad.map(typeOf))].join("/") : "nothing"}`);
+  }
+  return out;
+}
+
+const expectContract = (output: unknown, pinned: string[]) => expect(problems(output, pinned)).toEqual([]);
+const content = (res: any) => {
+  expect(res.isError).toBeUndefined();
+  return res.structuredContent;
+};
+
+// ---------------------------------------------------------------------------------------------
+describe("contract: every MCP tool keeps its pinned fields", () => {
+  it("pins every registered tool (a new tool needs a list above)", () => {
+    const pinned = new Set(Object.keys(PINNED).map((k) => k.replace(/_(busy_week|full)$/, "")));
+    expect([...pinned].sort()).toEqual(Object.keys(toolDescriptions).sort());
+  });
+
+  it("get_snapshot", async () => {
+    expectContract(content(await snapshotTool(env, fakeFetch, NOW)), PINNED.get_snapshot);
+  });
+
+  it("list_activities", async () => {
+    expectContract(content(await listActivitiesTool(env, {}, fakeFetch, NOW)), PINNED.list_activities);
+  });
+
+  it("get_trends", async () => {
+    expectContract(content(await trendsTool(env, {}, fakeFetch, NOW)), PINNED.get_trends);
+  });
+
+  it("get_weekly_summary", async () => {
+    const sc = content(await weeklyTool(env, {}, fakeFetch, NOW));
+    expectContract(sc, PINNED.get_weekly_summary);
+    const busy = sc.weeks.find((w: any) => w.week_start === "2026-11-23"); // the week of the fixture ride
+    expectContract(busy, PINNED.get_weekly_summary_busy_week);
+  });
+
+  it("get_power_curve", async () => {
+    expectContract(content(await powerCurveTool(env, {}, fakeFetch, NOW, null)), PINNED.get_power_curve);
+  });
+
+  it("get_activity (summary)", async () => {
+    expectContract(content(await activityTool(env, { id: "i100" }, fakeFetch, NOW)), PINNED.get_activity);
+  });
+
+  it("get_activity (full)", async () => {
+    expectContract(content(await activityTool(env, { id: "i100", detail: "full" }, fakeFetch, NOW)), PINNED.get_activity_full);
+  });
+
+  it("get_activity_window", async () => {
+    expectContract(content(await windowTool(env, { id: "i100" }, fakeFetch, NOW, null)), PINNED.get_activity_window);
+  });
+});
+
+describe("contract checker itself", () => {
+  it("reports a missing field, a changed type and an empty array", () => {
+    const out = { a: { b: 1 }, list: [{ x: "s" }], none: [] };
+    expect(problems(out, ["a.b: number", "list[].x: string"])).toEqual([]);
+    expect(problems(out, ["a.c: number"])).toHaveLength(1);
+    expect(problems(out, ["a.b: string"])).toHaveLength(1);
+    expect(problems(out, ["none[].x: string"])).toHaveLength(1);
+  });
+});

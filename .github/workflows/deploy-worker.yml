@@ -27,3 +27,20 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # Smoke test the live Worker. If it is not healthy, go back to the previous
+      # version and fail the job so the owner is told. WORKER_URL is an optional
+      # repo variable (not a secret); the default is the public Worker address.
+      - name: Smoke test (rolls back on failure)
+        env:
+          WORKER_URL: ${{ vars.WORKER_URL || 'https://g-man-coaching.graemeshaw.workers.dev' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if node ../.github/scripts/smoke.mjs "$WORKER_URL"; then
+            echo "Smoke test passed."
+          else
+            echo "::error::Smoke test failed, rolling back to the previous version."
+            npx wrangler rollback --yes --message "auto-rollback: smoke test failed"
+            exit 1
+          fi

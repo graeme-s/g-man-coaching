@@ -114,6 +114,15 @@ npx wrangler secret put GITHUB_CLIENT_SECRET
 npx wrangler secret put COOKIE_ENCRYPTION_KEY
 ```
 
+## Changing tool output
+
+The dashboard and Claude's tool descriptions rely on the fields the tools return. `test/contract.test.ts` pins them: one list per tool (`PINNED`), checked against fixture data. CI fails if a pinned field disappears or changes type.
+
+- Adding a field is always fine. If the dashboard will use it, add it to the tool's list too.
+- Never remove or rename a field, or change its type, by accident. If it is really needed, edit the list in `contract.test.ts` on purpose AND update the dashboard (and `docs/claude-connector.md`) in the same release.
+- A new tool needs its own list (the test fails until it has one).
+- A failing new upstream call must not break a tool: fall back to today's output or leave the new section out with a `*_unavailable` flag.
+
 ## Deploy
 
 Automatic: pushing to `main` with changes under `worker/` runs `.github/workflows/deploy-worker.yml` (tests, then `wrangler deploy`). It needs two GitHub repo secrets: `CLOUDFLARE_API_TOKEN` (Cloudflare token from the "Edit Cloudflare Workers" template) and `CLOUDFLARE_ACCOUNT_ID`.
@@ -121,3 +130,5 @@ Automatic: pushing to `main` with changes under `worker/` runs `.github/workflow
 Manual: `npx wrangler login` then `npm run deploy`.
 
 Check it: `curl https://g-man-coaching.<your-subdomain>.workers.dev/health` should return `{"ok":true}`.
+
+After every deploy the workflow runs a smoke test (`.github/scripts/smoke.mjs`): `/health` must return `{"ok":true}` and `/.well-known/oauth-authorization-server` must return JSON with a `registration_endpoint` (5 tries, 5 s apart). If it fails, the workflow runs `npx wrangler rollback --yes --message "auto-rollback: smoke test failed"` (back to the previous version) and the job fails. The URL comes from the optional repo variable `WORKER_URL` (default `https://g-man-coaching.graemeshaw.workers.dev`). Its unit tests (`node --test .github/scripts/smoke.test.mjs`) run in CI with a fake fetch; to try it by hand: `node .github/scripts/smoke.mjs <url>`.
