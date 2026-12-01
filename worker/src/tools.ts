@@ -211,7 +211,19 @@ const metricTrend = z.object({
   current: z.number().optional().describe("Latest value; omitted if no data"),
   avg7: z.number().optional().describe("Latest 7-day average"),
   change7d: z.number().optional().describe("Change over 7 days, same unit as the metric"),
-  change28d: z.number().optional().describe("Change over 28 days, same unit as the metric"),
+  change28d: z.number().optional().describe("Change over 28 days, same unit as the metric. Noisy metrics: mean of available days now minus mean of available days around 28 days ago (see change28d_basis)"),
+  change28d_basis: z
+    .object({
+      now_from: z.string().describe("YYYY-MM-DD, first day of the 'now' window"),
+      now_to: z.string().describe("YYYY-MM-DD, last day of the 'now' window"),
+      now_n: z.number().describe("Number of daily values averaged for 'now'"),
+      then_from: z.string().describe("YYYY-MM-DD, first day of the 'then' window"),
+      then_to: z.string().describe("YYYY-MM-DD, last day of the 'then' window"),
+      then_n: z.number().describe("Number of daily values averaged for 'then'"),
+    })
+    .optional()
+    .describe("Noisy metrics only: the days behind change28d"),
+  low_data: z.boolean().optional().describe("true when 'now' or 'then' of change28d rests on fewer than 3 values: treat as indicative only"),
   direction: z.enum(["up", "down", "flat"]).optional().describe("28-day direction; flat = within the metric's threshold; omitted if not enough data"),
   source: z.string().optional().describe("eftp only: where the values came from; activities.icu_rolling_ftp normally, or a FALLBACK note"),
   zone: formZoneSchema.optional().describe("form and form_pct only: band of the latest day, read as % of CTL or absolute points per FORM_BAND_MODE"),
@@ -384,9 +396,13 @@ export const toolDescriptions = {
     "eftp is a step series: it only changes occasionally, so days without a new value repeat the last known one. " +
     "eftp comes from the activities' icu_rolling_ftp (latest non-duplicate Ride or VirtualRide of each day); `source` says so, or flags the wellness sportInfo fallback. " +
     "A day with no data has no value (never 0). " +
-    "Per metric: current (latest value), avg7 (latest 7-day average), change7d and change28d (current vs 7 / 28 days earlier; for the noisy metrics this compares 7-day averages), " +
+    "Per metric: current (latest value), avg7 (latest 7-day average), change7d and change28d (current vs 7 / 28 days earlier; ctl, atl, form, form_pct, ramp and eftp compare the exact days), " +
     "and direction: up, down or flat, based on change28d. flat means the change is inside a small per-metric threshold " +
     "(weight 0.5 kg, hrv 3 ms, restingHR 2 bpm, sleepSecs 20 minutes, eftp 2%, ctl 3, atl 5, form 5 points, form_pct 5 percentage points, ramp 1 CTL point/week, steps 1,000/day on the 7-day average), so it is not a real trend. " +
+    "For the noisy metrics (weight, hrv, restingHR, sleepSecs, steps) change7d and change28d are the difference between averages of the available days around each point, not single days: " +
+    "now = mean of the days with data in the last 7 days (last 14 if none); then = mean of the days with data in a 7-day window centred 28 days ago (widened to +-7 days, then up to 42 days back if empty; for change7d a window of 4 to 6 days just before the last 7 days). " +
+    "change28d_basis gives the dates and the number of values behind each side (now_from, now_to, now_n, then_from, then_to, then_n); low_data: true means either side has fewer than 3 values, so say the change is only indicative. " +
+    "If either side has no data within those limits, the change and direction are omitted. avg7 and rolling7 are unchanged (need 4 of 7 days). " +
     "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " + GLOSSARY,
 };
 
