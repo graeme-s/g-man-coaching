@@ -14,6 +14,8 @@ export interface Env {
   TIMEZONE?: string;
   // How form bands are read: "percent" of CTL (default) or "absolute" points (plain var in wrangler.toml).
   FORM_BAND_MODE?: string;
+  // Which write groups are switched on: comma list of thresholds, calendar, notes, plan, wellness. Ships empty (plain var in wrangler.toml).
+  WRITE_GROUPS?: string;
   // Durable Object namespace for MCP sessions (see wrangler.toml).
   MCP_OBJECT: DurableObjectNamespace;
   // Login (see auth.ts). Secrets: set with `wrangler secret put`.

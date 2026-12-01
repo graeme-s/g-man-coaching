@@ -27,7 +27,7 @@ Once added, the connector syncs to the phone and Mac apps. Enable it per chat (t
 
 ## Tools
 
-All tools are read-only and return data from intervals.icu.
+The tools in the table below are read-only and return data from intervals.icu. The only exceptions are the optional write tools, which do not exist unless the owner switches a group on (see "Write tools" below).
 
 Every response has `as_of` (Europe/London time with offset, e.g. `2026-11-30T21:40:00+00:00`, `+01:00` in summer). Empty fields are left out rather than shown as null. Activity times are local. `get_snapshot` also has `last_activity_sync` and `last_wellness_sync`; `sync_source` says which intervals.icu field each came from, and "proxy" means it is only the newest record's time, not a real sync time.
 
@@ -40,6 +40,25 @@ Every response has `as_of` (Europe/London time with offset, e.g. `2026-11-30T21:
 | `get_weekly_summary` | Consistency per ISO week (Monday to Sunday, Europe/London) for the last `weeks` weeks (1 to 26, default 8), the current week included as `in_progress`. Optional `target` (default 5). A **session** is a ride, a run (parkrun included) or a strength session (type `WeightTraining`) of 15 minutes or more; walks, hikes, short strength and duplicates do not count. Per week: `sessions`, `hit` (sessions at or above target), `counts_by_type`, hours, distance and load for rides, runs and strength, `strength_sessions`, and `time_in_zone`: power zones for indoor rides (rides with power; there is no outdoor power meter) and heart-rate zones for outdoor rides and runs. Also `current_streak` (completed weeks in a row that hit the target; this week adds 1 once it has hit) and `this_week` (sessions, target, remaining). Empty weeks are listed with zeros. |
 | `get_power_curve` | Best power (W) for each window in days (default 42 and 90, ending today, Europe/London dates) at each duration (default 5 s, 1, 3, 5, 10, 20 and 60 min), with the date and activity id each best was set. **Indoor only**: counts non-duplicate rides with real power (a watts stream or `device_watts`), because there is no outdoor power meter; `type`, `trainer` and `latlng` are never used (Zwift rides carry a virtual `latlng`). Durations with no data are left out. `source` says which data path was used and `excluded_efforts` counts bests set by a duplicate or a ride without power. Cached for 1 hour. |
 | `get_activity_window` | Stats for part of one ride: `id`, `start` and `end` (default: whole ride; `end` optional) as seconds from the start or, with `unit: "metres"`, as a distance range. Returns duration, average and normalised power (30 s rolling average), average and max HR, power:HR (average power / average HR) and decoupling (Pw:HR of the first half vs the second half of the window; positive = drift). Use it to read decoupling without a post-race cooldown, or to split out a climb. Power is left out if the ride has no power. Errors: window outside the ride, end not after start, under 60 s, or metres without a distance stream. Cached for 1 hour. |
+
+### Write tools (off by default)
+
+Claude can change data in intervals.icu only through the write tools. They are **not registered at all** unless their group is listed in `WRITE_GROUPS` in `worker/wrangler.toml`, which ships empty (`WRITE_GROUPS = ""`), so by default Claude cannot write anything.
+
+| Group | Tools | Tier |
+| --- | --- | --- |
+| `thresholds` | `update_threshold_settings` | `confirm` |
+| any group | `undo_last_write` (listed when at least one group is on) | `confirm` |
+
+Later releases add the groups `calendar`, `notes`, `plan` and `wellness`. Their names are already recognised, but they have no tools yet.
+
+- **Tiers.** `confirm`: Claude calls the tool with `dry_run: true`, shows you the before and after values, and writes only after you say yes. `tell`: Claude writes, then tells you what it wrote and whether it can be undone.
+- **`dry_run` defaults to true** on every write tool. A dry run does all the reads and checks and shows exactly what would be sent, but sends nothing and saves nothing.
+- **`update_threshold_settings({ sport, ftp?, indoor_ftp?, lthr?, max_hr?, dry_run })`**: `sport` is `Ride`, `VirtualRide` or `Run`. It reads the current settings first and changes only the fields you give. A change of more than 15% either way from the current value is refused (no override). Heart-rate zones are recalculated only when `lthr` or `max_hr` changes. After a real write it reads the settings back and lists anything else that changed in `unexpected_changes`. Example dry run: `Ride: ftp 263→257 W, indoor_ftp 257→262 W (dry run, nothing written)`. **Zwift, Garmin and Strava FTP still have to be updated by hand.**
+- **`undo_last_write({ dry_run })`** puts back the previous values of the most recent write (kept for about 30 days; it refuses if you changed the same values again since). Each real write saves one small record in the existing login KV store under `undo:`.
+- **Guard rails in code.** All writes go through one function that allows only listed endpoints and fields (for thresholds: `ftp`, `indoor_ftp`, `lthr`, `max_hr` on a single sport) and refuses a ban list (deleting activities, range deletes of events, bulk-delete, creating or deleting sport settings, `mark-done`, `apply-plan`, wellness device fields).
+- **To switch a group on:** a one-line PR changing `WRITE_GROUPS = "thresholds"` in `worker/wrangler.toml`, approved by the owner after a live dry run (issue #57). Several groups: `"thresholds,calendar"`.
+- **claude.ai permission setting.** In claude.ai, open the connector's tool permissions and set the write tools that change thresholds (and later the plan) to **Ask**, so claude.ai also asks before each call. Tools in the `tell` tier (calendar, notes, wellness) can be set to Always allow.
 
 ### Duplicate activities
 

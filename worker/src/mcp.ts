@@ -2,6 +2,7 @@
 import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Env } from "./index";
+import { registerWriteTools } from "./writetools";
 import {
   activityInput,
   activityOutput,
@@ -98,5 +99,8 @@ export class GManMCP extends McpAgent<Env> {
       },
       (args) => windowTool(this.env, args),
     );
+
+    // Write tools (issue #54). Registered ONLY for the groups listed in WRITE_GROUPS (empty = none exist).
+    registerWriteTools(this.server as any, this.env);
   }
 }

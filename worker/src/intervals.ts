@@ -25,10 +25,10 @@ export class IntervalsError extends Error {
 // The fetch function type, so tests can pass in a fake instead of calling the network.
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
-const BASE = "https://intervals.icu/api/v1";
+export const BASE = "https://intervals.icu/api/v1";
 
 // intervals.icu uses Basic auth with the fixed username "API_KEY" and your key as the password.
-function authHeaders(env: IntervalsEnv): Record<string, string> {
+export function authHeaders(env: IntervalsEnv): Record<string, string> {
   return {
     Authorization: "Basic " + btoa("API_KEY:" + env.INTERVALS_API_KEY),
     "Content-Type": "application/json",

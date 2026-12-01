@@ -142,6 +142,18 @@ type CacheLike = Pick<Cache, "match" | "put"> | null;
 const strList = (v: unknown): string[] | undefined =>
   Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string") ? (v as string[]) : undefined;
 
+// The cache address of the sport-settings answer (shared by the reader and by clearSportSettingsCache).
+const cacheKeyFor = (env: IntervalsEnv) =>
+  new Request(`https://sport-settings.cache.invalid/?athlete=${encodeURIComponent(env.INTERVALS_ATHLETE_ID)}`);
+
+// After a threshold write, forget the cached copy so get_snapshot shows the new values straight away
+// instead of the old ones for up to an hour. Never throws.
+export async function clearSportSettingsCache(env: IntervalsEnv): Promise<void> {
+  try {
+    if (typeof caches !== "undefined") await caches.default.delete(cacheKeyFor(env));
+  } catch { /* nothing cached, or no cache here: fine */ }
+}
+
 // Read the athlete's sport-settings list (one entry per group of sports). Returns the list, or undefined if the
 // call failed or gave nothing usable. NEVER throws: the snapshot must not break because of this call.
 export async function getSportSettings(
@@ -149,7 +161,7 @@ export async function getSportSettings(
   fetchFn?: FetchFn,
   cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<any[] | undefined> {
-  const key = new Request(`https://sport-settings.cache.invalid/?athlete=${encodeURIComponent(env.INTERVALS_ATHLETE_ID)}`);
+  const key = cacheKeyFor(env);
   try {
     const hit = await cache?.match(key);
     if (hit) return await hit.json();
