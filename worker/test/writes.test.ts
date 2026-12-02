@@ -75,10 +75,13 @@ describe("groups and registration", () => {
     expect(cfgs.update_threshold_settings.description).toMatch(/dry_run: true first/);
     expect(cfgs.update_threshold_settings.description).toMatch(/Zwift, Garmin and Strava/);
   });
-  it("the real wrangler.toml ships WRITE_GROUPS empty", async () => {
+  // Pins exactly which write groups are switched on in production. Enabling another group must change
+  // this line too, so it is always a deliberate, owner-approved PR (issue #57). Enabled so far:
+  // thresholds (2 Dec 2026, for the FTP test).
+  it("the real wrangler.toml enables only the approved write groups", async () => {
     // @ts-ignore: vite's ?raw import gives the file text
     const toml: string = (await import("../wrangler.toml?raw")).default;
-    expect(toml).toMatch(/^WRITE_GROUPS = ""$/m);
+    expect(toml).toMatch(/^WRITE_GROUPS = "thresholds"$/m);
     expect(toml).not.toMatch(/WRITES_ENABLED/);
   });
   it("works with the real MCP server object (empty = no tools, thresholds = 2 tools)", async () => {
