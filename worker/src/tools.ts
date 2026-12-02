@@ -10,6 +10,7 @@ import { getBestEfforts } from "./besteffort";
 import { getActivityData, getIntervals, getSegments, summariseActivity } from "./activity";
 import { buildSettings, getSportSettings } from "./settings";
 import { getReadiness } from "./readiness";
+import { DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_BACK, MAX_DAYS_AHEAD, MAX_DAYS_BACK, getCalendar, getNextRace } from "./calendar";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
 import { getActivityWindow } from "./window";
@@ -187,6 +188,14 @@ export const snapshotOutput = {
     "Context only: the most recent hrv, restingHR, sleepSecs and steps within the last 14 days, each with its record date (sleep, HRV and resting HR on a date belong to the night before it). " +
     "Never use these as last night's values and they never feed readiness",
   ),
+  next_race: z.object({
+    name: z.string().optional(),
+    date: z.string().describe("Local date, YYYY-MM-DD"),
+    category: z.enum(["RACE_A", "RACE_B", "RACE_C"]),
+    days_until: z.number().describe("Whole days from today (0 = today)"),
+  }).optional().describe("The next race on the intervals.icu calendar (today counts), within a year; omitted when none is booked"),
+  days_to_next_race: z.number().optional().describe("Same as next_race.days_until"),
+  calendar_unavailable: z.boolean().optional().describe("true = the calendar could not be read, so a missing next_race does NOT mean no race is booked"),
   fitness: z.object({
     ctl: num.describe("fitness"),
     atl: num.describe("fatigue"),
@@ -324,6 +333,32 @@ export const weeklyOutput = {
   weeks: z.array(weekSchema).describe("Oldest first; every week is present, with zeros when empty"),
 };
 
+export const calendarInput = {
+  days_back: z.number().int().min(0).max(MAX_DAYS_BACK).optional().describe(`Days before today to include (default ${DEFAULT_DAYS_BACK}, max ${MAX_DAYS_BACK})`),
+  days_ahead: z.number().int().min(0).max(MAX_DAYS_AHEAD).optional().describe(`Days after today to include (default ${DEFAULT_DAYS_AHEAD}, max ${MAX_DAYS_AHEAD})`),
+};
+export const calendarOutput = {
+  as_of: AS_OF,
+  from: z.string().describe("YYYY-MM-DD, Europe/London"),
+  to: z.string().describe("YYYY-MM-DD, Europe/London"),
+  days_back: z.number(), days_ahead: z.number(),
+  count: z.number().optional(),
+  events: z.array(z.object({
+    id: z.union([z.string(), z.number()]).optional(),
+    uid: z.string().optional().describe("intervals.icu uid. Starts with `gman-` for entries this connector created"),
+    external_id: z.string().optional().describe("Also starts with `gman-` for entries this connector created"),
+    category: z.enum(["RACE_A", "RACE_B", "RACE_C", "SICK", "INJURED", "HOLIDAY", "NOTE"]),
+    start_date_local: z.string().describe("Local date-time; the date is the first 10 characters"),
+    end_date_local: z.string().optional().describe("Only on multi-day entries"),
+    name: z.string().optional(),
+    description: z.string().optional().describe("Cut at 1000 characters"),
+    type: z.string().optional().describe("Sport, for races"),
+    tags: z.array(z.string()).describe("Tags on the entry; `g-man` marks entries this connector created"),
+    gman_owned: z.boolean().describe("true when uid or external_id starts with `gman-` or the tag `g-man` is present: the connector may change these; every other entry belongs to the athlete"),
+  })).optional().describe("Oldest first; [] means the calendar is empty for these dates. Omitted when calendar_unavailable"),
+  calendar_unavailable: z.boolean().optional().describe("true = intervals.icu could not be read; an absent `events` does NOT mean an empty calendar"),
+};
+
 export const powerCurveInput = {
   windows: z.array(z.number().int().min(1).max(MAX_WINDOW_DAYS)).max(MAX_WINDOWS).optional()
     .describe(`Windows in days, each ending today (default ${DEFAULT_WINDOWS.join(", ")}; max ${MAX_WINDOW_DAYS} days)`),
@@ -401,6 +436,11 @@ export const toolDescriptions = {
     "If interval-stats cannot be read the numbers are worked out from the ride's second-by-second data instead (`source: \"streams (fallback)\"`) and those extra fields are missing. " +
     "Power fields are left out if the ride has no power; a window in metres needs a distance stream. " +
     "Errors: window outside the ride, end not after start, or shorter than 60 s. Cached for 1 hour. " + GLOSSARY,
+  get_calendar:
+    `The athlete's intervals.icu calendar context: races (RACE_A = main goal, RACE_B, RACE_C), illness (SICK), injury (INJURED), holidays (HOLIDAY) and notes (NOTE), from days_back days ago (default ${DEFAULT_DAYS_BACK}) to days_ahead days ahead (default ${DEFAULT_DAYS_AHEAD}), Europe/London dates. ` +
+    "Use it before planning or judging load: a holiday, illness or injury explains a gap or a low week, and a race sets the target date (get_snapshot also gives next_race and days_to_next_race). " +
+    "Each event has id, uid, external_id, start_date_local, end_date_local (multi-day only), category, name, description, type, tags and gman_owned (true for entries created by this connector: uid or external_id starting `gman-`, tag `g-man`; everything else is the athlete's own and must not be changed). " +
+    "Planned workouts and training-plan entries are never included. `events: []` means nothing is on the calendar for those dates; `calendar_unavailable: true` means it could not be read (say so, do not assume it is empty). Cached for 15 minutes. " + GLOSSARY,
   get_power_curve:
     `Best power (watts) for each window in days (default ${DEFAULT_WINDOWS.join(" and ")}, each ending today, Europe/London dates) at each duration ` +
     `(default 5 s, 1, 3, 5, 10, 20 and 60 min), with the local date and activity id where each best was set. Use get_activity with that id for detail. ` +
@@ -480,11 +520,12 @@ export const toolDescriptions = {
     "change28d_basis gives the dates and the number of values behind each side (now_from, now_to, now_n, then_from, then_to, then_n); low_data: true means either side has fewer than 3 values, so say the change is only indicative. " +
     "If either side has no data within those limits, the change and direction are omitted. avg7 and rolling7 are unchanged (need 4 of 7 days). " +
     "steps EXCLUDES TODAY from rolling7, avg7, change7d and change28d, because today's count is still partial; today's raw value stays in `series` (and `current`). " +
-    "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " + GLOSSARY,
+    "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " +
+    "`next_race` ({name, date, category, days_until}) and `days_to_next_race` give the next race on the intervals.icu calendar (RACE_A/B/C, today counts, within a year); both are left out when none is booked, and `calendar_unavailable: true` means the calendar could not be read (then say you don't know, not that there is no race). Use get_calendar for illness, injury, holidays and notes. " + GLOSSARY,
 };
 
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.
-const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks"]);
+const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks", "events"]);
 
 // Wrap a result as an MCP tool response: structured data plus the same JSON as text.
 // Adds as_of (local time) and strips empty fields with the one shared helper (clean.ts).
@@ -517,10 +558,12 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
   try {
     // Readiness is one extra wellness call, fetched alongside the existing ones.
     // Sport-settings is one more read (cached 1 h); it never throws, it just returns undefined on failure.
-    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, readiness, sportSettings] = await Promise.all([
+    // The next race is one more read (cached 15 min); it never throws, it reports calendar_unavailable instead.
+    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, readiness, sportSettings, nextRace] = await Promise.all([
       buildSnapshot(env, now, fetchFn),
       getReadiness(env, now, fetchFn),
       getSportSettings(env, fetchFn),
+      getNextRace(env, now, fetchFn),
     ]);
     // Duplicates are hidden here (tool layer only).
     const { kept, duplicates } = splitDuplicates(rawActivities);
@@ -534,6 +577,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
       ...snapshot,
       // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
       ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, env.TIMEZONE || undefined),
+      ...nextRace,
       readiness,
       settings: buildSettings(rawActivities, sportSettings, env.TIMEZONE || undefined),
       recentActivities: kept.map(toolActivity),
@@ -651,6 +695,20 @@ export async function windowTool(
 ) {
   try {
     return ok(env, now, await getActivityWindow(env, args, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function calendarTool(
+  env: IntervalsEnv,
+  args: { days_back?: number; days_ahead?: number },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof getCalendar>[4],
+) {
+  try {
+    return ok(env, now, await getCalendar(env, args, now, fetchFn, cache));
   } catch (err) {
     return fail(err);
   }

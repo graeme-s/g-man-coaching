@@ -6,6 +6,9 @@ import { registerWriteTools } from "./writetools";
 import {
   activityInput,
   activityOutput,
+  calendarInput,
+  calendarOutput,
+  calendarTool,
   activityTool,
   listActivitiesTool,
   listInput,
@@ -98,6 +101,17 @@ export class GManMCP extends McpAgent<Env> {
         annotations: readOnly,
       },
       (args) => windowTool(this.env, args),
+    );
+
+    this.server.registerTool(
+      "get_calendar",
+      {
+        description: toolDescriptions.get_calendar,
+        inputSchema: calendarInput,
+        outputSchema: calendarOutput,
+        annotations: readOnly,
+      },
+      (args) => calendarTool(this.env, args),
     );
 
     // Write tools (issue #54). Registered ONLY for the groups listed in WRITE_GROUPS (empty = none exist).

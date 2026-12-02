@@ -10,7 +10,7 @@
 // Types: number, string, boolean, array, object.
 import { describe, expect, it } from "vitest";
 import {
-  activityTool, listActivitiesTool, powerCurveTool, snapshotTool, toolDescriptions, trendsTool, weeklyTool, windowTool,
+  activityTool, calendarTool, listActivitiesTool, powerCurveTool, snapshotTool, toolDescriptions, trendsTool, weeklyTool, windowTool,
 } from "../src/tools";
 
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
@@ -47,6 +47,12 @@ const PINNED: Record<string, string[]> = {
     "settings.sports.VirtualRide.ftp: number", "settings.sports.VirtualRide.max_hr: number", "settings.sports.VirtualRide.hr_zones: array",
     "settings.sports.VirtualRide.power_zones: array", "settings.sports.VirtualRide.source_activity: object",
     "last_activity_sync: string", "last_wellness_sync: string", "sync_source: object", "sync_source.activity: string", "sync_source.wellness: string",
+  ],
+
+  get_calendar: [
+    "as_of: string", "from: string", "to: string", "count: number", "events: array",
+    "events[].category: string", "events[].start_date_local: string", "events[].name: string", "events[].uid: string",
+    "events[].external_id: string", "events[].tags: array", "events[].gman_owned: boolean",
   ],
 
   list_activities: [
@@ -153,6 +159,7 @@ const segments = [{ id: 1, start_index: 10, end_index: 69, name: "The Grade", se
 // Fake intervals.icu: answers by URL shape.
 const fakeFetch = async (url: string) => {
   const json = (body: unknown) => new Response(JSON.stringify(body));
+  if (url.includes("/events?")) return json([{ id: 9, uid: "gman-2026-w49-sat-race", external_id: "gman-2026-w49-sat-race", category: "RACE_A", name: "Big Race", start_date_local: "2026-12-12T00:00:00", tags: ["g-man"] }]);
   if (url.includes("/segments")) return json(segments);
   if (url.includes("/streams")) return json(streams);
   if (url.includes("/wellness/")) return json(wellnessDays[39]);
@@ -209,6 +216,15 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
 
   it("get_snapshot", async () => {
     expectContract(content(await snapshotTool(env, fakeFetch, NOW)), PINNED.get_snapshot);
+  });
+
+  it("get_calendar", async () => {
+    expectContract(content(await calendarTool(env, {}, fakeFetch, NOW, null)), PINNED.get_calendar);
+  });
+
+  it("get_snapshot also gains next_race (additive)", async () => {
+    const sc = content(await snapshotTool(env, fakeFetch, NOW));
+    expectContract(sc, ["next_race.name: string", "next_race.date: string", "next_race.category: string", "next_race.days_until: number", "days_to_next_race: number"]);
   });
 
   it("list_activities", async () => {
