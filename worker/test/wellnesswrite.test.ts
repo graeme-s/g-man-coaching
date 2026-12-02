@@ -4,25 +4,13 @@ import { commentPrefix, setWellnessNotesTool } from "../src/wellnesswrite";
 import { WELLNESS_WORDS, numberToWord, wordToNumber } from "../src/wellnessscale";
 import { WriteRefused, checkWrite, guardedWrite, type WriteEnv } from "../src/writes";
 import { registerWriteTools, undoLastWriteTool } from "../src/writetools";
+import { fakeUndoLog } from "./fakeUndoLog";
 
 const NOW = new Date("2026-12-02T09:00:00Z"); // 2 Dec, London = UTC in winter
 
-function fakeKv() {
-  const store = new Map<string, string>();
-  const kv = {
-    puts: 0,
-    async put(k: string, v: string) { kv.puts++; store.set(k, v); },
-    async get(k: string) { return store.get(k) ?? null; },
-    async delete(k: string) { store.delete(k); },
-    async list({ prefix }: { prefix: string }) {
-      return { keys: [...store.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true };
-    },
-    store,
-  };
-  return kv;
-}
-const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { OAUTH_KV: any } =>
-  ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, OAUTH_KV: kv as any }) as any;
+const fakeKv = fakeUndoLog;
+const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { UNDO_LOG: any } =>
+  ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, UNDO_LOG: kv as any }) as any;
 
 // A fake intervals.icu with wellness records keyed by day. The PUT changes only the fields sent (as the spec says).
 function fakeApi(records: Record<string, any>, opts: { putStatus?: number; ignorePut?: boolean } = {}) {
@@ -215,6 +203,7 @@ describe("comments are appended with the [Claude d Mon] prefix", () => {
     await setWellnessNotesTool(env, { date: "2026-12-02", comments: "tired", dry_run: false }, api.fetchFn, NOW);
     const r = (await setWellnessNotesTool(env, { date: "2026-12-02", comments: "tired", dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
     expect(r.nothing_to_change).toBe(true);
+    expect(r.no_change).toBe(true);
     expect(api.writes().length).toBe(1);
   });
   it("refuses an empty or over-long comment", async () => {
@@ -227,7 +216,7 @@ describe("comments are appended with the [Claude d Mon] prefix", () => {
     const env = mkEnv("wellness");
     const broken = async () => new Response("x", { status: 500 });
     await expect(setWellnessNotesTool(env, { date: "2026-12-02", comments: "hi", dry_run: false }, broken, NOW)).rejects.toThrow(/nothing was written/);
-    expect(env.OAUTH_KV.puts).toBe(0);
+    expect(env.UNDO_LOG.puts).toBe(0);
   });
 });
 

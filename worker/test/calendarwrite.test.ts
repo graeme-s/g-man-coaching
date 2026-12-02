@@ -6,25 +6,13 @@ import { LIVE_TEST_NOTE, OLD_LOG_ENTRY_FOR_LIVE_NOTE, liveCalendar } from "./liv
 import { getCalendar } from "../src/calendar";
 import { WriteRefused, checkWrite, guardedWrite, isGmanOwned, type WriteEnv } from "../src/writes";
 import { registerWriteTools, undoLastWriteTool } from "../src/writetools";
+import { fakeUndoLog } from "./fakeUndoLog";
 
 const NOW = new Date("2026-12-03T09:00:00Z");
 
-function fakeKv() {
-  const store = new Map<string, string>();
-  const kv = {
-    puts: 0,
-    async put(k: string, v: string) { kv.puts++; store.set(k, v); },
-    async get(k: string) { return store.get(k) ?? null; },
-    async delete(k: string) { store.delete(k); },
-    async list({ prefix }: { prefix: string }) {
-      return { keys: [...store.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true };
-    },
-    store,
-  };
-  return kv;
-}
-const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { OAUTH_KV: any } =>
-  ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, OAUTH_KV: kv as any }) as any;
+const fakeKv = fakeUndoLog;
+const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { UNDO_LOG: any } =>
+  ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, UNDO_LOG: kv as any }) as any;
 
 // The fake calendar behaves like the live one (own UUID uid, end_date_local added, upsertOnUid never matches): see liveCalendar.ts.
 const fakeCalendar = liveCalendar;
@@ -107,6 +95,40 @@ describe("add_calendar_event", () => {
     expect(JSON.stringify(out) + [...kv.store.values()].join()).not.toMatch(/secret-key|Basic /);
   });
 
+  it("THE LIVE REPEAT: the same NOTE added twice writes once; the second call says no_change, sends nothing, logs nothing; ONE undo removes it", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv), api = liveCalendar();
+    const note = { category: "NOTE" as const, start_date: "2026-12-05", name: "test", dry_run: false };
+    await addCalendarEventTool(env, note, api.fetchFn, NOW);
+    expect(api.writes()).toHaveLength(1);
+    const logWrites = kv.puts, entries = kv.store.size;
+    // Intervals added its own end_date_local and uid to the single-day note; they must not count as a difference.
+    expect(api.events[0].end_date_local).toBeDefined();
+    for (const dry_run of [false, true]) {
+      const again = (await addCalendarEventTool(env, { ...note, dry_run }, api.fetchFn, NOW)).structuredContent as any;
+      expect(again.no_change).toBe(true);
+      expect(again.nothing_to_change).toBe(true);
+      expect(again.undoable).toBe(false);
+      expect(again.summary).toBe("NOTE 2026-12-05: 'test' is already on the calendar (nothing written)");
+    }
+    expect(api.writes()).toHaveLength(1); // no PUT
+    expect(kv.puts).toBe(logWrites); // no log write
+    expect(kv.store.size).toBe(entries);
+    // One undo takes the note away (the first undo is NOT a no-op restore of an identical copy).
+    await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW);
+    expect(api.events).toHaveLength(0);
+    expect(((await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any).nothing_to_undo).toBe(true);
+  });
+
+  it("a real change to an existing entry (new description) is still an update with a log entry", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv), api = liveCalendar();
+    const note = { category: "NOTE" as const, start_date: "2026-12-05", name: "test" };
+    await addCalendarEventTool(env, { ...note, dry_run: false }, api.fetchFn, NOW);
+    const out = (await addCalendarEventTool(env, { ...note, description: "more", dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(out.no_change).toBeUndefined();
+    expect(api.writes().map((w) => w.method)).toEqual(["POST", "PUT"]);
+    expect(kv.store.size).toBe(2);
+  });
+
   it("refuses categories that are not on the list, and bad dates or names, sending nothing", async () => {
     const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar();
     for (const category of ["WORKOUT", "PLAN", "TARGET", "SET_EFTP", "sick"]) {
@@ -129,7 +151,7 @@ describe("add_calendar_event", () => {
 
   it("no write if the undo log is missing, or the existing-entry look-up fails; a failed POST removes its log entry", async () => {
     const api = fakeCalendar();
-    await expect(addCalendarEventTool({ ...mkEnv("calendar"), OAUTH_KV: undefined } as any, { ...sick, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/undo log/);
+    await expect(addCalendarEventTool({ ...mkEnv("calendar"), UNDO_LOG: undefined } as any, { ...sick, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/undo log/);
     expect(api.writes()).toEqual([]);
     const blind = fakeCalendar([], { failGet: true });
     await expect(addCalendarEventTool(mkEnv("calendar"), { ...sick, dry_run: false }, blind.fetchFn, NOW)).rejects.toThrow(/nothing was written/);
@@ -310,9 +332,9 @@ describe("undo of add_calendar_event", () => {
 
   it("the undo still works when the second log save (the event id) failed: it falls back to the key", async () => {
     const kv = fakeKv(), env = mkEnv("calendar", kv);
-    const realPut = kv.put.bind(kv);
+    const realUpdate = kv.update.bind(kv);
     let n = 0;
-    kv.put = async (k: string, v: string) => { if (++n === 2) throw new Error("kv down"); return realPut(k, v); };
+    kv.update = async (k: string, e: any) => { if (++n >= 1) throw new Error("log down"); return realUpdate(k, e); };
     const api = fakeCalendar();
     const out = (await addCalendarEventTool(env, { ...sick, dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
     expect(out.summary).toMatch(/written/); // the write did not fail
@@ -324,7 +346,7 @@ describe("undo of add_calendar_event", () => {
 
   it("THE LIVE NOTE: an old log entry (no ids, uid = external_id = key) undoes via the key, DELETE by the live id", async () => {
     const kv = fakeKv(), env = mkEnv("calendar", kv);
-    kv.store.set("undo:2026-12-02T08:00:00.000Z-abcd", JSON.stringify(OLD_LOG_ENTRY_FOR_LIVE_NOTE));
+    kv.store.set("2026-12-02T08:00:00.000Z-abcd", JSON.stringify(OLD_LOG_ENTRY_FOR_LIVE_NOTE));
     const api = fakeCalendar([LIVE_TEST_NOTE, { id: 5, category: "NOTE", name: "Other", start_date_local: "2026-12-05T00:00:00", tags: [] }]);
 
     const dry = (await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any;
@@ -346,7 +368,7 @@ describe("undo of add_calendar_event", () => {
   it("an old log entry of an UPDATE (previous holds a uid) is restored by PUT with no uid in the body", async () => {
     const kv = fakeKv(), env = mkEnv("calendar", kv);
     const key = "gman-sick-2026-11-02-flu";
-    kv.store.set("undo:2026-12-02T08:00:00.000Z-abcd", JSON.stringify({
+    kv.store.set("2026-12-02T08:00:00.000Z-abcd", JSON.stringify({
       tool: "add_calendar_event", time: "2026-12-02T08:00:00.000Z", group: "calendar", endpoint: { method: "POST", path: "athlete/i0/events" }, undoable: true,
       previous: { category: "SICK", start_date_local: "2026-11-02T00:00:00", name: "Flu", description: "old", uid: key, external_id: key, tags: ["g-man"] },
       new: { category: "SICK", start_date_local: "2026-11-02T00:00:00", name: "Flu", description: "new", uid: key, external_id: key, tags: ["g-man"] },
@@ -412,7 +434,7 @@ describe("undo of add_calendar_event", () => {
 
   it("an old entry whose key is not on that day is 'already gone'; a failed day read is an error", async () => {
     const kv = fakeKv(), env = mkEnv("calendar", kv);
-    kv.store.set("undo:2026-12-02T08:00:00.000Z-abcd", JSON.stringify(OLD_LOG_ENTRY_FOR_LIVE_NOTE));
+    kv.store.set("2026-12-02T08:00:00.000Z-abcd", JSON.stringify(OLD_LOG_ENTRY_FOR_LIVE_NOTE));
     const empty = fakeCalendar([]);
     expect(((await undoLastWriteTool(env, {}, empty.fetchFn, NOW)).structuredContent as any).summary).toMatch(/already gone/);
     const blind = fakeCalendar([LIVE_TEST_NOTE], { failGet: true });

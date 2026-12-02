@@ -23,6 +23,9 @@
 // ASSUMPTIONS TABLE (names from the OpenAPI Event / EventEx schemas)
 //   - CONFIRMED (live, 2 Dec 2026): Intervals replaces a non-UUID uid with its own UUID; external_id and tags are kept; a
 //     single-day event gets end_date_local = start + 1 day. (So undo's drift check ignores end_date_local.)
+//   - CONFIRMED (live, 2 Dec 2026): an identical repeat add_calendar_event used to PUT an unchanged event and log a useless undo entry.
+//     Now only the fields WE send are compared with the stored event (diffFields; Intervals' extras such as id, uid and
+//     end_date_local on a single day are ignored). Nothing differs -> no_change: true, NO request, NO undo entry, also on a dry run.
 //   - Body fields we send: category, start_date_local ("YYYY-MM-DDT00:00:00"), end_date_local (same shape, optional),
 //     name, description (optional), external_id, tags. NEVER uid. The answer is the saved Event, with its numeric `id`.
 //   - GET events/{eventId} (spec: operation getEvent) returns one event; a 404 means it is gone. Any other error is an error.
@@ -35,7 +38,7 @@ import { z } from "zod";
 import { IntervalsError, intervalsGet, shiftDate, type FetchFn } from "./intervals";
 import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, clearCalendarCache, slugify } from "./calendar";
 import {
-  CALENDAR_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, isGmanOwned, logThenWrite,
+  CALENDAR_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, isGmanOwned, logThenWrite, undoLogOf,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
 
@@ -70,6 +73,23 @@ export const keepFields = (e: any, fields: readonly string[] = CALENDAR_WRITE_FI
   }
   return out;
 };
+
+// Field by field difference between what is stored and what we want to write. ONLY the fields present in `want` are compared, so
+// Intervals' own extras (id, uid, end_date_local on a single day, ...) never count. Dates are compared to the second, and a tag
+// list counts as equal when every tag we want is already there. Empty result = writing would change nothing.
+export function diffFields(have: any, want: Record<string, unknown>): { field: string; from: unknown; to: unknown }[] {
+  const out: { field: string; from: unknown; to: unknown }[] = [];
+  for (const [f, to] of Object.entries(want)) {
+    let from = have?.[f];
+    if ((f === "start_date_local" || f === "end_date_local") && typeof from === "string") from = from.slice(0, 19);
+    if (f === "tags") {
+      const mine = new Set(Array.isArray(from) ? from : []);
+      if ((to as string[]).every((t) => mine.has(t))) continue;
+    } else if (from === to) continue;
+    out.push({ field: f, from: from ?? null, to });
+  }
+  return out;
+}
 
 // Find the event with this key (external_id) on its start day. Throws if the call fails (the caller refuses to write then).
 export async function findByKey(env: WriteEnv, key: string, date: string, fetchFn?: FetchFn): Promise<any | undefined> {
@@ -151,11 +171,18 @@ export async function addCalendarEventTool(
   const line = `${existing ? "Updated" : "Added"} ${args.category} ${span}: ${name}`;
   const base = { event: body, key, replaces_existing: !!existing, ...(existing ? { event_id: existing.id, previous_version: keepFields(existing) } : {}) };
 
+  // Already exactly like this? Then write nothing, log nothing (also on a dry run): the same call twice must not leave two undo steps.
+  if (existing && diffFields(existing, body).length === 0) {
+    return asResult({
+      ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, no_change: true,
+      summary: `${args.category} ${span}: '${name}' is already on the calendar (nothing written)`,
+    });
+  }
   if (dryRun) {
     return asResult({ ...base, dry_run: true, undoable: true, request: describeRequest(req, path), summary: `${line} (dry run, nothing written)` });
   }
 
-  if (!env.OAUTH_KV) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
+  undoLogOf(env); // refuses when the undo log is missing
   // Log first (a failed log means NO write). For an update the log holds the previous version; for a new entry, nothing.
   const entry: UndoEntry = {
     tool: "add_calendar_event", time: now.toISOString(), group: "calendar",
@@ -186,8 +213,7 @@ export async function addCalendarEventTool(
 export async function undoCalendarEvent(
   env: WriteEnv, entry: UndoEntry, dryRun: boolean, fetchFn?: FetchFn, now: Date = new Date(),
 ) {
-  const kv = env.OAUTH_KV;
-  if (!kv) throw new WriteRefused("The undo log (KV) is not available.");
+  undoLogOf(env); // refuses when the undo log is missing
   // Older log entries hold the key under both uid and external_id.
   const key = String(entry.new.external_id ?? entry.new.uid ?? "");
   const startDate = String(entry.new.start_date_local ?? "").slice(0, 10);
@@ -202,7 +228,7 @@ export async function undoCalendarEvent(
   }
   const base = { undoing: { tool: entry.tool, time: entry.time }, key, found_by: loggedId !== undefined ? "event id" : "key" };
   if (!current) {
-    return { markUndone: !dryRun, data: { ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `The entry ${key} is already gone from the calendar (nothing to undo).` } };
+    return { markUndone: !dryRun, data: { ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, no_change: true, summary: `The entry ${key} is already gone from the calendar (nothing to undo).` } };
   }
   if (!isGmanOwned(current)) {
     throw new WriteRefused(`Refused: the event ${key} is not tagged ${GMAN_TAG} (or has no ${GMAN_PREFIX} external_id), so it is not ours to change.`);

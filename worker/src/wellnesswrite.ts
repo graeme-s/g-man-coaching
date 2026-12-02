@@ -134,7 +134,7 @@ export async function setWellnessNotesTool(env: WriteEnv, args: Args, fetchFn?: 
     } catch { base.raw_today_unavailable = true; }
   }
   if (changed.length === 0) {
-    return asResult({ ...base, dry_run: dryRun, nothing_to_change: true, summary: `Wellness ${date}: the values already match (nothing written)` });
+    return asResult({ ...base, dry_run: dryRun, nothing_to_change: true, no_change: true, summary: `Wellness ${date}: the values already match (nothing written)` });
   }
   const req: WriteRequest = { method: "PUT", path: `athlete/${env.INTERVALS_ATHLETE_ID}/wellness/${date}`, body };
   const { path } = checkWrite(env, req); // the same checks a real write must pass (throws on any device field)

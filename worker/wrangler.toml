@@ -17,6 +17,16 @@ class_name = "GManMCP"
 tag = "v1"
 new_sqlite_classes = ["GManMCP"]
 
+# Undo log (class UndoLog in src/undolog.ts): ONE SQLite-backed Durable Object, strongly consistent (KV was not).
+# SQLite-backed Durable Objects are available on the Workers Free plan.
+[[durable_objects.bindings]]
+name = "UNDO_LOG"
+class_name = "UndoLog"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["UndoLog"]
+
 # Login (issue #9). /mcp requires an OAuth token; only this GitHub account can get one.
 [vars]
 ALLOWED_GITHUB_LOGIN = "graeme-s"

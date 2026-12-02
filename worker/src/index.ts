@@ -2,9 +2,10 @@
 import OAuthProvider, { type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { handleAuthRoutes } from "./auth";
 import { GManMCP } from "./mcp";
+import { UndoLog } from "./undolog";
 
 // The Durable Object class must be exported from the Worker entry point.
-export { GManMCP };
+export { GManMCP, UndoLog };
 
 export interface Env {
   // Secrets, set with `wrangler secret put` (never stored in the repo).
@@ -18,6 +19,8 @@ export interface Env {
   WRITE_GROUPS?: string;
   // Durable Object namespace for MCP sessions (see wrangler.toml).
   MCP_OBJECT: DurableObjectNamespace;
+  // Durable Object namespace for the undo log (class UndoLog, SQLite-backed; see undolog.ts and wrangler.toml).
+  UNDO_LOG: DurableObjectNamespace<UndoLog>;
   // Login (see auth.ts). Secrets: set with `wrangler secret put`.
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;

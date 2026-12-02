@@ -50,10 +50,10 @@
 import { z } from "zod";
 import { type FetchFn, IntervalsError, intervalsGet, shiftDate } from "./intervals";
 import { GMAN_PREFIX, GMAN_TAG, clearCalendarCache, isGmanOwned, slugify } from "./calendar";
-import { findByKey, getEventById, keepFields } from "./calendarwrite";
+import { diffFields, findByKey, getEventById, keepFields } from "./calendarwrite";
 import { MAX_SESSIONS, currentWeek, dayOf, listWeekPlanEvents, ownedPlanEvents, parsePlanKey, planKey, weekMonday, type PlanWeek } from "./planweek";
 import {
-  PLAN_MAX_SECS, PLAN_MIN_SECS, PLAN_TYPES, PLAN_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, logThenWrite,
+  PLAN_MAX_SECS, PLAN_MIN_SECS, PLAN_TYPES, PLAN_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, logThenWrite, undoLogOf,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
 
@@ -152,20 +152,6 @@ export function buildSession(s: SessionIn, week: PlanWeek): Record<string, unkno
   };
 }
 
-// Field by field difference between what is stored and what we want to write (only fields present in `want`).
-function diffFields(have: any, want: Record<string, unknown>): { field: string; from: unknown; to: unknown }[] {
-  const out: { field: string; from: unknown; to: unknown }[] = [];
-  for (const [f, to] of Object.entries(want)) {
-    let from = have?.[f];
-    if (f === "start_date_local" && typeof from === "string") from = from.slice(0, 19);
-    if (f === "tags") {
-      const mine = new Set(Array.isArray(from) ? from : []);
-      if ((to as string[]).every((t) => mine.has(t))) continue;
-    } else if (from === to) continue;
-    out.push({ field: f, from: from ?? null, to });
-  }
-  return out;
-}
 
 // After a real PUT: any field we did NOT send that moved (the spec does not say whether a PUT is partial or full).
 const SERVER_OWN = /^(icu_|ss_|updated$|push_errors$|carbs_|joules|uid$|end_date_local$)/;
@@ -256,7 +242,7 @@ export async function writeWeekPlanTool(
     ...(left.length ? { note: "Sessions already planned this week but not in this request are left as they are. Use remove_planned_session to drop one." } : {}),
   };
   if (creates.length === 0 && updates.length === 0) {
-    return asResult({ ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `Week ${week.label}: every session is already on the calendar as asked (nothing to write)` });
+    return asResult({ ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, no_change: true, summary: `Week ${week.label}: every session is already on the calendar as asked (nothing to write)` });
   }
   // New sessions: ONE bulk POST. Changed sessions: one PUT by id each. (We never rely on Intervals matching a uid.)
   const requests: WriteRequest[] = [];
@@ -268,7 +254,7 @@ export async function writeWeekPlanTool(
   if (dryRun) {
     return asResult({ ...base, dry_run: true, undoable: true, request: described[0], requests: described, summary: `${line} (dry run, nothing written)` });
   }
-  if (!env.OAUTH_KV) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
+  undoLogOf(env); // refuses when the undo log is missing
   const entry: UndoEntry = {
     tool: "write_week_plan", time: now.toISOString(), group: "plan",
     endpoint: { method: requests[0].method, path: checkWrite(env, requests[0]).path, ...(requests[0].query ? { query: { ...BULK_QUERY } } : {}) },
@@ -356,7 +342,7 @@ export async function updatePlannedSessionTool(
   const changes = diffFields(existing, want);
   const before = keep(existing);
   const base = { key, new_key: newKey, event_id: existing.id, tier: "tell", before };
-  if (changes.length === 0) return asResult({ ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `${key}: no change needed (nothing written)` });
+  if (changes.length === 0) return asResult({ ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, no_change: true, summary: `${key}: no change needed (nothing written)` });
 
   // The whole allowed record goes in every time, so external_id and the g-man tag can never be lost, whatever a PUT does with missing fields.
   const body: Record<string, unknown> = { ...before, ...want, tags: [...new Set([...(Array.isArray(existing.tags) ? existing.tags : []), GMAN_TAG])] };
@@ -449,7 +435,7 @@ function requireOwned(current: any, key: string) {
 }
 
 export async function undoPlan(env: WriteEnv, entry: UndoEntry, dryRun: boolean, fetchFn?: FetchFn, now: Date = new Date()) {
-  if (!env.OAUTH_KV) throw new WriteRefused("The undo log (KV) is not available.");
+  undoLogOf(env); // refuses when the undo log is missing
   const base = { undoing: { tool: entry.tool, time: entry.time } };
   const incomplete = () => new WriteRefused("Undo of this plan write is not possible: its log record is incomplete.");
   const requests: WriteRequest[] = [];
@@ -486,7 +472,7 @@ export async function undoPlan(env: WriteEnv, entry: UndoEntry, dryRun: boolean,
     const date = String(written.start_date_local ?? "").slice(0, 10);
     if (!parsePlanKey(key) || !DATE.test(date)) throw incomplete();
     const cur = await eventFinder(env, entry, date, date, fetchFn)(key, asId(entry.result_ids?.event_id));
-    if (!cur) return { markUndone: !dryRun, data: { ...base, key, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `The session ${key} is not on the calendar any more (nothing to undo).` } };
+    if (!cur) return { markUndone: !dryRun, data: { ...base, key, dry_run: dryRun, undoable: false, nothing_to_change: true, no_change: true, summary: `The session ${key} is not on the calendar any more (nothing to undo).` } };
     requireOwned(cur, key);
     const d = drifted(cur, written);
     if (d.length) throw new WriteRefused(`Refused: ${key} was changed again since (${d.join(", ")}), so undo would overwrite that. Fix it by hand in intervals.icu.`);
@@ -500,7 +486,7 @@ export async function undoPlan(env: WriteEnv, entry: UndoEntry, dryRun: boolean,
     const back = await eventFinder(env, entry, date, date, fetchFn)(key, undefined);
     if (back) {
       if (!isGmanOwned(back)) throw new WriteRefused(`Refused: an event with key ${key} is on ${date} but is not tagged ${GMAN_TAG}, so it is not ours to touch.`);
-      return { markUndone: !dryRun, data: { ...base, key, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `The session ${key} is already back on the calendar (nothing to restore).` } };
+      return { markUndone: !dryRun, data: { ...base, key, dry_run: dryRun, undoable: false, nothing_to_change: true, no_change: true, summary: `The session ${key} is already back on the calendar (nothing to restore).` } };
     }
     requests.push({ method: "POST", path: bulkPath(env), query: { ...BULK_QUERY }, body: [keep(prev)] });
     line = `Undo: put the removed session ${key} back`;
@@ -509,7 +495,7 @@ export async function undoPlan(env: WriteEnv, entry: UndoEntry, dryRun: boolean,
   const described = requests.map((r) => describeRequest(r, checkWrite(env, r).path)); // every request passes the guard before anything is sent
   const answer = { ...base, ...(gone.length ? { already_gone: gone } : {}), requests: described };
   if (requests.length === 0) {
-    return { markUndone: !dryRun, data: { ...answer, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: "Every session of that write is already gone from the calendar (nothing to undo)." } };
+    return { markUndone: !dryRun, data: { ...answer, dry_run: dryRun, undoable: false, nothing_to_change: true, no_change: true, summary: "Every session of that write is already gone from the calendar (nothing to undo)." } };
   }
   if (dryRun) return { markUndone: false, data: { ...answer, dry_run: true, undoable: false, summary: `${line} (dry run, nothing written)` } };
 

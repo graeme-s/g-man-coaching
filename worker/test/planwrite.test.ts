@@ -7,25 +7,13 @@ import { liveCalendar } from "./liveCalendar";
 import { getWeeklySummary } from "../src/weekly";
 import { WriteRefused, checkWrite, guardedWrite, type WriteEnv } from "../src/writes";
 import { registerWriteTools, undoLastWriteTool } from "../src/writetools";
+import { fakeUndoLog } from "./fakeUndoLog";
 
 const NOW = new Date("2026-12-02T09:00:00Z"); // Wednesday 2 Dec 2026: week 2026W49 = Mon 30 Nov to Sun 6 Dec
 
-function fakeKv() {
-  const store = new Map<string, string>();
-  const kv = {
-    puts: 0,
-    async put(k: string, v: string) { kv.puts++; store.set(k, v); },
-    async get(k: string) { return store.get(k) ?? null; },
-    async delete(k: string) { store.delete(k); },
-    async list({ prefix }: { prefix: string }) {
-      return { keys: [...store.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true };
-    },
-    store,
-  };
-  return kv;
-}
-const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { OAUTH_KV: any } =>
-  ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, OAUTH_KV: kv as any }) as any;
+const fakeKv = fakeUndoLog;
+const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { UNDO_LOG: any } =>
+  ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, UNDO_LOG: kv as any }) as any;
 
 // The fake calendar behaves like the live one (own UUID uid, end_date_local added, upsertOnUid never matches): see liveCalendar.ts.
 const fakeCalendar = (initial: any[] = [], opts: { failGet?: boolean; failBulk?: number; failPutId?: number; failById?: number; activities?: any[] } = {}) =>
@@ -194,6 +182,7 @@ describe("write_week_plan: real write, our own upsert, update, ownership", () =>
     expect(cal.events[0].uid).not.toBe(K.thu); // Intervals' own UUID
     const again: any = (await writeWeekPlanTool(env, { sessions: [ftpTest, longRide], dry_run: false }, cal.fetchFn, NOW)).structuredContent;
     expect(again.nothing_to_change).toBe(true);
+    expect(again.no_change).toBe(true);
     expect(cal.writes()).toHaveLength(1); // no second POST
     expect(cal.events).toHaveLength(2); // no duplicates
     expect(kv.puts).toBe(2);
@@ -253,7 +242,7 @@ describe("write_week_plan: real write, our own upsert, update, ownership", () =>
     await expect(writeWeekPlanTool(env, { sessions: [ftpTest], dry_run: false }, bad.fetchFn, NOW)).rejects.toThrow(/nothing was written/);
     expect(bad.writes()).toHaveLength(0);
     const noKv = fakeCalendar();
-    await expect(writeWeekPlanTool({ ...env, OAUTH_KV: undefined }, { sessions: [ftpTest], dry_run: false }, noKv.fetchFn, NOW)).rejects.toThrow(/undo log/);
+    await expect(writeWeekPlanTool({ ...env, UNDO_LOG: undefined }, { sessions: [ftpTest], dry_run: false }, noKv.fetchFn, NOW)).rejects.toThrow(/undo log/);
     expect(noKv.writes()).toHaveLength(0);
     const kv = fakeKv();
     const refused = fakeCalendar([], { failBulk: 422 });
@@ -310,7 +299,7 @@ describe("update_planned_session and remove_planned_session", () => {
     expect(Object.keys(put.body)).not.toContain("uid");
     expect(Object.keys(put.body)).not.toContain("id");
     expect(cal.events[0].external_id).toBe(K.sat);
-    expect(JSON.parse([...(env.OAUTH_KV as any).store.values()][0]).result_ids).toEqual({ event_id: 7 });
+    expect(JSON.parse([...(env.UNDO_LOG as any).store.values()][0]).result_ids).toEqual({ event_id: 7 });
   });
 
   it("warns when intervals.icu did not keep the new external_id", async () => {
@@ -333,6 +322,7 @@ describe("update_planned_session and remove_planned_session", () => {
     await expect(up({ date: "2026-12-05" })).rejects.toThrow(/already exists/);
     const none: any = (await up({ name: "FTP test" })).structuredContent;
     expect(none.nothing_to_change).toBe(true);
+    expect(none.no_change).toBe(true);
     expect(cal.writes()).toHaveLength(0);
   });
 
@@ -401,9 +391,9 @@ describe("undo", () => {
 
   it("a log entry WITHOUT ids (the id save failed) is found again by external_id on the day", async () => {
     const kv = fakeKv(), env = mkEnv("plan", kv);
-    const realPut = kv.put.bind(kv);
+    const realUpdate = kv.update.bind(kv);
     let n = 0;
-    kv.put = async (k: string, v: string) => { if (++n === 2) throw new Error("kv down"); return realPut(k, v); };
+    kv.update = async (k: string, e: any) => { if (++n >= 1) throw new Error("log down"); return realUpdate(k, e); };
     const cal = fakeCalendar();
     await writeWeekPlanTool(env, { sessions: [ftpTest, bonus], dry_run: false }, cal.fetchFn, NOW);
     expect(JSON.parse([...kv.store.values()][0]).result_ids).toBeUndefined();
