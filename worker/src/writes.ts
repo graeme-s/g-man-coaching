@@ -17,6 +17,7 @@
 import { BASE, IntervalsError, authHeaders, type FetchFn, type IntervalsEnv } from "./intervals";
 import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, isGmanOwned } from "./calendar";
 import { MAX_SESSIONS, parsePlanUid } from "./planweek";
+import { SCALE_MAX, SCALE_MIN, SUBJECTIVE_FIELDS } from "./wellnessscale";
 
 // ---------------------------------------------------------------------------------------------
 // GROUPS (per-group switches). WRITE_GROUPS in wrangler.toml is a comma list of these. It ships EMPTY.
@@ -220,7 +221,42 @@ const planBulkCheck = (body: Record<string, unknown>, query: Record<string, stri
   return planEventCheck(body);
 };
 
+// ---------------------------------------------------------------------------------------------
+// SUBJECTIVE WELLNESS (issue #64, group "wellness"). Only the six subjective fields and the comments text may be sent;
+// every device field (weight, restingHR, hrv, sleep*, steps, spO2, respiration...) is refused, twice: by the ban list above
+// and by this entry's field list. The numbers must be whole and inside the (UNCONFIRMED) scale in wellnessscale.ts.
+// `null` is accepted only so undo can put back "not set". The date window (today, up to 7 days back) needs the clock,
+// so the tool checks that; here the path must be a real calendar date.
+// ---------------------------------------------------------------------------------------------
+export const MAX_WELLNESS_COMMENTS = 8000;
+const wellnessCheck = (body: Record<string, unknown>) => {
+  for (const f of SUBJECTIVE_FIELDS) {
+    if (!(f in body)) continue;
+    const v = body[f];
+    if (v !== null && !(typeof v === "number" && Number.isInteger(v) && v >= SCALE_MIN && v <= SCALE_MAX)) {
+      return `${f} must be a whole number from ${SCALE_MIN} to ${SCALE_MAX}`;
+    }
+  }
+  if ("comments" in body) {
+    const c = body.comments;
+    if (c !== null && !(typeof c === "string" && c.trim() !== "" && c.length <= MAX_WELLNESS_COMMENTS)) {
+      return `comments must be text of 1 to ${MAX_WELLNESS_COMMENTS} characters`;
+    }
+  }
+  return undefined;
+};
+
 export const ALLOWED_WRITES: AllowedWrite[] = [
+  {
+    // Update ONE day's wellness record. The spec says only the fields provided are changed (operation updateWellness).
+    name: "wellness (subjective fields and comments, one day)",
+    group: "wellness",
+    method: "PUT",
+    path: /^athlete\/([^/]+)\/wellness\/(\d{4}-\d{2}-\d{2})$/,
+    fields: WELLNESS_ALLOWED_FIELDS,
+    query: [],
+    checkBody: wellnessCheck,
+  },
   {
     // Create one calendar event, or update the one that has the same uid (upsert). Never a list, never a range.
     name: "calendar event (create / upsert on uid)",

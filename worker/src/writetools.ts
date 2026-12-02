@@ -1,5 +1,5 @@
 // WRITE TOOLS (issue #54): update_threshold_settings (#15), add_calendar_event (#55, calendarwrite.ts), add_activity_note and set_activity_feedback (#63, notewrite.ts),
-// write_week_plan, update_planned_session and remove_planned_session (#56, planwrite.ts), and undo_last_write.
+// write_week_plan, update_planned_session and remove_planned_session (#56, planwrite.ts), set_wellness_notes (#64, wellnesswrite.ts) and undo_last_write.
 // Everything that changes intervals.icu goes through guardedWrite() in writes.ts. Nothing here talks to
 // intervals.icu with a non-GET request directly.
 //
@@ -26,6 +26,7 @@ import {
   removePlannedInput, removePlannedSessionTool, undoPlan, updatePlannedInput, updatePlannedSessionTool, weekPlanInput, writeWeekPlanTool,
 } from "./planwrite";
 import { addActivityNoteTool, feedbackInput, noteInput, setActivityFeedbackTool, undoActivityFeedback } from "./notewrite";
+import { setWellnessNotesTool, undoWellness, wellnessInput } from "./wellnesswrite";
 import { clearSportSettingsCache, getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
   ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
@@ -215,6 +216,7 @@ export const undoInput = {
 type Undoer = (env: WriteEnv, entry: UndoEntry, dryRun: boolean, fetchFn?: FetchFn, now?: Date) => Promise<{ markUndone: boolean; data: Record<string, unknown> }>;
 const UNDOERS: Record<string, Undoer> = {
   set_activity_feedback: undoActivityFeedback,
+  set_wellness_notes: undoWellness,
   add_calendar_event: undoCalendarEvent,
   write_week_plan: undoPlan,
   update_planned_session: undoPlan,
@@ -390,6 +392,23 @@ export const WRITE_TOOLS: WriteToolDef[] = [
       "Undo with undo_last_write (it puts the session back).",
     inputSchema: removePlannedInput,
     run: (env, args, f) => removePlannedSessionTool(env, args, f),
+  },
+  {
+    name: "set_wellness_notes",
+    groups: ["wellness"],
+    tier: "tell",
+    description:
+      "LOGS how the athlete says they feel on one day in their PRIVATE intervals.icu wellness record: soreness, fatigue, stress, mood, motivation, injury (each as a WORD) and/or a comment, for `date` (today or up to 7 days back, never the future). " +
+      "Only these seven fields can be written. Device data (weight, resting HR, HRV, sleep, steps, SpO2 and so on) belongs to the athlete's devices and is refused. " +
+      "WORDS, not numbers: soreness, fatigue, stress and injury take none / low / moderate / high / extreme; mood and motivation take very_low / low / moderate / high / very_high. Use the athlete's own wording to pick the nearest word. " +
+      "THE SCALE IS UNCONFIRMED: the number each word becomes, the range, and which direction is good are NOT known yet (to be calibrated before this group is enabled: set each field once by hand in Intervals and read it back). Never quote or interpret the stored numbers; talk in the athlete's words. " +
+      "TIER: tell. Only write what the athlete has told you. dry_run defaults to TRUE (shows the change and writes nothing; it also returns raw_today, today's raw stored numbers, for calibration). " +
+      "Call with dry_run: false, then TELL the athlete in ONE line what you logged and that it can be undone, using `summary`, e.g. \"Logged soreness: moderate, comment added (can be undone).\" " +
+      "COMMENTS ARE PRIVATE, so this is where personal context belongs (illness, family, work stress, sleep worries), NOT in activity notes, which other people may see. " +
+      "A comment is APPENDED as a new line prefixed [Claude <d Mon>] (e.g. [Claude 2 Dec]); existing comments are never replaced. Keep it short and factual. " +
+      "The result gives previous and new values (with words). Undo with undo_last_write: it restores the previous values and the exact previous comment text, and refuses if the day was changed again since.",
+    inputSchema: wellnessInput,
+    run: (env, args, f) => setWellnessNotesTool(env, args, f),
   },
   {
     name: "undo_last_write",

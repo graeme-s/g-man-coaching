@@ -127,11 +127,12 @@ describe("the ban list and allowlist (every one throws)", () => {
       expect(sent).toBe(0);
     });
   }
-  it("a wellness write with only allowed fields is still not on the allowlist this release", () => {
-    expect(() => checkWrite(env, { method: "PUT", path: "athlete/i0/wellness/2026-12-01", body: { mood: 3 } })).toThrow(/not on the write allowlist/);
+  it("a wellness write with only allowed fields passes when the wellness group is on, and not when it is off", () => {
+    expect(() => checkWrite(env, { method: "PUT", path: "athlete/i0/wellness/2026-12-01", body: { mood: 3 } })).not.toThrow();
+    expect(() => checkWrite(mkEnv("thresholds"), { method: "PUT", path: "athlete/i0/wellness/2026-12-01", body: { mood: 3 } })).toThrow(/not enabled/);
   });
-  it("only sport-settings, the calendar and plan event endpoints and the notes endpoints are on the allowlist", () => {
-    expect(ALLOWED_WRITES.map((a) => `${a.group} ${a.method}`).sort()).toEqual(["calendar DELETE", "calendar POST", "notes POST", "notes PUT", "plan DELETE", "plan POST", "plan PUT", "thresholds PUT"]);
+  it("only sport-settings, the calendar and plan event endpoints the notes endpoints and the wellness endpoint are on the allowlist", () => {
+    expect(ALLOWED_WRITES.map((a) => `${a.group} ${a.method}`).sort()).toEqual(["calendar DELETE", "calendar POST", "notes POST", "notes PUT", "plan DELETE", "plan POST", "plan PUT", "thresholds PUT", "wellness PUT"]);
   });
   it("refuses other sports, another athlete, odd paths", () => {
     const ok = { method: "PUT" as const, body: { ftp: 250 }, query: { recalcHrZones: false } };
