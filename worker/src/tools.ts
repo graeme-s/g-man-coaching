@@ -374,6 +374,20 @@ export const windowOutput = {
   first_half_power_hr: windowNum("Power:HR of the first half of the window"),
   second_half_power_hr: windowNum("Power:HR of the second half of the window"),
   decoupling_pct: windowNum("(first half - second half) / first half x 100 of Power:HR; positive = drift (HR rising for the same power)"),
+  source: z.string().optional().describe("Where the numbers came from: \"interval-stats\" (intervals.icu's own) or \"streams (fallback)\" (worked out here, the extra fields below are then missing)"),
+  max_watts: windowNum("Highest power (W) in the window (interval-stats only)"),
+  average_watts_kg: windowNum("Average power per kg (interval-stats only)"),
+  intensity: windowNum("Intensity of the window as a percentage of FTP, 82.5 = 0.825 (interval-stats only)"),
+  training_load: windowNum("Training load of the window (interval-stats only)"),
+  joules: windowNum("Work done in the window (J, interval-stats only)"),
+  joules_above_ftp: windowNum("Work above FTP in the window (J, interval-stats only)"),
+  min_heartrate: windowNum("Lowest heart rate (bpm, interval-stats only)"),
+  wbal_start: windowNum("W' balance at the start of the window (J, interval-stats only)"),
+  wbal_end: windowNum("W' balance at the end of the window (J, interval-stats only)"),
+  average_cadence: windowNum("Average cadence (rpm, interval-stats only)"),
+  zone: windowNum("Power zone of the window (number, interval-stats only)"),
+  average_gradient: windowNum("Average gradient (%, interval-stats only)"),
+  total_elevation_gain: windowNum("Climbing in the window (m, interval-stats only)"),
 };
 
 export const toolDescriptions = {
@@ -383,6 +397,8 @@ export const toolDescriptions = {
     "power_hr (average power / average HR) and decoupling_pct for that window only. " +
     "Decoupling compares Power:HR of the first half of the window with the second half: (first - second) / first x 100. Positive = drift (HR rose for the same power, i.e. fatigue or heat); about 0 or negative = steady. " +
     "Use it to (1) read decoupling WITHOUT a post-race cooldown or warm-up: set end (or start) to clip it out, and (2) split out a climb or a hard section for a race debrief, by seconds or by a distance range. " +
+    "The numbers come from intervals.icu's own interval-stats (`source: \"interval-stats\"`), which also adds max_watts, average_watts_kg, intensity (% of FTP), training_load, joules, joules_above_ftp, min_heartrate, wbal_start / wbal_end (W' balance in joules at the start and end: use them to see how much of W' a climb or an effort used), average_cadence, zone, average_gradient and total_elevation_gain. " +
+    "If interval-stats cannot be read the numbers are worked out from the ride's second-by-second data instead (`source: \"streams (fallback)\"`) and those extra fields are missing. " +
     "Power fields are left out if the ride has no power; a window in metres needs a distance stream. " +
     "Errors: window outside the ride, end not after start, or shorter than 60 s. Cached for 1 hour. " + GLOSSARY,
   get_power_curve:

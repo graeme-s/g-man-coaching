@@ -157,24 +157,87 @@ describe("response shapes", () => {
     const nested = Object.fromEntries(ride().map((s) => [s.type, { data: s.data }]));
     expect((await okc(nested, { start: 0, end: 300 })).avg_hr).toBe(140);
   });
-  it("calls the streams endpoint once", async () => {
+  it("falls back to the streams maths when interval-stats is not usable (this fake answers every URL with streams)", async () => {
     const urls: string[] = [];
-    await call(ride(), {}, null, urls);
-    expect(urls).toEqual(["https://intervals.icu/api/v1/activity/a1/streams?types=time,watts,heartrate,distance"]);
+    const r = await call(ride(), {}, null, urls);
+    expect(urls).toEqual([
+      "https://intervals.icu/api/v1/activity/a1/streams?types=time,watts,heartrate,distance",
+      "https://intervals.icu/api/v1/activity/a1/interval-stats?start_index=0&end_index=599",
+    ]);
+    expect(r.structuredContent.source).toBe("streams (fallback)");
+    expect(r.structuredContent.avg_power_w).toBe(200);
+    expect("wbal_start" in r.structuredContent).toBe(false);
+  });
+});
+
+// A fake API that answers the streams URL with streams and the interval-stats URL with `stats` (or an error status).
+const withStats = (stats: any, status = 200) => {
+  const urls: string[] = [];
+  const fn = async (url: string) => {
+    urls.push(url);
+    if (url.includes("/interval-stats")) return status === 200 ? new Response(JSON.stringify(stats)) : new Response("x", { status });
+    return new Response(JSON.stringify(ride()));
+  };
+  return { urls, run: (args: any, cache: any = null) => windowTool(env, { id: "a1", ...args }, fn, NOW, cache) as Promise<any> };
+};
+const STATS = {
+  average_watts: 181, weighted_average_watts: 179.6, max_watts: 640, average_watts_kg: 2.3, intensity: 72, training_load: 41,
+  joules: 435000, joules_above_ftp: 1200, average_heartrate: 152, min_heartrate: 101, max_heartrate: 171, decoupling: 3.4,
+  wbal_start: 20000, wbal_end: 14500, average_cadence: 88, zone: 3, average_gradient: 1.2, total_elevation_gain: 230,
+};
+
+describe("interval-stats source (#46)", () => {
+  it("uses intervals.icu's numbers, adds the new fields and keeps every old one", async () => {
+    const f = withStats(STATS);
+    const res = await f.run({ start: 60, end: 360 });
+    expect(res.isError).toBeUndefined();
+    expect(() => z.object(windowOutput).parse(res.structuredContent)).not.toThrow();
+    const r = res.structuredContent;
+    expect(f.urls[1]).toBe("https://intervals.icu/api/v1/activity/a1/interval-stats?start_index=60&end_index=359"); // end included
+    expect(r).toMatchObject({
+      source: "interval-stats", avg_power_w: 181, normalised_power_w: 179.6, avg_hr: 152, max_hr: 171, decoupling_pct: 3.4,
+      max_watts: 640, intensity: 72, training_load: 41, wbal_start: 20000, wbal_end: 14500, zone: 3,
+      min_heartrate: 101, average_gradient: 1.2, total_elevation_gain: 230, joules: 435000, joules_above_ftp: 1200,
+      // untouched streams fields:
+      start_secs: 60, end_secs: 360, duration_secs: 300, power_hr: 1.43, unit: "seconds",
+    });
+  });
+  it("a metres window is converted to the exact sample positions", async () => {
+    const f = withStats(STATS);
+    await f.run({ start: 600, end: 1190, unit: "metres" }); // 10 m per sample: samples 60 to 119
+    expect(f.urls[1]).toContain("start_index=60&end_index=119");
+  });
+  it("fields interval-stats leaves out keep the streams value", async () => {
+    const r = (await withStats({ wbal_start: 5 }).run({ start: 0, end: 300 })).structuredContent;
+    expect(r).toMatchObject({ source: "interval-stats", avg_power_w: 200, avg_hr: 140, wbal_start: 5 });
+    expect("wbal_end" in r).toBe(false);
+  });
+  it("HTTP error or odd answer: streams numbers, source says so, nothing cached", async () => {
+    for (const f of [withStats({}, 500), withStats([1])]) {
+      const cache = fakeCache();
+      const res = await f.run({ start: 0, end: 300 }, cache);
+      expect(res.isError).toBeUndefined();
+      expect(res.structuredContent).toMatchObject({ source: "streams (fallback)", avg_power_w: 200, normalised_power_w: 200 });
+      expect(cache.store.size).toBe(0);
+    }
+  });
+  it("input errors still come from the streams checks", async () => {
+    const res = await withStats(STATS).run({ start: 900, end: 1000 });
+    expect(res.isError).toBe(true);
   });
 });
 
 describe("cache", () => {
   it("second identical call is served from the cache; a different window is not", async () => {
     const cache = fakeCache();
-    const urls: string[] = [];
-    const a = await call(ride(), { start: 0, end: 300 }, cache, urls);
-    const b = await call(ride(), { start: 0, end: 300 }, cache, urls);
-    expect(urls).toHaveLength(1);
+    const f = withStats(STATS);
+    const a = await f.run({ start: 0, end: 300 }, cache);
+    const b = await f.run({ start: 0, end: 300 }, cache);
+    expect(f.urls).toHaveLength(2); // streams + interval-stats, once
     expect(b.structuredContent.avg_power_w).toBe(a.structuredContent.avg_power_w);
-    await call(ride(), { start: 0, end: 301 }, cache, urls);
-    await call(ride(), { start: 0, end: 3000, unit: "metres" }, cache, urls);
-    expect(urls).toHaveLength(3);
+    await f.run({ start: 0, end: 301 }, cache);
+    await f.run({ start: 0, end: 3000, unit: "metres" }, cache);
+    expect(f.urls).toHaveLength(6);
     expect(cache.store.size).toBe(3);
   });
   it("errors are not cached", async () => {

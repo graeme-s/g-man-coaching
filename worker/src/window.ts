@@ -1,10 +1,14 @@
-// get_activity_window (issue #26): stats for part of one ride, picked by seconds from the start or by a distance range.
-// Read-only GET (one streams call), no KV; the answer is cached for 1 hour in caches.default.
+// get_activity_window (issues #26 and #46): stats for part of one ride, picked by seconds from the start or by a distance range.
+// Read-only GETs, no KV; the answer is cached for 1 hour in caches.default.
 //
 // Two layers:
 //   1. PURE MATHS (sliceWindow, windowStats): streams in, numbers out. Measured by test/window.bench.test.ts.
-//   2. getActivityWindow: fetches the streams, checks the inputs, caches.
+//   2. getActivityWindow: fetches the streams (always: they give the exact sample positions and are the fallback), then asks
+//      intervals.icu for ITS OWN numbers for that stretch (GET .../interval-stats, src/intervalstats.ts, TWO requests in all).
+//      Where interval-stats has a number it replaces the streams number and `source` is "interval-stats". If that call fails
+//      the streams numbers are returned with `source` "streams (fallback)" (and that answer is not cached).
 import { type FetchFn, type IntervalsEnv, intervalsGetRoot } from "./intervals";
+import { type IntervalDetail, getIntervalDetail } from "./intervalstats";
 
 // ---------------------------------------------------------------------------------------------
 // FIELD TABLE. CONFIRMED by a live call (1 Dec 2026): the streams call and the single-activity endpoint /activity/{id}
@@ -146,6 +150,13 @@ export interface WindowResult {
   decoupling_pct?: number; first_half_power_hr?: number; second_half_power_hr?: number;
 }
 
+// What the answer adds when interval-stats worked (names from the OpenAPI Interval schema; see the table in
+// src/intervalstats.ts, ASSUMPTIONS until seen live). `source` says which path made the numbers.
+export type WindowExtras = Pick<IntervalDetail,
+  "max_watts" | "average_watts_kg" | "intensity" | "training_load" | "joules" | "joules_above_ftp" | "min_heartrate" |
+  "wbal_start" | "wbal_end" | "average_cadence" | "zone" | "average_gradient" | "total_elevation_gain">;
+export type WindowSource = "interval-stats" | "streams (fallback)";
+
 // A slice picked by SAMPLE INDEX instead of by seconds or metres (used for segments, whose start_index and end_index
 // are positions in the streams). Both ends are INCLUDED: index 0 to 59 is 60 samples, so 60 s at 1 Hz.
 // Out-of-range ends are pulled back to the ride; returns undefined when nothing usable is left.
@@ -201,6 +212,21 @@ export function statsForSlice(s: Streams, unit: Unit, slice: Slice, opts: { deco
   return out;
 }
 
+// Put intervals.icu's own numbers over the streams numbers (only where it has a value). The streams-only fields
+// (power_hr and the two half values) stay as they are. Pure.
+const EXTRA_KEYS = ["max_watts", "average_watts_kg", "intensity", "training_load", "joules", "joules_above_ftp", "min_heartrate",
+  "wbal_start", "wbal_end", "average_cadence", "zone", "average_gradient", "total_elevation_gain"] as const;
+export function mergeIntervalDetail(base: WindowResult, d: IntervalDetail): WindowResult & WindowExtras {
+  const out: WindowResult & WindowExtras = { ...base };
+  if (d.avg_power_w !== undefined) out.avg_power_w = d.avg_power_w;
+  if (d.normalised_power_w !== undefined) out.normalised_power_w = d.normalised_power_w;
+  if (d.avg_hr !== undefined) out.avg_hr = d.avg_hr;
+  if (d.max_hr !== undefined) out.max_hr = d.max_hr;
+  if (d.decoupling_pct !== undefined) out.decoupling_pct = d.decoupling_pct;
+  for (const k of EXTRA_KEYS) if (d[k] !== undefined) (out as any)[k] = d[k];
+  return out;
+}
+
 type CacheLike = Pick<Cache, "match" | "put"> | null;
 
 export async function getActivityWindow(
@@ -208,7 +234,7 @@ export async function getActivityWindow(
   args: { id: string; start?: number; end?: number; unit?: Unit },
   fetchFn?: FetchFn,
   cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
-): Promise<WindowResult & { id: string }> {
+): Promise<WindowResult & WindowExtras & { id: string; source: WindowSource }> {
   const id = String(args.id ?? "").trim();
   if (!id || id === "latest") throw new WindowError("An activity id is needed (get_activity with \"latest\" gives the id)");
   const unit: Unit = args.unit === "metres" ? "metres" : "seconds";
@@ -220,7 +246,17 @@ export async function getActivityWindow(
   if (hit) return hit.json();
 
   const streams = parseStreams(await intervalsGetRoot(env, STREAMS.path(id), fetchFn));
-  const result = { id, ...windowStats(streams, unit, start, args.end) };
+  // The streams give the exact sample positions (a time index is not always a second) and the fallback numbers.
+  const slice = sliceWindow(streams, unit, start, args.end);
+  const base = statsForSlice(streams, unit, slice);
+  let result: WindowResult & WindowExtras & { id: string; source: WindowSource };
+  try {
+    // End index is INCLUDED by interval-stats, and slice.hi is one past the last sample, so hi - 1.
+    result = { id, ...mergeIntervalDetail(base, await getIntervalDetail(env, id, slice.lo, slice.hi - 1, fetchFn)), source: "interval-stats" };
+  } catch {
+    // Any failure (HTTP error, odd answer): today's streams maths. Not cached, so the next call tries interval-stats again.
+    return { id, ...base, source: "streams (fallback)" };
+  }
 
   await cache?.put(key, new Response(JSON.stringify(result), {
     headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },

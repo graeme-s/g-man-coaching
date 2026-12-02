@@ -114,6 +114,9 @@ const PINNED: Record<string, string[]> = {
     "avg_power_w: number", "normalised_power_w: number", "avg_hr: number", "max_hr: number",
     "power_hr: number", "first_half_power_hr: number", "second_half_power_hr: number", "decoupling_pct: number",
   ],
+  get_activity_window_interval_stats: [ // only ADDS fields to get_activity_window (#46)
+    "source: string",
+  ],
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -196,7 +199,7 @@ const content = (res: any) => {
 // ---------------------------------------------------------------------------------------------
 describe("contract: every MCP tool keeps its pinned fields", () => {
   it("pins every registered tool (a new tool needs a list above)", () => {
-    const pinned = new Set(Object.keys(PINNED).map((k) => k.replace(/_(busy_week|full|intervals|best_efforts)$/, "")));
+    const pinned = new Set(Object.keys(PINNED).map((k) => k.replace(/_(busy_week|full|intervals|best_efforts|interval_stats)$/, "")));
     expect([...pinned].sort()).toEqual(Object.keys(toolDescriptions).sort());
   });
 
@@ -252,7 +255,9 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
   });
 
   it("get_activity_window", async () => {
-    expectContract(content(await windowTool(env, { id: "i100" }, fakeFetch, NOW, null)), PINNED.get_activity_window);
+    const sc = content(await windowTool(env, { id: "i100" }, fakeFetch, NOW, null));
+    expectContract(sc, PINNED.get_activity_window);
+    expectContract(sc, PINNED.get_activity_window_interval_stats);
   });
 });
 
