@@ -201,12 +201,12 @@ describe("find_similar_efforts", () => {
   const fbRoute = (o: { efforts?: any[]; stats?: any; list?: any[]; detail?: any; moving?: number; bestStatus?: number } = {}) => (u: string) => {
     if (/\/activity\/[^/]+\/intervals/.test(u)) return new Response(JSON.stringify(o.detail ?? TTT_PULLS));
     if (u.includes("/best-efforts")) return o.bestStatus ? new Response("x", { status: o.bestStatus }) : new Response(JSON.stringify({ efforts: o.efforts ?? [{ start_index: 600, end_index: 1800, average: 251.4, duration: 1200 }] }));
-    if (u.includes("/interval-stats")) return o.stats === null ? new Response("x", { status: 500 }) : new Response(JSON.stringify(o.stats ?? { average_heartrate: 158, average_watts: 251 }));
+    if (u.includes("/interval-stats")) return o.stats === null ? new Response("x", { status: 500 }) : new Response(JSON.stringify(o.stats ?? { average_heartrate: 158, average_watts: 251, weighted_average_watts: 268.6 }));
     return new Response(JSON.stringify(o.list ?? ttt));
   };
   it("a TTT-like row with only short pulls gets a best_effort at the 20-minute target", async () => {
     const { sc, urls } = await run({}, fbRoute());
-    expect(sc.efforts[0].best_interval).toEqual({ source: "best_effort", duration_secs: 1200, start_secs: 600, avg_watts: 251.4, avg_hr: 158, intensity_pct: 97 });
+    expect(sc.efforts[0].best_interval).toEqual({ source: "best_effort", duration_secs: 1200, start_secs: 600, avg_watts: 251.4, avg_hr: 158, np: 269, intensity_pct: 97 });
     expect(urls.find((u) => u.includes("/best-efforts"))).toContain("stream=watts&duration=1200&count=1");
     expect(urls.some((u) => u.includes("/interval-stats?start_index=600&end_index=1800"))).toBe(true);
     expect(urls.length).toBe(4);
