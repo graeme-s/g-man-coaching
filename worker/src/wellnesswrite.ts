@@ -7,10 +7,8 @@
 //     provided are changed", so we send ONLY the fields that really change and the record's device data is never touched.
 //   - GET /api/v1/athlete/{id}/wellness/{date} reads the day first (previous values, current comments). A 404 means the day
 //     has no record yet: treated as empty (the PUT then creates it). Any other failure means NOTHING is written.
-//   - soreness, fatigue, stress, mood, motivation, injury are whole numbers (spec: integer int32). THE SCALE IS UNCONFIRMED:
-//     the word -> number table, the 1..5 range and which direction is "good" all live in ONE place, wellnessscale.ts, and must be
-//     calibrated by setting each field once by hand in Intervals and reading it back (see `raw_today` in a dry run)
-//     BEFORE the `wellness` group is switched on.
+//   - soreness, fatigue, stress, mood, motivation, injury are whole numbers (spec: integer int32). The scale is CALIBRATED
+//     (2 Dec 2026, from the Intervals wellness screen): every field 1 to 4, 1 = best. Words and numbers: wellnessscale.ts.
 //   - comments is text (spec: string). We read the current text, append ONE new line `[Claude 2 Dec] <text>` (the date of
 //     writing in Europe/London, not the date of the record) and send the WHOLE merged text. Existing text is never replaced.
 //     Writing the identical line twice in a row is skipped.
@@ -32,7 +30,7 @@ export const MAX_NEW_COMMENT = 1000;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const wordField = (f: SubjectiveField, what: string) =>
-  z.enum(wordsFor(f) as [string, ...string[]]).optional().describe(`${what}: one of ${wordsFor(f).join(", ")} (word to number mapping UNCONFIRMED, calibrate before enabling)`);
+  z.enum(wordsFor(f) as [string, ...string[]]).optional().describe(`${what}: one of ${wordsFor(f).join(", ")} (best first; stored as 1 to 4, 1 = best)`);
 
 export const wellnessInput = {
   date: z.string().describe("The day the feeling belongs to, YYYY-MM-DD (Europe/London): today or up to 7 days back, never a future date"),
@@ -130,7 +128,7 @@ export async function setWellnessNotesTool(env: WriteEnv, args: Args, fetchFn?: 
     try {
       const todayRec = date === today ? record : await getWellnessDay(env, today, fetchFn);
       base.raw_today = { date: today, ...subjectiveView(todayRec) };
-      base.scale_assumed = { UNCONFIRMED: true, words: WELLNESS_WORDS };
+      base.scale = { calibrated: "2026-12-02, from the Intervals.icu wellness screen; 1 is always the best option", words: WELLNESS_WORDS };
     } catch { base.raw_today_unavailable = true; }
   }
   if (changed.length === 0) {

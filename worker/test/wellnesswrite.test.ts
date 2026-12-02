@@ -48,38 +48,51 @@ describe("registration", () => {
     registerWriteTools({ registerTool: (n, c) => void (cfgs[n] = c) }, { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: "wellness" });
     expect(cfgs.set_wellness_notes._meta.tier).toBe("tell");
     const d = cfgs.set_wellness_notes.description as string;
-    expect(d).toMatch(/UNCONFIRMED/);
+    expect(d).not.toMatch(/UNCONFIRMED/);
+    expect(d).toMatch(/low \/ avg \/ high \/ extreme/);
+    expect(d).toMatch(/great \/ good \/ ok \/ grumpy/);
+    expect(d).toMatch(/none \/ niggle \/ poor \/ injured/);
+    expect(d).toMatch(/1 is ALWAYS the best option/i);
     expect(d).toMatch(/PRIVATE/);
     expect(d).toMatch(/not in activity notes|NOT in activity notes/);
     expect(d).toMatch(/\[Claude <d Mon>\]/);
     expect(d).toMatch(/up to 7 days back/);
   });
-  it("the real wrangler.toml does not enable the wellness group", async () => {
+  it("the real wrangler.toml enables the wellness group (calibrated 2 Dec 2026)", async () => {
     // @ts-ignore: vite's ?raw import gives the file text
     const toml: string = (await import("../wrangler.toml?raw")).default;
     const line = toml.match(/^WRITE_GROUPS = "(.*)"$/m);
     expect(line).not.toBeNull();
-    expect(line![1].split(",").map((s) => s.trim())).not.toContain("wellness");
+    expect(line![1].split(",").map((s) => s.trim())).toContain("wellness");
   });
 });
 
 describe("the word table", () => {
   it("maps words to numbers per field, case and spacing do not matter", () => {
-    expect(wordToNumber("soreness", "moderate")).toBe(3);
-    expect(wordToNumber("soreness", " HIGH ")).toBe(4);
-    expect(wordToNumber("mood", "Very High")).toBe(5);
-    expect(wordToNumber("motivation", "very-low")).toBe(1);
-    expect(wordToNumber("soreness", "very_high")).toBeUndefined(); // that word belongs to mood and motivation
+    expect(wordToNumber("soreness", "avg")).toBe(2);
+    expect(wordToNumber("soreness", "Average")).toBe(2);
+    expect(wordToNumber("soreness", " HIGH ")).toBe(3);
+    expect(wordToNumber("mood", " GREAT ")).toBe(1);
+    expect(wordToNumber("motivation", "LOW")).toBe(4);
+    expect(wordToNumber("soreness", "grumpy")).toBeUndefined(); // that word belongs to mood
+    expect(wordToNumber("soreness", "moderate")).toBeUndefined(); // an old guessed word, gone
     expect(wordToNumber("mood", "extreme")).toBeUndefined();
-    expect(numberToWord("fatigue", 2)).toBe("low");
+    expect(numberToWord("fatigue", 2)).toBe("avg");
     expect(numberToWord("fatigue", 9)).toBeUndefined();
+    expect(numberToWord("fatigue", 5)).toBeUndefined();
     expect(Object.keys(WELLNESS_WORDS).sort()).toEqual(["fatigue", "injury", "mood", "motivation", "soreness", "stress"]);
+  });
+  it("motivation is reversed on screen too: extreme is 1 and low is 4", () => {
+    expect(wordToNumber("motivation", "extreme")).toBe(1);
+    expect(wordToNumber("motivation", "low")).toBe(4);
+    expect(numberToWord("motivation", 1)).toBe("extreme");
+    expect(numberToWord("motivation", 4)).toBe("low");
   });
   it("the tool sends the mapped numbers and refuses an unknown word without writing", async () => {
     const env = mkEnv("wellness");
     const api = fakeApi({ "2026-12-02": day() });
-    await setWellnessNotesTool(env, { date: "2026-12-02", soreness: "moderate", fatigue: "high", mood: "very_low", dry_run: false }, api.fetchFn, NOW);
-    expect(api.writes()[0].body).toEqual({ soreness: 3, fatigue: 4, mood: 1 });
+    await setWellnessNotesTool(env, { date: "2026-12-02", soreness: "avg", fatigue: "high", mood: "great", dry_run: false }, api.fetchFn, NOW);
+    expect(api.writes()[0].body).toEqual({ soreness: 2, fatigue: 3, mood: 1 });
     const api2 = fakeApi({});
     await expect(setWellnessNotesTool(env, { date: "2026-12-02", soreness: "awful" }, api2.fetchFn, NOW)).rejects.toThrow(/not a soreness word/);
     expect(api2.calls.length).toBe(0);
@@ -96,9 +109,9 @@ describe("dry run", () => {
     expect(api.writes()).toEqual([]);
     expect(kv.puts).toBe(0);
     expect(r.previous).toEqual({ soreness: 2, comments: "old note" });
-    expect(r.sent).toEqual({ soreness: 4, comments: "old note\n[Claude 2 Dec] legs heavy" });
+    expect(r.sent).toEqual({ soreness: 3, comments: "old note\n[Claude 2 Dec] legs heavy" });
     expect(r.raw_today).toMatchObject({ date: "2026-12-02", soreness: 2, mood: 4, comments: "old note" });
-    expect(r.scale_assumed.UNCONFIRMED).toBe(true);
+    expect(r.scale.calibrated).toMatch(/1 is always the best/);
     expect(r.request.method).toBe("PUT");
     expect(r.request.path).toBe("/api/v1/athlete/i0/wellness/2026-12-02");
     expect(r.summary).toMatch(/dry run, nothing written/);
@@ -113,7 +126,7 @@ describe("dry run", () => {
     const flaky = async (u: string, i?: RequestInit) => (u.endsWith("2026-12-02") ? new Response("x", { status: 500 }) : api.fetchFn(u, i));
     const r2 = (await setWellnessNotesTool(env, { date: "2026-12-01", stress: "low" }, flaky, NOW)).structuredContent as any;
     expect(r2.raw_today_unavailable).toBe(true);
-    expect(r2.sent).toEqual({ stress: 2 });
+    expect(r2.sent).toEqual({ stress: 1 });
   });
 });
 
@@ -133,9 +146,9 @@ describe("the guard: device fields and the allowlist", () => {
     });
   }
   it("accepts every allowed field, and refuses out-of-range numbers and non-text comments", () => {
-    const ok = { soreness: 1, fatigue: 2, stress: 3, mood: 4, motivation: 5, injury: 1, comments: "x" };
+    const ok = { soreness: 1, fatigue: 2, stress: 3, mood: 4, motivation: 4, injury: 1, comments: "x" };
     expect(() => checkWrite(env, { method: "PUT", path: "athlete/i0/wellness/2026-12-02", body: ok })).not.toThrow();
-    for (const bad of [{ mood: 0 }, { mood: 6 }, { mood: 2.5 }, { mood: "high" }, { comments: 5 }, { comments: "  " }]) {
+    for (const bad of [{ mood: 0 }, { mood: 5 }, { motivation: 5 }, { mood: 2.5 }, { mood: "good" }, { comments: 5 }, { comments: "  " }]) {
       expect(() => checkWrite(env, { method: "PUT", path: "athlete/i0/wellness/2026-12-02", body: bad })).toThrow(WriteRefused);
     }
   });
@@ -151,8 +164,8 @@ describe("the guard: device fields and the allowlist", () => {
   });
   it("the tool itself throws when the group is off", async () => {
     const api = fakeApi({ "2026-12-02": day() });
-    await expect(setWellnessNotesTool(mkEnv("notes"), { date: "2026-12-02", mood: "high" }, api.fetchFn, NOW)).rejects.toThrow(/not enabled/);
-    await expect(setWellnessNotesTool(mkEnv("notes"), { date: "2026-12-02", mood: "high", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/not enabled/);
+    await expect(setWellnessNotesTool(mkEnv("notes"), { date: "2026-12-02", mood: "good" }, api.fetchFn, NOW)).rejects.toThrow(/not enabled/);
+    await expect(setWellnessNotesTool(mkEnv("notes"), { date: "2026-12-02", mood: "good", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/not enabled/);
     expect(api.writes()).toEqual([]);
   });
 });
@@ -162,18 +175,18 @@ describe("date limits (Europe/London)", () => {
   it("accepts today and 7 days back, refuses 8 days back, the future and bad dates", async () => {
     const api = fakeApi({});
     for (const d of ["2026-12-02", "2026-12-01", "2026-11-25"]) {
-      const r = (await setWellnessNotesTool(env, { date: d, mood: "high" }, api.fetchFn, NOW)).structuredContent as any;
+      const r = (await setWellnessNotesTool(env, { date: d, mood: "good" }, api.fetchFn, NOW)).structuredContent as any;
       expect(r.date).toBe(d);
     }
     for (const d of ["2026-11-24", "2026-12-03", "2027-01-01", "2026-02-31", "12/02/2026", "latest"]) {
-      await expect(setWellnessNotesTool(env, { date: d, mood: "high" }, api.fetchFn, NOW)).rejects.toThrow(WriteRefused);
+      await expect(setWellnessNotesTool(env, { date: d, mood: "good" }, api.fetchFn, NOW)).rejects.toThrow(WriteRefused);
     }
   });
   it("'today' follows London time, not UTC (summer evening)", async () => {
     const late = new Date("2026-06-15T23:30:00Z"); // already 16 June in London (BST)
     const api = fakeApi({});
-    await expect(setWellnessNotesTool(env, { date: "2026-06-16", mood: "high" }, api.fetchFn, late)).resolves.toBeDefined();
-    await expect(setWellnessNotesTool(env, { date: "2026-06-17", mood: "high" }, api.fetchFn, late)).rejects.toThrow(/future/);
+    await expect(setWellnessNotesTool(env, { date: "2026-06-16", mood: "good" }, api.fetchFn, late)).resolves.toBeDefined();
+    await expect(setWellnessNotesTool(env, { date: "2026-06-17", mood: "good" }, api.fetchFn, late)).rejects.toThrow(/future/);
   });
   it("needs at least one field", async () => {
     await expect(setWellnessNotesTool(env, { date: "2026-12-02" }, fakeApi({}).fetchFn, NOW)).rejects.toThrow(/at least one/);
@@ -224,27 +237,27 @@ describe("a real write", () => {
   it("sends only changed fields, logs first, never touches device data, and answers with previous, new and a one-line summary", async () => {
     const kv = fakeKv();
     const env = mkEnv("wellness", kv);
-    const api = fakeApi({ "2026-12-02": day({ soreness: 2, fatigue: 3 }) });
-    const r = (await setWellnessNotesTool(env, { date: "2026-12-02", soreness: "moderate", fatigue: "moderate", comments: "tight calves", dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    const api = fakeApi({ "2026-12-02": day({ soreness: 1, fatigue: 2 }) });
+    const r = (await setWellnessNotesTool(env, { date: "2026-12-02", soreness: "avg", fatigue: "avg", comments: "tight calves", dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
     expect(api.writes().length).toBe(1);
-    expect(api.writes()[0].body).toEqual({ soreness: 3, comments: "[Claude 2 Dec] tight calves" }); // fatigue already 3: not sent
+    expect(api.writes()[0].body).toEqual({ soreness: 2, comments: "[Claude 2 Dec] tight calves" }); // fatigue already 2: not sent
     expect(r.unchanged_fields).toEqual(["fatigue"]);
-    expect(r.previous).toEqual({ soreness: 2, comments: null });
-    expect(r.previous_words.soreness).toEqual({ number: 2, word: "low" });
-    expect(r.new_words.soreness).toEqual({ number: 3, word: "moderate" });
-    expect(r.summary).toBe("Logged soreness: moderate, comment added (can be undone)");
+    expect(r.previous).toEqual({ soreness: 1, comments: null });
+    expect(r.previous_words.soreness).toEqual({ number: 1, word: "low" });
+    expect(r.new_words.soreness).toEqual({ number: 2, word: "avg" });
+    expect(r.summary).toBe("Logged soreness: avg, comment added (can be undone)");
     expect(r.not_applied).toEqual([]);
     expect(kv.puts).toBe(1);
     const entry = JSON.parse([...kv.store.values()][0]);
-    expect(entry).toMatchObject({ tool: "set_wellness_notes", group: "wellness", undoable: true, previous: { soreness: 2, comments: null } });
+    expect(entry).toMatchObject({ tool: "set_wellness_notes", group: "wellness", undoable: true, previous: { soreness: 1, comments: null } });
     expect(JSON.stringify(entry)).not.toMatch(/weight|restingHR|hrv/); // only the subjective fields are kept in the log
     expect(api.records["2026-12-02"]).toMatchObject({ weight: 80.1, restingHR: 48, hrv: 71, steps: 4000 });
   });
   it("names the date when it is not today", async () => {
     const env = mkEnv("wellness");
     const api = fakeApi({});
-    const r = (await setWellnessNotesTool(env, { date: "2026-11-30", mood: "high", dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
-    expect(r.summary).toBe("Logged mood: high for 2026-11-30 (can be undone)");
+    const r = (await setWellnessNotesTool(env, { date: "2026-11-30", mood: "good", dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(r.summary).toBe("Logged mood: good for 2026-11-30 (can be undone)");
   });
   it("reports a value that did not stick, and writes nothing and no log when intervals.icu refuses", async () => {
     const env = mkEnv("wellness");
@@ -257,7 +270,7 @@ describe("a real write", () => {
   it("without the undo log (KV) nothing is written", async () => {
     const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: "wellness" } as any;
     const api = fakeApi({ "2026-12-02": day() });
-    await expect(setWellnessNotesTool(env, { date: "2026-12-02", mood: "high", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/undo log/);
+    await expect(setWellnessNotesTool(env, { date: "2026-12-02", mood: "good", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/undo log/);
     expect(api.writes()).toEqual([]);
   });
 });
@@ -272,7 +285,7 @@ describe("undo", () => {
   }
   const LATER = new Date("2026-12-02T10:00:00Z");
   it("restores the previous values and the exact previous comment text", async () => {
-    const { env, api } = await wrote({ "2026-12-02": day({ soreness: 2, comments: "my note  \nwith spacing" }) }, { date: "2026-12-02", soreness: "high", mood: "high", comments: "legs" });
+    const { env, api } = await wrote({ "2026-12-02": day({ soreness: 2, comments: "my note  \nwith spacing" }) }, { date: "2026-12-02", soreness: "high", mood: "good", comments: "legs" });
     expect(api.records["2026-12-02"].comments).toBe("my note  \nwith spacing\n[Claude 2 Dec] legs");
     const dry = (await undoLastWriteTool(env, {}, api.fetchFn, LATER)).structuredContent as any;
     expect(dry.dry_run).toBe(true);
@@ -291,10 +304,10 @@ describe("undo", () => {
   });
   it("refuses when a number was changed again since", async () => {
     const { env, api } = await wrote({ "2026-12-02": day({ soreness: 2 }) }, { date: "2026-12-02", soreness: "high" });
-    api.records["2026-12-02"].soreness = 5; // the athlete changed it by hand
+    api.records["2026-12-02"].soreness = 4; // the athlete changed it by hand
     for (const dry_run of [true, false]) await expect(undoLastWriteTool(env, { dry_run }, api.fetchFn, LATER)).rejects.toThrow(/changed again since/);
     expect(api.writes().length).toBe(1);
-    expect(api.records["2026-12-02"].soreness).toBe(5);
+    expect(api.records["2026-12-02"].soreness).toBe(4);
   });
   it("refuses when the comments text changed since, even by one character", async () => {
     const { env, api } = await wrote({ "2026-12-02": day({ comments: "mine" }) }, { date: "2026-12-02", comments: "legs" });
@@ -304,7 +317,7 @@ describe("undo", () => {
     expect(api.records["2026-12-02"].comments).toBe("mine\n[Claude 2 Dec] legs (edited by hand)");
   });
   it("can undo a write older than the 7-day window (the window limits new writes only)", async () => {
-    const { env, api } = await wrote({ "2026-11-25": day({ id: "2026-11-25" }) }, { date: "2026-11-25", mood: "high" });
+    const { env, api } = await wrote({ "2026-11-25": day({ id: "2026-11-25" }) }, { date: "2026-11-25", mood: "good" });
     const r = (await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, new Date("2026-12-20T10:00:00Z"))).structuredContent as any;
     expect(r.dry_run).toBe(false);
     expect(api.writes()[1].body).toEqual({ mood: null });
