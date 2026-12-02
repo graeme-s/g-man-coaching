@@ -37,7 +37,7 @@ FORM_BAND_MODE = "percent"
 # Write switches (issue #54). Comma list of the write groups that are ON: thresholds, calendar, notes, plan, wellness.
 # EMPTY = Claude cannot write anything to intervals.icu (no write tool even exists). Each group is turned on by its own
 # one-line PR that the owner approves, e.g. WRITE_GROUPS = "thresholds".
-WRITE_GROUPS = "thresholds,calendar,notes,wellness"
+WRITE_GROUPS = "thresholds,calendar,notes,wellness,plan"
 
 # Secrets for the GitHub login (set with `npx wrangler secret put <NAME>`, never commit them):
 #   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY
