@@ -6,10 +6,18 @@
 //   GET /athlete/{id}/activities/interval-search?minSecs=&maxSecs=&minIntensity=&maxIntensity=&type=&limit=[&minReps=&maxReps=]
 // The search answer carries NO interval detail (CONFIRMED live), so for the first `detail_limit` matches (default 10, max 15)
 // we also read that activity's intervals (getIntervals from activity.ts: GET /activity/{id}/intervals, cached, with a fallback),
-// in parallel, and report each match's best matching interval. Total requests: 1 + at most detail_limit (free plan allows 50).
+// in parallel, and report each match's best matching interval (source "detected_interval"). Total requests: 1 + at most detail_limit.
+// FALLBACK (3 Dec): Intervals sometimes splits a ride into short pieces (a team time trial), so NO detected WORK interval is as long
+// as the searched minutes. Then that row gets its best effort of a TARGET length from the power data instead (source "best_effort"):
+//   GET /activity/{id}/best-efforts?stream=watts&duration=<secs>&count=1 (src/besteffort.ts), then GET /activity/{id}/interval-stats
+//   for the heart rate (src/intervalstats.ts). Target = 20 min if 20 is inside the searched minutes, else the midpoint (whole minute).
+// REQUEST BUDGET (free plan: 50): 1 search + 1 intervals read per detailed row + at most 2 per fallback row (best-efforts, interval-stats)
+//   = 1 + 15 + 30 = 46 at the maximum detail_limit of 15. The fallbacks run inside each row's own parallel task.
 // No KV. The whole answer is cached for 1 hour in caches.default, keyed by every input (detail_limit included). The tool never
 // errors on an upstream problem: it answers { interval_search_unavailable: true } (and caches nothing). Bad inputs ARE an error.
-import { type FetchFn, type IntervalsEnv, intervalsGet } from "./intervals";
+import { type FetchFn, type IntervalsEnv, intervalsGet, intervalsGetRoot } from "./intervals";
+import { BEST_EFFORTS_PATH, pickBestEffort } from "./besteffort";
+import { getIntervalStats } from "./intervalstats";
 import { findDuplicates } from "./duplicates";
 import { getIntervals } from "./activity";
 
@@ -62,7 +70,10 @@ export const INTERVAL_SEARCH = {
 } as const;
 
 export interface EffortInterval { duration_secs?: number; avg_watts?: number; intensity_pct?: number; avg_hr?: number }
-export interface BestInterval { label?: string; start_secs?: number; duration_secs: number; avg_watts?: number; intensity_pct?: number; avg_hr?: number; np?: number }
+export const SOURCE_DETECTED = "detected_interval";  // Intervals' own detected WORK interval
+export const SOURCE_BEST_EFFORT = "best_effort";      // best stretch of the searched length from the power data (fallback)
+export const FALLBACK_PREFERRED_MINUTES = 20;
+export interface BestInterval { source?: typeof SOURCE_DETECTED | typeof SOURCE_BEST_EFFORT; outside_intensity_range?: true; label?: string; start_secs?: number; duration_secs: number; avg_watts?: number; intensity_pct?: number; avg_hr?: number; np?: number }
 export interface EffortRow {
   id: string; date?: string; name?: string; type?: string; ftp?: number;
   intervals?: EffortInterval[];
@@ -129,6 +140,7 @@ export function pickBestInterval(intervals: any[], minSecs: number, maxSecs: num
   if (!best) return undefined;
   const at = (k: string) => num(best[k]);
   return {
+    source: SOURCE_DETECTED,
     ...(typeof best.label === "string" && best.label ? { label: best.label } : {}),
     ...(at("start_time") !== undefined ? { start_secs: at("start_time") } : {}),
     duration_secs: best[INTERVAL_SEARCH.secs],
@@ -136,6 +148,34 @@ export function pickBestInterval(intervals: any[], minSecs: number, maxSecs: num
     ...(at(INTERVAL_SEARCH.intensity) !== undefined ? { intensity_pct: at(INTERVAL_SEARCH.intensity) } : {}),
     ...(at(INTERVAL_SEARCH.hr) !== undefined ? { avg_hr: at(INTERVAL_SEARCH.hr) } : {}),
     ...(at("weighted_average_watts") !== undefined ? { np: at("weighted_average_watts") } : {}),
+  };
+}
+
+// Pure: the length (secs) of the fallback best effort: 20 minutes if that is inside the searched minutes, else the midpoint, whole minutes.
+export function fallbackTargetSecs(minMinutes: number, maxMinutes: number): number {
+  if (FALLBACK_PREFERRED_MINUTES >= minMinutes && FALLBACK_PREFERRED_MINUTES <= maxMinutes) return FALLBACK_PREFERRED_MINUTES * 60;
+  return Math.max(1, Math.round((minMinutes + maxMinutes) / 2)) * 60;
+}
+
+// The fallback for one row: best effort of targetSecs from the power data. Returns undefined when the ride is too short or has no
+// power; THROWS when the best-efforts search itself fails (the caller then sets best_interval_unavailable). A heart-rate failure
+// only leaves avg_hr out. At most 2 requests.
+export async function bestEffortFallback(
+  env: IntervalsEnv, id: string, targetSecs: number, ftp: number | undefined, movingTime: number | undefined,
+  minPct: number, maxPct: number, fetchFn?: FetchFn,
+): Promise<BestInterval | undefined> {
+  if (movingTime !== undefined && movingTime < targetSecs) return undefined;            // ride shorter than the target: no request
+  const effort = pickBestEffort(await intervalsGetRoot(env, BEST_EFFORTS_PATH(id, targetSecs), fetchFn)); // empty = no power
+  if (!effort) return undefined;
+  let hr: number | undefined;
+  try { hr = (await getIntervalStats(env, id, effort.start_index, effort.end_index, fetchFn)).avg_hr; } catch { /* watts without HR */ }
+  const watts = Math.round(effort.average * 10) / 10;
+  const pct = ftp ? Math.round((watts / ftp) * 100) : undefined;
+  return {
+    source: SOURCE_BEST_EFFORT, duration_secs: targetSecs, start_secs: effort.start_index, avg_watts: watts,
+    ...(hr !== undefined ? { avg_hr: hr } : {}),
+    ...(pct !== undefined ? { intensity_pct: pct } : {}),
+    ...(pct !== undefined && (pct < minPct || pct > maxPct) ? { outside_intensity_range: true as const } : {}),
   };
 }
 
@@ -224,12 +264,19 @@ export async function findSimilarEfforts(
 
   // Best interval for the first detail_limit matches, in parallel (getIntervals never throws and caches itself).
   const detailed = efforts.slice(0, q.detail_limit);
+  const movingTime = new Map(activities.map((a) => [String(a[INTERVAL_SEARCH.id]), num(a[INTERVAL_SEARCH.secs])]));
+  const target = fallbackTargetSecs(q.min_minutes, q.max_minutes);
   await Promise.all(detailed.map(async (e) => {
     try {
       const d: any = await getIntervals(env, { id: e.id }, fetchFn, cache);
       if (d?.intervals_unavailable || !Array.isArray(d?.intervals)) { e.best_interval_unavailable = true; return; }
       const best = pickBestInterval(d.intervals, minSecs, maxSecs, minPct, maxPct);
-      if (best) e.best_interval = best;
+      if (best) { e.best_interval = best; return; }
+      // No detected WORK interval of the searched length (e.g. a TTT split into short pulls): use the power data instead.
+      try {
+        const fb = await bestEffortFallback(env, e.id, target, e.ftp, movingTime.get(e.id), minPct, maxPct, fetchFn);
+        if (fb) e.best_interval = fb;
+      } catch { e.best_interval_unavailable = true; }
     } catch { e.best_interval_unavailable = true; }
   }));
   const omitted = efforts.length - detailed.length;
@@ -241,6 +288,7 @@ export async function findSimilarEfforts(
     ...(omitted > 0 ? { detail_omitted: omitted } : {}),
     ...(noDetail ? { intervals_not_returned: true as const } : {}),
   };
+  if (efforts.some((e) => e.best_interval_unavailable)) return result; // a failure is never cached: it may work next time
   try {
     await cache?.put(key, new Response(JSON.stringify(result), {
       headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
