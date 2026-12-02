@@ -16,6 +16,9 @@ import {
   snapshotOutput,
   snapshotTool,
   toolDescriptions,
+  aerobicInput,
+  aerobicOutput,
+  aerobicTool,
   powerCurveInput,
   powerCurveOutput,
   powerCurveTool,
@@ -91,6 +94,16 @@ export class GManMCP extends McpAgent<Env> {
         annotations: readOnly,
       },
       (args) => powerCurveTool(this.env, args),
+    );
+    this.server.registerTool(
+      "get_aerobic_efficiency",
+      {
+        description: toolDescriptions.get_aerobic_efficiency,
+        inputSchema: aerobicInput,
+        outputSchema: aerobicOutput,
+        annotations: readOnly,
+      },
+      (args) => aerobicTool(this.env, args),
     );
     this.server.registerTool(
       "get_activity_window",

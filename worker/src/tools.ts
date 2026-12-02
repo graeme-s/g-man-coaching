@@ -14,6 +14,7 @@ import { DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_BACK, MAX_DAYS_AHEAD, MAX_DAYS_BACK, g
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
 import { getActivityWindow } from "./window";
+import { BUCKET_WATTS, DEFAULT_WINDOW_DAYS, FLAT_BPM, MAX_WINDOW_DAYS as MAX_AEROBIC_DAYS, MIN_MINUTES, getAerobicEfficiency } from "./aerobic";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
 export const DEFAULT_DAYS = 14;
@@ -401,6 +402,28 @@ export const powerCurveOutput = {
     .describe("Every power-curves request made (query string and HTTP status, 200 = worked); for diagnosing"),
 };
 
+export const aerobicInput = {
+  window_days: z.number().int().min(1).max(MAX_AEROBIC_DAYS).optional()
+    .describe(`Length of each window in days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}). The last N days are compared with the N days before them`),
+};
+const aerobicReading = z.object({ bpm: z.number().describe("Heart rate at this power, bpm"), minutes: z.number().describe("Minutes of data behind it") });
+const aerobicRange = z.object({ from: z.string().describe("YYYY-MM-DD, local"), to: z.string().describe("YYYY-MM-DD, local") });
+export const aerobicOutput = {
+  as_of: AS_OF,
+  window_days: z.number(),
+  current_window: aerobicRange.describe("The last N days"),
+  previous_window: aerobicRange.describe("The N days before that"),
+  min_minutes: z.number().describe("A power bucket with less data than this is ignored"),
+  buckets: z.array(z.object({
+    watts: z.number().describe("Power bucket, W"),
+    current: aerobicReading.optional().describe("Left out when the bucket has under min_minutes of data"),
+    previous: aerobicReading.optional().describe("Left out when the bucket has under min_minutes of data"),
+    change_bpm: z.number().optional().describe("current minus previous; negative = heart rate fell = fitter. Only when both windows have data"),
+    direction: z.enum(["down", "up", "flat"]).optional().describe("down = heart rate fell (better), up = rose (worse), flat = within the band"),
+  })).optional().describe("One entry per power bucket; omitted when aerobic_efficiency_unavailable"),
+  aerobic_efficiency_unavailable: z.boolean().optional().describe("true = intervals.icu could not be read; say so, do not guess"),
+};
+
 export const windowInput = {
   id: z.string().describe("Activity id (get_activity with \"latest\" or list_activities gives it)"),
   start: z.number().min(0).optional().describe("Window start: seconds from the start of the ride, or metres if unit is \"metres\" (default 0)"),
@@ -466,6 +489,13 @@ export const toolDescriptions = {
     "INDOOR ONLY by rule: only non-duplicate rides with real power count (a watts stream or device_watts true), because the athlete has no outdoor power meter; " +
     "type and trainer are never used. A duration with no data is left out of bests. `source` says which data path was used; excluded_efforts counts bests set by a duplicate or a ride without power. " +
     "Cached for 1 hour. " + GLOSSARY,
+  get_aerobic_efficiency:
+    `Is the athlete's aerobic fitness improving? Compares HEART RATE at the same POWER over the last window_days days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}, Europe/London dates) with the window_days days before that, for the power buckets ${BUCKET_WATTS.join(", ")} W. ` +
+    "A LOWER heart rate at the same power means fitter. Each bucket has `current` and `previous` ({bpm, minutes of data behind it}); a bucket with under " + MIN_MINUTES + " minutes in a window is ignored (that side is left out, so there is no change). " +
+    `When both sides exist: change_bpm (current minus previous; negative = heart rate fell = better) and direction: down (better), up (worse) or flat (within ${FLAT_BPM} bpm, our own band, not a coach-agreed one: treat flat as noise). ` +
+    "Quote the minutes so the athlete can judge how solid each figure is. Indoor rides only (Zwift: asked as sport type VirtualRide; only rides with a power stream can contribute). " +
+    "Use it for 'is my Z2 getting easier?' questions; get_trends z2_efficiency gives the per-ride view. " +
+    "`aerobic_efficiency_unavailable: true` means intervals.icu could not be read (no buckets): say so rather than guessing. Two requests, cached for 1 hour. " + GLOSSARY,
   get_snapshot:
     "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep). Sleep, HRV and resting HR stored on a date belong to the night BEFORE that date, so `wellness` holds TODAY's record only: if the athlete did not wear the watch, those values are missing and must NOT be reported as last night. Weight falls back to the most recent in 14 days (wellness_dates.weight says which day). `wellness.steps` is steps SO FAR today (not a daily total) with `steps_as_of` (when it was updated); `wellness.steps_yesterday` is yesterday's full total with its date; `wellness.steps_display` is \"yesterday\" before 12:00 Europe/London and \"today\" from 12:00, so quote the figure it names (and say which it is). `wellness_last_known` gives the latest hrv / restingHR / sleepSecs / steps with their dates, as context only (never as last night, never feeding the flags). " +
     "and the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
@@ -705,6 +735,20 @@ export async function powerCurveTool(
 ) {
   try {
     return ok(env, now, await getPowerCurve(env, args, now, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function aerobicTool(
+  env: IntervalsEnv,
+  args: { window_days?: number },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof getAerobicEfficiency>[4],
+) {
+  try {
+    return ok(env, now, await getAerobicEfficiency(env, args, now, fetchFn, cache));
   } catch (err) {
     return fail(err);
   }
