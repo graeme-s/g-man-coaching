@@ -114,6 +114,8 @@ const PINNED: Record<string, string[]> = {
     "efforts[].best_interval: object", "efforts[].best_interval.label: string", "efforts[].best_interval.start_secs: number",
     "efforts[].best_interval.duration_secs: number", "efforts[].best_interval.avg_watts: number", "efforts[].best_interval.intensity_pct: number",
     "efforts[].best_interval.avg_hr: number", "efforts[].best_interval.np: number",
+    // additive, 3 Dec: where best_interval came from (detected_interval | best_effort)
+    "efforts[].best_interval.source: string", // outside_intensity_range appears only on best_effort rows (pinned in intervalsearch.test.ts)
   ],
 
   get_aerobic_efficiency: [ // new in #51

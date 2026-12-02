@@ -143,14 +143,14 @@ describe("find_similar_efforts", () => {
     const { sc } = await run();
     const a1 = sc.efforts.find((e: any) => e.id === "a1");
     // Test 1 (1000 s, 255 W) and Test 2 (1200 s, 262 W) fit; "Hard" is 115% (too intense); RECOVERY ignored.
-    expect(a1.best_interval).toEqual({ label: "Test 2", start_secs: 1700, duration_secs: 1200, avg_watts: 262, intensity_pct: 101, avg_hr: 163, np: 264 });
+    expect(a1.best_interval).toEqual({ source: "detected_interval", label: "Test 2", start_secs: 1700, duration_secs: 1200, avg_watts: 262, intensity_pct: 101, avg_hr: 163, np: 264 });
   });
   it("falls back to the longest in-range interval when none fits the intensity", async () => {
     const { sc } = await run();
     const a0 = sc.efforts.find((e: any) => e.id === "a0");
     expect(a0.best_interval).toMatchObject({ start_secs: 1000, duration_secs: 1700, avg_watts: 100 }); // 1700 s beats 960 s; 100 s is out of range
     const a2 = sc.efforts.find((e: any) => e.id === "a2");
-    expect(a2.best_interval).toEqual({ duration_secs: 1300, avg_watts: 250, intensity_pct: 95 });
+    expect(a2.best_interval).toEqual({ source: "detected_interval", duration_secs: 1300, avg_watts: 250, intensity_pct: 95 });
   });
   it("leaves best_interval out when no interval is even the right length", async () => {
     const { sc } = await run({ min_minutes: 60, max_minutes: 90 });
@@ -189,5 +189,71 @@ describe("find_similar_efforts", () => {
     const big = await run({ detail_limit: 15, limit: 50 }, respond);
     expect(big.urls.length).toBe(16);
     expect(big.sc.detail_omitted).toBe(15); // 30 rows, 15 detailed
+  });
+
+  // ---- best-effort fallback (3 Dec): rides whose detected intervals are all too short (e.g. a TTT split into pulls) ----
+  const TTT_PULLS = { icu_intervals: [
+    { type: "WORK", start_time: 0, moving_time: 240, average_watts: 300, intensity: 115 },
+    { type: "WORK", start_time: 400, moving_time: 300, average_watts: 290, intensity: 112 },
+  ] };
+  const ttt = [{ id: "t1", start_date_local: "2026-12-01T07:00:00", name: "TTT", type: "VirtualRide", icu_ftp: 260, moving_time: 3600 }];
+  // Fake answers shaped from Effort (start_index, end_index, average, duration) and Interval (average_heartrate).
+  const fbRoute = (o: { efforts?: any[]; stats?: any; list?: any[]; detail?: any; moving?: number; bestStatus?: number } = {}) => (u: string) => {
+    if (/\/activity\/[^/]+\/intervals/.test(u)) return new Response(JSON.stringify(o.detail ?? TTT_PULLS));
+    if (u.includes("/best-efforts")) return o.bestStatus ? new Response("x", { status: o.bestStatus }) : new Response(JSON.stringify({ efforts: o.efforts ?? [{ start_index: 600, end_index: 1800, average: 251.4, duration: 1200 }] }));
+    if (u.includes("/interval-stats")) return o.stats === null ? new Response("x", { status: 500 }) : new Response(JSON.stringify(o.stats ?? { average_heartrate: 158, average_watts: 251 }));
+    return new Response(JSON.stringify(o.list ?? ttt));
+  };
+  it("a TTT-like row with only short pulls gets a best_effort at the 20-minute target", async () => {
+    const { sc, urls } = await run({}, fbRoute());
+    expect(sc.efforts[0].best_interval).toEqual({ source: "best_effort", duration_secs: 1200, start_secs: 600, avg_watts: 251.4, avg_hr: 158, intensity_pct: 97 });
+    expect(urls.find((u) => u.includes("/best-efforts"))).toContain("stream=watts&duration=1200&count=1");
+    expect(urls.some((u) => u.includes("/interval-stats?start_index=600&end_index=1800"))).toBe(true);
+    expect(urls.length).toBe(4);
+  });
+  it("target is the midpoint rounded to a whole minute when 20 is outside the range", async () => {
+    const lo = await run({ min_minutes: 30, max_minutes: 40 }, fbRoute());
+    expect(lo.urls.find((u) => u.includes("/best-efforts"))).toContain("duration=2100");
+    expect(lo.sc.efforts[0].best_interval.duration_secs).toBe(2100);
+    const odd = await run({ min_minutes: 5, max_minutes: 10 }, fbRoute({ detail: { icu_intervals: [] } })); // 7.5 -> 8
+    expect(odd.sc.efforts[0].best_interval.duration_secs).toBe(480);
+  });
+  it("gives no best_interval when the ride is too short (no request) or has no power", async () => {
+    const short = await run({}, fbRoute({ list: [{ ...ttt[0], moving_time: 1100 }] }));
+    expect(short.sc.efforts[0].best_interval).toBeUndefined();
+    expect(short.sc.efforts[0].best_interval_unavailable).toBeUndefined();
+    expect(short.urls.some((u) => u.includes("/best-efforts"))).toBe(false);
+    const none = await run({}, fbRoute({ efforts: [] }));
+    expect(none.sc.efforts[0].best_interval).toBeUndefined();
+    expect(none.sc.efforts[0].best_interval_unavailable).toBeUndefined();
+  });
+  it("HR unavailable still gives watts; no ftp means no intensity_pct", async () => {
+    const { sc } = await run({}, fbRoute({ stats: null, list: [{ id: "t1", start_date_local: "2026-12-01T07:00:00", name: "TTT", type: "Ride" }] }));
+    expect(sc.efforts[0].best_interval).toEqual({ source: "best_effort", duration_secs: 1200, start_secs: 600, avg_watts: 251.4 });
+  });
+  it("flags outside_intensity_range instead of filtering", async () => {
+    const { sc } = await run({}, fbRoute({ efforts: [{ start_index: 0, end_index: 1200, average: 200 }] })); // 77% of 260
+    expect(sc.efforts[0].best_interval).toMatchObject({ source: "best_effort", intensity_pct: 77, outside_intensity_range: true });
+    const inside = await run({}, fbRoute());
+    expect(inside.sc.efforts[0].best_interval.outside_intensity_range).toBeUndefined();
+  });
+  it("a failed fallback marks only that row best_interval_unavailable and is not cached", async () => {
+    const cache = fakeCache();
+    const { sc } = await run({}, fbRoute({ bestStatus: 500 }), cache);
+    expect(sc.efforts[0].best_interval_unavailable).toBe(true);
+    expect(sc.efforts[0].best_interval).toBeUndefined();
+    expect([...cache.store.keys()].some((k) => k.includes("intervalsearch"))).toBe(false);
+  });
+  it("detected-interval rows are unchanged apart from source, and no fallback is requested for them", async () => {
+    const { sc, urls } = await run();
+    expect(sc.efforts.find((e: any) => e.id === "a1").best_interval).toEqual({ source: "detected_interval", label: "Test 2", start_secs: 1700, duration_secs: 1200, avg_watts: 262, intensity_pct: 101, avg_hr: 163, np: 264 });
+    expect(urls.some((u) => u.includes("/best-efforts"))).toBe(false);
+  });
+  it("worst case request count: 15 detailed fallback rows = 1 + 15 + 30 = 46, within the 50 limit", async () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, start_date_local: `2026-10-${String(i + 1).padStart(2, "0")}T07:00:00`, name: `TTT ${i}`, type: "VirtualRide", icu_ftp: 260 }));
+    const { sc, urls } = await run({ detail_limit: 15, limit: 50 }, fbRoute({ list: many }));
+    expect(urls.length).toBe(46);
+    expect(urls.length).toBeLessThanOrEqual(50);
+    expect(sc.efforts.filter((e: any) => e.best_interval?.source === "best_effort").length).toBe(15);
   });
 });
