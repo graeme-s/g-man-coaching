@@ -17,7 +17,7 @@
 // errors on an upstream problem: it answers { interval_search_unavailable: true } (and caches nothing). Bad inputs ARE an error.
 import { type FetchFn, type IntervalsEnv, intervalsGet, intervalsGetRoot } from "./intervals";
 import { BEST_EFFORTS_PATH, pickBestEffort } from "./besteffort";
-import { getIntervalStats } from "./intervalstats";
+import { getIntervalDetail } from "./intervalstats";
 import { findDuplicates } from "./duplicates";
 import { getIntervals } from "./activity";
 
@@ -158,8 +158,10 @@ export function fallbackTargetSecs(minMinutes: number, maxMinutes: number): numb
 }
 
 // The fallback for one row: best effort of targetSecs from the power data. Returns undefined when the ride is too short or has no
-// power; THROWS when the best-efforts search itself fails (the caller then sets best_interval_unavailable). A heart-rate failure
-// only leaves avg_hr out. At most 2 requests.
+// power; THROWS when the best-efforts search itself fails (the caller then sets best_interval_unavailable). The second request
+// (interval-stats over the effort) gives avg_hr AND np (normalised power, from weighted_average_watts): NP matters more than
+// average power for TTTs and races, where soft-pedalling between pulls drags the average down (#82). If it fails, only avg_hr
+// and np are left out. At most 2 requests.
 export async function bestEffortFallback(
   env: IntervalsEnv, id: string, targetSecs: number, ftp: number | undefined, movingTime: number | undefined,
   minPct: number, maxPct: number, fetchFn?: FetchFn,
@@ -168,12 +170,18 @@ export async function bestEffortFallback(
   const effort = pickBestEffort(await intervalsGetRoot(env, BEST_EFFORTS_PATH(id, targetSecs), fetchFn)); // empty = no power
   if (!effort) return undefined;
   let hr: number | undefined;
-  try { hr = (await getIntervalStats(env, id, effort.start_index, effort.end_index, fetchFn)).avg_hr; } catch { /* watts without HR */ }
+  let np: number | undefined;
+  try {
+    const d = await getIntervalDetail(env, id, effort.start_index, effort.end_index, fetchFn);
+    hr = d.avg_hr;
+    np = d.normalised_power_w !== undefined ? Math.round(d.normalised_power_w) : undefined;
+  } catch { /* watts without HR or NP */ }
   const watts = Math.round(effort.average * 10) / 10;
   const pct = ftp ? Math.round((watts / ftp) * 100) : undefined;
   return {
     source: SOURCE_BEST_EFFORT, duration_secs: targetSecs, start_secs: effort.start_index, avg_watts: watts,
     ...(hr !== undefined ? { avg_hr: hr } : {}),
+    ...(np !== undefined ? { np } : {}),
     ...(pct !== undefined ? { intensity_pct: pct } : {}),
     ...(pct !== undefined && (pct < minPct || pct > maxPct) ? { outside_intensity_range: true as const } : {}),
   };
