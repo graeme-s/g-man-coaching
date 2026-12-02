@@ -10,11 +10,13 @@
 // requested, and any that still arrive are dropped here as a second check.
 //
 // FIELD NAMES (OpenAPI `Event` schema; not yet seen in a live response, so all are ASSUMPTIONS until checked):
-//   id, uid, external_id          - ids. uid / external_id are how later write tools recognise events the Worker owns
-//                                   (they start with "gman-").
+//   id, uid, external_id          - ids. CONFIRMED live (2 Dec 2026): Intervals replaces any uid we send with its own UUID,
+//                                   so `uid` is OPAQUE and never relied on. Our identity is `external_id` (starts "gman-",
+//                                   exposed as `key` in get_calendar) plus the tag "g-man". external_id and tags are kept.
 //   category                      - one of the CATEGORIES below.
 //   start_date_local              - local date-time text, e.g. "2026-12-12T00:00:00". The date is the first 10 characters.
-//   end_date_local                - same shape; only multi-day entries (holiday, illness) normally have it.
+//   end_date_local                - same shape. Multi-day entries have it; CONFIRMED live: Intervals also sets it (start + 1 day)
+//                                   on a single-day event we wrote without one.
 //   name, description, type       - free text; `type` is the sport for races (e.g. Ride).
 //   tags                          - list of strings. The Worker adds the tag "g-man" to what it writes.
 import { type FetchFn, type IntervalsEnv, intervalsGet, shiftDate, todayFor } from "./intervals";
@@ -34,27 +36,28 @@ export const NEXT_RACE_HORIZON_DAYS = 366;
 const CACHE_SECONDS = 15 * 60;
 const MAX_DESCRIPTION = 1000; // keeps one long pasted note from flooding the answer
 
-// Events the Worker wrote carry a uid or external_id starting with this, and the tag below (agreed 1 Dec 2026).
+// Events the Worker wrote carry an external_id starting with this, and the tag below (identity corrected 2 Dec 2026).
 export const GMAN_PREFIX = "gman-";
 export const GMAN_TAG = "g-man";
 
 // "Flu / chest infection!" -> "flu-chest-infection". Plain lower-case letters, digits and dashes, at most 40 characters.
-// Used to build the uids of calendar entries and planned sessions.
+// Used to build the keys (external_id) of calendar entries and planned sessions.
 export function slugify(name: string): string {
   const s = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
   return s || "entry";
 }
 
-// The Worker owns an event only if its uid starts with "gman-" AND it carries the tag "g-man" (two checks, agreed 1 Dec).
-// (Moved here from writes.ts so the read side can use it too; writes.ts re-exports it.)
+// The Worker owns an event only if its external_id (our "key") starts with "gman-" AND it carries the tag "g-man"
+// (two checks). The uid is ignored: Intervals replaces it with its own UUID. (Shared by the read and write side.)
 export function isGmanOwned(e: any): boolean {
-  return typeof e?.uid === "string" && e.uid.startsWith(GMAN_PREFIX) && Array.isArray(e?.tags) && e.tags.includes(GMAN_TAG);
+  return typeof e?.external_id === "string" && e.external_id.startsWith(GMAN_PREFIX) && Array.isArray(e?.tags) && e.tags.includes(GMAN_TAG);
 }
 
 export interface CalendarEvent {
   id?: number | string;
-  uid?: string;
+  uid?: string; // Intervals' own opaque id (a UUID): shown, never relied on
   external_id?: string;
+  key?: string; // = external_id, our identity ("gman-..." for entries the Worker wrote)
   category: string;
   start_date_local: string;
   end_date_local?: string;
@@ -62,7 +65,7 @@ export interface CalendarEvent {
   description?: string;
   type?: string;
   tags: string[];
-  // true when the uid or external_id starts with "gman-" or the tag "g-man" is present: an entry the Worker created.
+  // true when external_id starts with "gman-" AND the tag "g-man" is present: an entry the Worker created.
   gman_owned: boolean;
 }
 
@@ -81,6 +84,7 @@ export function mapEvent(e: any): CalendarEvent | undefined {
     id: e.id ?? undefined,
     uid,
     external_id,
+    key: external_id,
     category: e.category,
     start_date_local: start,
     end_date_local: text(e.end_date_local),
@@ -88,7 +92,7 @@ export function mapEvent(e: any): CalendarEvent | undefined {
     description: description && description.length > MAX_DESCRIPTION ? description.slice(0, MAX_DESCRIPTION) + "…" : description,
     type: text(e.type),
     tags,
-    gman_owned: !!(uid?.startsWith(GMAN_PREFIX) || external_id?.startsWith(GMAN_PREFIX) || tags.includes(GMAN_TAG)),
+    gman_owned: isGmanOwned({ external_id, tags }),
   };
 }
 

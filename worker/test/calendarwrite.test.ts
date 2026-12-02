@@ -1,6 +1,8 @@
 // add_calendar_event and its undo (issue #55). Mocked fetch and a fake KV: nothing here ever calls intervals.icu.
 import { describe, expect, it } from "vitest";
-import { addCalendarEventTool, calendarUid, slugify } from "../src/calendarwrite";
+import { addCalendarEventTool, calendarKey, findByKey, getEventById, slugify } from "../src/calendarwrite";
+import { IntervalsError } from "../src/intervals";
+import { LIVE_TEST_NOTE, OLD_LOG_ENTRY_FOR_LIVE_NOTE, liveCalendar } from "./liveCalendar";
 import { getCalendar } from "../src/calendar";
 import { WriteRefused, checkWrite, guardedWrite, isGmanOwned, type WriteEnv } from "../src/writes";
 import { registerWriteTools, undoLastWriteTool } from "../src/writetools";
@@ -24,41 +26,15 @@ function fakeKv() {
 const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { OAUTH_KV: any } =>
   ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, OAUTH_KV: kv as any }) as any;
 
-// A fake intervals.icu calendar: GET events lists, POST upserts on uid, DELETE removes one id.
-function fakeCalendar(initial: any[] = [], opts: { failGet?: boolean; failPost?: number } = {}) {
-  const events: any[] = [...initial];
-  let nextId = 100;
-  const calls: { method: string; url: string; body?: any }[] = [];
-  const fetchFn = async (url: string, init?: RequestInit) => {
-    const method = init?.method ?? "GET";
-    const body = init?.body ? JSON.parse(init.body as string) : undefined;
-    calls.push({ method, url, body });
-    if (method === "GET") {
-      if (opts.failGet) return new Response("x", { status: 500 });
-      const q = new URL(url).searchParams;
-      return new Response(JSON.stringify(events.filter((e) => e.start_date_local.slice(0, 10) >= q.get("oldest")! && e.start_date_local.slice(0, 10) <= q.get("newest")!)));
-    }
-    if (method === "POST") {
-      if (opts.failPost) return new Response("no", { status: opts.failPost });
-      const at = events.findIndex((e) => e.uid === body.uid);
-      if (at >= 0) { events[at] = { ...events[at], ...body }; return new Response(JSON.stringify(events[at])); }
-      const e = { id: nextId++, ...body };
-      events.push(e);
-      return new Response(JSON.stringify(e));
-    }
-    if (method === "DELETE") {
-      const id = Number(url.split("/events/")[1]);
-      const at = events.findIndex((e) => e.id === id);
-      if (at >= 0) events.splice(at, 1);
-      return new Response("{}");
-    }
-    return new Response("?", { status: 400 });
-  };
-  return { fetchFn, calls, events, writes: () => calls.filter((c) => c.method !== "GET") };
-}
+// The fake calendar behaves like the live one (own UUID uid, end_date_local added, upsertOnUid never matches): see liveCalendar.ts.
+const fakeCalendar = liveCalendar;
 
 const sick = { category: "SICK" as const, start_date: "2026-11-02", end_date: "2026-11-06", name: "Flu" };
-const owned = (over: any = {}) => ({ id: 7, category: "SICK", start_date_local: "2026-11-02T00:00:00", name: "Flu", uid: "gman-sick-2026-11-02-flu", external_id: "gman-sick-2026-11-02-flu", tags: ["g-man"], ...over });
+// Live-shaped: Intervals' own UUID uid (NOT our key), end_date_local added by the server.
+const owned = (over: any = {}) => ({
+  id: 7, uid: "3b9c1d52-7e0a-4f33-9a52-0c1f6d7e8a90", category: "SICK", start_date_local: "2026-11-02T00:00:00", end_date_local: "2026-11-06T00:00:00",
+  name: "Flu", external_id: "gman-sick-2026-11-02-flu", tags: ["g-man"], ...over,
+});
 
 describe("registration", () => {
   const names = (groups: string | undefined) => {
@@ -86,10 +62,10 @@ describe("registration", () => {
   });
 });
 
-describe("uid and slug", () => {
+describe("key and slug", () => {
   it("is deterministic and plain", () => {
-    expect(calendarUid("SICK", "2026-11-02", "Flu")).toBe("gman-sick-2026-11-02-flu");
-    expect(calendarUid("RACE_A", "2026-12-12", "Big Race!")).toBe("gman-racea-2026-12-12-big-race");
+    expect(calendarKey("SICK", "2026-11-02", "Flu")).toBe("gman-sick-2026-11-02-flu");
+    expect(calendarKey("RACE_A", "2026-12-12", "Big Race!")).toBe("gman-racea-2026-12-12-big-race");
     expect(slugify("  Flu / chest infection!! ")).toBe("flu-chest-infection");
     expect(slugify("???")).toBe("entry");
     expect(slugify("x".repeat(80)).length).toBeLessThanOrEqual(40);
@@ -104,25 +80,30 @@ describe("add_calendar_event", () => {
       expect(out.dry_run).toBe(true);
       expect(out.event).toEqual({
         category: "SICK", start_date_local: "2026-11-02T00:00:00", end_date_local: "2026-11-06T00:00:00", name: "Flu",
-        uid: "gman-sick-2026-11-02-flu", external_id: "gman-sick-2026-11-02-flu", tags: ["g-man"],
+        external_id: "gman-sick-2026-11-02-flu", tags: ["g-man"],
       });
-      expect(out.request.path).toBe("/api/v1/athlete/i0/events?upsertOnUid=true");
+      expect(out.key).toBe("gman-sick-2026-11-02-flu");
+      expect(out.request.method).toBe("POST");
+      expect(out.request.path).toBe("/api/v1/athlete/i0/events?upsertOnUid=false");
     }
     expect(api.writes()).toEqual([]);
     expect(kv.puts).toBe(0);
   });
 
-  it("a real write posts uid, external_id and the g-man tag with upsertOnUid=true, logs once, and says it can be undone", async () => {
+  it("a real write posts external_id and the g-man tag (and NO uid) with upsertOnUid=false, logs once, and says it can be undone", async () => {
     const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar();
     const out = (await addCalendarEventTool(env, { ...sick, description: "Chesty", dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
     expect(api.writes()).toHaveLength(1);
-    expect(api.writes()[0]).toMatchObject({ method: "POST", url: "https://intervals.icu/api/v1/athlete/i0/events?upsertOnUid=true" });
-    expect(api.writes()[0].body).toMatchObject({ uid: "gman-sick-2026-11-02-flu", external_id: "gman-sick-2026-11-02-flu", tags: ["g-man"], description: "Chesty" });
+    expect(api.writes()[0]).toMatchObject({ method: "POST", url: "https://intervals.icu/api/v1/athlete/i0/events?upsertOnUid=false" });
+    expect(api.writes()[0].body).toMatchObject({ external_id: "gman-sick-2026-11-02-flu", tags: ["g-man"], description: "Chesty" });
+    expect(Object.keys(api.writes()[0].body)).not.toContain("uid");
     expect(out.summary).toBe("Added SICK 2026-11-02 to 2026-11-06: Flu (written, can be undone)");
     expect(out.event_id).toBe(100);
-    expect(kv.puts).toBe(1);
+    expect(out.key).toBe("gman-sick-2026-11-02-flu");
+    expect(kv.puts).toBe(2); // the log before the write, and the same entry again with the event id
+    expect(kv.store.size).toBe(1);
     const entry = JSON.parse([...kv.store.values()][0]);
-    expect(entry).toMatchObject({ tool: "add_calendar_event", group: "calendar", undoable: true, previous: {}, endpoint: { method: "POST" } });
+    expect(entry).toMatchObject({ tool: "add_calendar_event", group: "calendar", undoable: true, previous: {}, endpoint: { method: "POST" }, result_ids: { event_id: 100 } });
     expect(JSON.stringify(out) + [...kv.store.values()].join()).not.toMatch(/secret-key|Basic /);
   });
 
@@ -158,21 +139,48 @@ describe("add_calendar_event", () => {
     expect(kv.store.size).toBe(0);
   });
 
-  it("asking twice updates the same event (same uid), and keeps the previous version for undo", async () => {
-    const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar([owned({ description: "old text" })]);
-    const dry = (await addCalendarEventTool(env, { ...sick, description: "new text" }, api.fetchFn, NOW)).structuredContent as any;
-    expect(dry.replaces_existing).toBe(true);
-    expect(dry.previous_version.description).toBe("old text");
-    await addCalendarEventTool(env, { ...sick, description: "new text", dry_run: false }, api.fetchFn, NOW);
+  it("asking twice finds the first one by key and does a PUT by id (not a POST), with no duplicate", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar();
+    await addCalendarEventTool(env, { ...sick, description: "first", dry_run: false }, api.fetchFn, NOW);
     expect(api.events).toHaveLength(1);
-    expect(api.events[0].description).toBe("new text");
-    expect(JSON.parse([...kv.store.values()][0]).previous.description).toBe("old text");
+    expect(api.events[0].uid).toMatch(/^[0-9a-f-]{36}$/); // Intervals' own UUID, not our key
+    const dry = (await addCalendarEventTool(env, { ...sick, description: "second" }, api.fetchFn, NOW)).structuredContent as any;
+    expect(dry.replaces_existing).toBe(true);
+    expect(dry.request).toMatchObject({ method: "PUT", path: "/api/v1/athlete/i0/events/100" });
+    await addCalendarEventTool(env, { ...sick, description: "second", dry_run: false }, api.fetchFn, NOW);
+    expect(api.writes().map((w) => w.method)).toEqual(["POST", "PUT"]);
+    expect(api.writes()[1].url).toBe("https://intervals.icu/api/v1/athlete/i0/events/100");
+    expect(Object.keys(api.writes()[1].body)).not.toContain("uid");
+    expect(api.events).toHaveLength(1); // no duplicate
+    expect(api.events[0].description).toBe("second");
   });
 
-  it("refuses to touch an event with the same uid that is not tagged g-man", async () => {
+  it("an update keeps the previous version for undo, and keeps tags the athlete added", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar([owned({ description: "old text", tags: ["g-man", "mine"] })]);
+    const dry = (await addCalendarEventTool(env, { ...sick, description: "new text" }, api.fetchFn, NOW)).structuredContent as any;
+    expect(dry.previous_version.description).toBe("old text");
+    expect(dry.previous_version.uid).toBeUndefined();
+    await addCalendarEventTool(env, { ...sick, description: "new text", dry_run: false }, api.fetchFn, NOW);
+    expect(api.events[0].description).toBe("new text");
+    expect(api.events[0].tags).toEqual(["g-man", "mine"]);
+    const entry = JSON.parse([...kv.store.values()][0]);
+    expect(entry.previous.description).toBe("old text");
+    expect(entry.result_ids).toEqual({ event_id: 7 });
+  });
+
+  it("refuses to touch an event with the same key that is not tagged g-man", async () => {
     const api = fakeCalendar([owned({ tags: [] })]);
     await expect(addCalendarEventTool(mkEnv("calendar"), { ...sick, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/not ours/);
     expect(api.writes()).toEqual([]);
+  });
+
+  it("refuses a non-owned event: our uid-looking text in uid does not count, and no tag or a foreign external_id is never changed", async () => {
+    // An event the athlete made whose UID happens to look like ours but whose external_id is not: not found by key, so a NEW entry is created beside it.
+    const mine = { id: 3, uid: "gman-sick-2026-11-02-flu", category: "SICK", name: "Flu", start_date_local: "2026-11-02T00:00:00", tags: [] };
+    const api = fakeCalendar([mine]);
+    await addCalendarEventTool(mkEnv("calendar"), { ...sick, dry_run: false }, api.fetchFn, NOW);
+    expect(api.writes().map((w) => w.method)).toEqual(["POST"]);
+    expect(api.events.find((e) => e.id === 3)).toEqual(mine); // untouched
   });
 
   it("clears the get_calendar cache so the new entry shows at once", async () => {
@@ -199,9 +207,9 @@ describe("add_calendar_event", () => {
 describe("the guard itself (allowlist, ownership fields, bans)", () => {
   const env = mkEnv("thresholds,calendar,notes,plan,wellness");
   const good = () => ({
-    category: "SICK", start_date_local: "2026-11-02T00:00:00", name: "Flu", uid: "gman-sick-2026-11-02-flu", external_id: "gman-sick-2026-11-02-flu", tags: ["g-man"],
+    category: "SICK", start_date_local: "2026-11-02T00:00:00", name: "Flu", external_id: "gman-sick-2026-11-02-flu", tags: ["g-man"],
   });
-  const post = (body: any, query: any = { upsertOnUid: true }) => ({ method: "POST" as const, path: "athlete/i0/events", query, body });
+  const post = (body: any, query: any = { upsertOnUid: false }) => ({ method: "POST" as const, path: "athlete/i0/events", query, body });
 
   it("accepts a good body", () => { expect(() => checkWrite(env, post(good()))).not.toThrow(); });
 
@@ -218,17 +226,30 @@ describe("the guard itself (allowlist, ownership fields, bans)", () => {
       expect(() => checkWrite(env, post({ ...good(), category }))).not.toThrow();
     }
   });
-  it("throws without ownership fields: uid prefix, matching external_id, g-man tag", () => {
-    expect(() => checkWrite(env, post({ ...good(), uid: "mine-1", external_id: "mine-1" }))).toThrow(/uid/);
-    expect(() => checkWrite(env, post({ ...good(), external_id: "gman-other" }))).toThrow(/external_id/);
+  it("REFUSES a uid in the body (create and update), and a body without a gman- external_id or without the g-man tag", () => {
+    const put = (body: any) => ({ method: "PUT" as const, path: "athlete/i0/events/7", body, group: "calendar" as const });
+    for (const uid of ["gman-sick-2026-11-02-flu", "9f3260a0-aa28-4c7a-8d42-77f21a1435be", "mine-1"]) {
+      expect(() => checkWrite(env, post({ ...good(), uid }))).toThrow(/uid/);
+      expect(() => checkWrite(env, put({ ...good(), uid }))).toThrow(/uid/);
+    }
+    expect(() => checkWrite(env, post({ ...good(), external_id: "mine-1" }))).toThrow(/external_id/);
+    expect(() => checkWrite(env, post({ ...good(), external_id: "gman-2026W49-thu-ftp-test" }))).toThrow(/external_id/); // a plan key is not a calendar key
+    expect(() => checkWrite(env, put({ ...good(), external_id: "mine-1" }))).toThrow(/external_id/);
+    const noKey: any = good(); delete noKey.external_id;
+    expect(() => checkWrite(env, post(noKey))).toThrow(/external_id/);
     expect(() => checkWrite(env, post({ ...good(), tags: ["other"] }))).toThrow(/g-man/);
-    const noUid: any = good(); delete noUid.uid;
-    expect(() => checkWrite(env, post(noUid))).toThrow(/uid/);
+    expect(() => checkWrite(env, put({ ...good(), tags: [] }))).toThrow(/g-man/);
+    expect(() => checkWrite(env, put(good()))).not.toThrow();
   });
-  it("needs upsertOnUid=true and allows no other query", () => {
+  it("a create needs upsertOnUid=false (the spec requires the query) and allows no other query; a PUT takes no query", () => {
     expect(() => checkWrite(env, post(good(), {}))).toThrow(/upsertOnUid/);
-    expect(() => checkWrite(env, post(good(), { upsertOnUid: false }))).toThrow(/upsertOnUid/);
-    expect(() => checkWrite(env, post(good(), { upsertOnUid: true, upsert: true }))).toThrow(/query/);
+    expect(() => checkWrite(env, post(good(), { upsertOnUid: true }))).toThrow(/upsertOnUid/);
+    expect(() => checkWrite(env, post(good(), { upsertOnUid: false, upsert: true }))).toThrow(/query/);
+    expect(() => checkWrite(env, { method: "PUT", path: "athlete/i0/events/7", body: good(), group: "calendar", query: { upsertOnUid: false } })).toThrow(/query/);
+  });
+  it("a calendar PUT by id is refused when the calendar group is off, and never matches the range PUT", () => {
+    expect(() => checkWrite(mkEnv("plan"), { method: "PUT", path: "athlete/i0/events/7", body: good(), group: "calendar" })).toThrow(/not enabled/);
+    expect(() => checkWrite(env, { method: "PUT", path: "athlete/i0/events", body: good(), group: "calendar" })).toThrow(/banned/);
   });
   it("only the configured athlete, only the plain events path", () => {
     expect(() => checkWrite(env, { ...post(good()), path: "athlete/other/events" })).toThrow(/wrong athlete/);
@@ -253,62 +274,175 @@ describe("the guard itself (allowlist, ownership fields, bans)", () => {
       expect(sent).toBe(0);
     }
   });
-  it("isGmanOwned needs BOTH the uid prefix and the tag", () => {
-    expect(isGmanOwned(owned())).toBe(true);
+  it("isGmanOwned needs BOTH a gman- external_id and the tag, and ignores the uid", () => {
+    expect(isGmanOwned(owned())).toBe(true); // the uid is Intervals' own UUID
+    expect(isGmanOwned(LIVE_TEST_NOTE)).toBe(true);
     expect(isGmanOwned(owned({ tags: [] }))).toBe(false);
-    expect(isGmanOwned(owned({ uid: "x-1" }))).toBe(false);
-    expect(isGmanOwned(owned({ uid: undefined, external_id: "gman-x" }))).toBe(false);
+    expect(isGmanOwned(owned({ external_id: "x-1" }))).toBe(false);
+    expect(isGmanOwned(owned({ external_id: undefined, uid: "gman-x" }))).toBe(false); // a gman- uid alone is not ownership
+    expect(isGmanOwned(owned({ external_id: undefined }))).toBe(false);
   });
 });
 
 describe("undo of add_calendar_event", () => {
-  it("a new entry: dry run shows the delete; a real undo deletes only that event; a second undo has nothing left", async () => {
+  it("add then undo: dry run and real both find the event by the logged id and DELETE it by id, leaving the athlete's own entry", async () => {
     const kv = fakeKv(), env = mkEnv("calendar", kv);
     const api = fakeCalendar([{ id: 1, category: "NOTE", name: "Mine", start_date_local: "2026-11-02T00:00:00", tags: [] }]);
     await addCalendarEventTool(env, { ...sick, dry_run: false }, api.fetchFn, NOW);
     expect(api.events).toHaveLength(2);
+    expect(api.events[1].uid).not.toBe("gman-sick-2026-11-02-flu"); // the server's own UUID
     const putsBefore = kv.puts, writesBefore = api.writes().length;
 
     const dry = (await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any;
     expect(dry.dry_run).toBe(true);
+    expect(dry.found_by).toBe("event id");
     expect(dry.request).toEqual({ method: "DELETE", path: "/api/v1/athlete/i0/events/100" });
     expect(kv.puts).toBe(putsBefore);
     expect(api.writes().length).toBe(writesBefore);
+    expect(api.calls.at(-1)).toMatchObject({ method: "GET", url: "https://intervals.icu/api/v1/athlete/i0/events/100" });
 
     const real = (await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
     expect(real.summary).toMatch(/removed the calendar entry gman-sick-2026-11-02-flu/);
     expect(api.writes().at(-1)).toMatchObject({ method: "DELETE", url: "https://intervals.icu/api/v1/athlete/i0/events/100" });
-    expect(api.events.map((e) => e.id)).toEqual([1]); // the athlete's own entry is untouched
+    expect(api.events.map((e) => e.id)).toEqual([1]);
     expect(((await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any).nothing_to_undo).toBe(true);
   });
 
-  it("an update: undo restores the previous version instead of deleting", async () => {
+  it("the undo still works when the second log save (the event id) failed: it falls back to the key", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv);
+    const realPut = kv.put.bind(kv);
+    let n = 0;
+    kv.put = async (k: string, v: string) => { if (++n === 2) throw new Error("kv down"); return realPut(k, v); };
+    const api = fakeCalendar();
+    const out = (await addCalendarEventTool(env, { ...sick, dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(out.summary).toMatch(/written/); // the write did not fail
+    expect(JSON.parse([...kv.store.values()][0]).result_ids).toBeUndefined();
+    const dry = (await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any;
+    expect(dry.found_by).toBe("key");
+    expect(dry.request).toEqual({ method: "DELETE", path: "/api/v1/athlete/i0/events/100" });
+  });
+
+  it("THE LIVE NOTE: an old log entry (no ids, uid = external_id = key) undoes via the key, DELETE by the live id", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv);
+    kv.store.set("undo:2026-12-02T08:00:00.000Z-abcd", JSON.stringify(OLD_LOG_ENTRY_FOR_LIVE_NOTE));
+    const api = fakeCalendar([LIVE_TEST_NOTE, { id: 5, category: "NOTE", name: "Other", start_date_local: "2026-12-05T00:00:00", tags: [] }]);
+
+    const dry = (await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any;
+    expect(dry.dry_run).toBe(true);
+    expect(dry.summary).not.toMatch(/already gone/);
+    expect(dry.found_by).toBe("key");
+    expect(dry.key).toBe("gman-note-2026-12-05-test");
+    expect(dry.request).toEqual({ method: "DELETE", path: "/api/v1/athlete/i0/events/163293476" });
+    expect(api.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET https://intervals.icu/api/v1/athlete/i0/events?oldest=2026-12-05&newest=2026-12-05"]);
+    expect(api.events).toHaveLength(2);
+
+    const real = (await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(real.summary).toMatch(/removed the calendar entry gman-note-2026-12-05-test/);
+    expect(api.writes()).toHaveLength(1);
+    expect(api.writes()[0]).toMatchObject({ method: "DELETE", url: "https://intervals.icu/api/v1/athlete/i0/events/163293476" });
+    expect(api.events.map((e) => e.id)).toEqual([5]); // the other note on that day is untouched
+  });
+
+  it("an old log entry of an UPDATE (previous holds a uid) is restored by PUT with no uid in the body", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv);
+    const key = "gman-sick-2026-11-02-flu";
+    kv.store.set("undo:2026-12-02T08:00:00.000Z-abcd", JSON.stringify({
+      tool: "add_calendar_event", time: "2026-12-02T08:00:00.000Z", group: "calendar", endpoint: { method: "POST", path: "athlete/i0/events" }, undoable: true,
+      previous: { category: "SICK", start_date_local: "2026-11-02T00:00:00", name: "Flu", description: "old", uid: key, external_id: key, tags: ["g-man"] },
+      new: { category: "SICK", start_date_local: "2026-11-02T00:00:00", name: "Flu", description: "new", uid: key, external_id: key, tags: ["g-man"] },
+      before_record: { id: 7 },
+    }));
+    const api = fakeCalendar([owned({ description: "new" })]);
+    await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW);
+    expect(api.writes()).toHaveLength(1);
+    expect(api.writes()[0]).toMatchObject({ method: "PUT", url: "https://intervals.icu/api/v1/athlete/i0/events/7" });
+    expect(Object.keys(api.writes()[0].body)).not.toContain("uid");
+    expect(api.events[0].description).toBe("old");
+  });
+
+  it("an update: undo restores the previous version by PUT, not a delete and not a POST", async () => {
     const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar([owned({ description: "old text" })]);
     await addCalendarEventTool(env, { ...sick, description: "new text", dry_run: false }, api.fetchFn, NOW);
+    const dry = (await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any;
+    expect(dry.restored_previous_version).toBe(true);
+    expect(dry.request).toMatchObject({ method: "PUT", path: "/api/v1/athlete/i0/events/7" });
     await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW);
-    expect(api.writes().map((w) => w.method)).toEqual(["POST", "POST"]);
+    expect(api.writes().map((w) => w.method)).toEqual(["PUT", "PUT"]);
     expect(api.events).toHaveLength(1);
     expect(api.events[0].description).toBe("old text");
   });
 
-  it("refuses to delete an event that is not ours (no g-man tag) or was edited since", async () => {
+  it("tolerates Intervals adding end_date_local (the drift check looks at name, description, category only)", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar();
+    await addCalendarEventTool(env, { category: "NOTE", start_date: "2026-12-05", name: "test", dry_run: false }, api.fetchFn, NOW);
+    expect(api.events[0].end_date_local).toBe("2026-12-06T00:00:00"); // added by the server, never sent
+    expect(api.writes()[0].body.end_date_local).toBeUndefined();
+    const real = (await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(real.dry_run).toBe(false);
+    expect(api.events).toEqual([]);
+  });
+
+  it("refuses an event that is not ours (no tag, or a non-gman external_id) or was edited since, and sends nothing", async () => {
     const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar();
     await addCalendarEventTool(env, { ...sick, dry_run: false }, api.fetchFn, NOW);
     api.events[0].tags = []; // somebody removed our tag
     await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/not ours|not tagged/);
     api.events[0].tags = ["g-man"];
+    api.events[0].external_id = "someone-else";
+    await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/not ours|not tagged/);
+    api.events[0].external_id = "gman-sick-2026-11-02-flu";
     api.events[0].name = "Edited by hand";
     await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/changed again/);
     expect(api.writes().filter((w) => w.method === "DELETE")).toEqual([]);
     expect(api.events).toHaveLength(1);
   });
 
-  it("an entry already deleted by hand is reported, not an error, and counts as undone", async () => {
+  it("'already gone' is said ONLY for a 404 (or a key not on that day); any other read error is an error, never 'nothing to undo'", async () => {
     const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar();
     await addCalendarEventTool(env, { ...sick, dry_run: false }, api.fetchFn, NOW);
-    api.events.length = 0;
+    const broken = fakeCalendar(api.events, { failById: 500 });
+    await expect(undoLastWriteTool(env, {}, broken.fetchFn, NOW)).rejects.toThrow(/Could not read the calendar/);
+    await expect(undoLastWriteTool(env, { dry_run: false }, broken.fetchFn, NOW)).rejects.toThrow(/Could not read the calendar/);
+    expect(JSON.parse([...kv.store.values()][0]).undone_at).toBeUndefined();
+    api.events.length = 0; // deleted by hand: the GET by id now answers 404
     const out = (await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
     expect(out.summary).toMatch(/already gone/);
     expect(((await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any).nothing_to_undo).toBe(true);
+  });
+
+  it("an old entry whose key is not on that day is 'already gone'; a failed day read is an error", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv);
+    kv.store.set("undo:2026-12-02T08:00:00.000Z-abcd", JSON.stringify(OLD_LOG_ENTRY_FOR_LIVE_NOTE));
+    const empty = fakeCalendar([]);
+    expect(((await undoLastWriteTool(env, {}, empty.fetchFn, NOW)).structuredContent as any).summary).toMatch(/already gone/);
+    const blind = fakeCalendar([LIVE_TEST_NOTE], { failGet: true });
+    await expect(undoLastWriteTool(env, {}, blind.fetchFn, NOW)).rejects.toThrow(/Could not read the calendar/);
+  });
+});
+
+describe("findByKey and getEventById", () => {
+  it("findByKey matches the external_id on that day only, never the uid", async () => {
+    const api = fakeCalendar([LIVE_TEST_NOTE, { id: 2, uid: "gman-note-2026-12-05-test", category: "NOTE", start_date_local: "2026-12-05T00:00:00", tags: [] }]);
+    expect((await findByKey(mkEnv("calendar"), "gman-note-2026-12-05-test", "2026-12-05", api.fetchFn))?.id).toBe(163293476);
+    expect(await findByKey(mkEnv("calendar"), "gman-note-2026-12-05-test", "2026-12-06", api.fetchFn)).toBeUndefined();
+    expect(await findByKey(mkEnv("calendar"), LIVE_TEST_NOTE.uid, "2026-12-05", api.fetchFn)).toBeUndefined();
+  });
+  it("getEventById is undefined ONLY for a 404 and throws on anything else", async () => {
+    const api = fakeCalendar([LIVE_TEST_NOTE]);
+    expect((await getEventById(mkEnv("calendar"), 163293476, api.fetchFn))?.name).toBe("test");
+    expect(await getEventById(mkEnv("calendar"), 999, api.fetchFn)).toBeUndefined();
+    for (const status of [500, 401, 403, 429]) {
+      await expect(getEventById(mkEnv("calendar"), 1, fakeCalendar([], { failById: status }).fetchFn)).rejects.toBeInstanceOf(IntervalsError);
+    }
+    await expect(getEventById(mkEnv("calendar"), "1; DROP", api.fetchFn)).rejects.toThrow();
+  });
+});
+
+describe("get_calendar identity fields", () => {
+  it("shows key (= external_id), keeps uid, and marks the live note as ours", async () => {
+    const env = mkEnv("calendar");
+    const api = fakeCalendar([LIVE_TEST_NOTE]);
+    const r: any = await getCalendar(env, {}, NOW, (u: string) => api.fetchFn(u), null);
+    expect(r.events[0]).toMatchObject({ key: "gman-note-2026-12-05-test", external_id: "gman-note-2026-12-05-test", uid: LIVE_TEST_NOTE.uid, gman_owned: true });
   });
 });

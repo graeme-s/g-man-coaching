@@ -46,8 +46,14 @@ describe("get_calendar", () => {
     expect(r.events.find((e: any) => e.id === 6).tags).toEqual(["mine"]);
   });
 
-  it("recognises the g-man tag alone", () => {
-    expect(mapEvent({ category: "NOTE", start_date_local: "2026-12-01T00:00:00", tags: ["g-man"] })?.gman_owned).toBe(true);
+  it("ownership needs a gman- external_id AND the g-man tag; the uid is ignored; key mirrors external_id", () => {
+    const m = (extra: any) => mapEvent({ category: "NOTE", start_date_local: "2026-12-01T00:00:00", ...extra });
+    expect(m({ tags: ["g-man"] })?.gman_owned).toBe(false); // the tag alone is not enough
+    expect(m({ external_id: "gman-x" })?.gman_owned).toBe(false); // nor is the key alone
+    expect(m({ uid: "gman-x", tags: ["g-man"] })?.gman_owned).toBe(false); // nor a gman- uid
+    const live = m({ uid: "9f3260a0-aa28-4c7a-8d42-77f21a1435be", external_id: "gman-note-2026-12-05-test", tags: ["g-man"] });
+    expect(live).toMatchObject({ gman_owned: true, key: "gman-note-2026-12-05-test", uid: "9f3260a0-aa28-4c7a-8d42-77f21a1435be" });
+    expect(m({})?.key).toBeUndefined();
   });
 
   it("cuts very long descriptions", async () => {

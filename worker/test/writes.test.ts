@@ -132,7 +132,7 @@ describe("the ban list and allowlist (every one throws)", () => {
     expect(() => checkWrite(mkEnv("thresholds"), { method: "PUT", path: "athlete/i0/wellness/2026-12-01", body: { mood: 3 } })).toThrow(/not enabled/);
   });
   it("only sport-settings, the calendar and plan event endpoints the notes endpoints and the wellness endpoint are on the allowlist", () => {
-    expect(ALLOWED_WRITES.map((a) => `${a.group} ${a.method}`).sort()).toEqual(["calendar DELETE", "calendar POST", "notes POST", "notes PUT", "plan DELETE", "plan POST", "plan PUT", "thresholds PUT", "wellness PUT"]);
+    expect(ALLOWED_WRITES.map((a) => `${a.group} ${a.method}`).sort()).toEqual(["calendar DELETE", "calendar POST", "calendar PUT", "notes POST", "notes PUT", "plan DELETE", "plan POST", "plan PUT", "thresholds PUT", "wellness PUT"]);
   });
   it("refuses other sports, another athlete, odd paths", () => {
     const ok = { method: "PUT" as const, body: { ftp: 250 }, query: { recalcHrZones: false } };

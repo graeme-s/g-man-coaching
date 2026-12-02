@@ -318,8 +318,8 @@ export const WRITE_TOOLS: WriteToolDef[] = [
       "TIER: tell. Use it when the athlete tells you about an illness, injury, holiday or race, or asks you to note something on the calendar. " +
       "dry_run defaults to TRUE (shows the entry and writes nothing): when the athlete's intent is clear, call it once with dry_run: false and then TELL them in ONE line what you added and that it can be undone, " +
       "e.g. \"Added SICK 2 to 6 Nov (can be undone).\" Check get_calendar first so you do not add something that is already there. " +
-      "The entry is stamped as ours (uid starting gman-, same external_id, tag g-man), so asking for the same entry twice updates it instead of duplicating it. " +
-      "Undo with undo_last_write (it removes the entry, or restores the previous version if this updated an existing one). get_calendar shows the new entry straight away.",
+      "The entry is stamped as ours (external_id starting gman-, shown as `key` in get_calendar, plus the tag g-man; intervals.icu assigns its own uid, which is never used), so asking for the same entry twice finds the first one and updates it instead of duplicating it. The result gives event_id and key. " +
+      "Undo with undo_last_write (it finds the entry by the event id it logged, or by its key, and removes it, or restores the previous version if this updated an existing one). get_calendar shows the new entry straight away.",
     inputSchema: calendarEventInput,
     run: (env, args, f) => addCalendarEventTool(env, args, f),
   },
@@ -363,7 +363,7 @@ export const WRITE_TOOLS: WriteToolDef[] = [
       "kind anchor = a session that must happen (written as a WORKOUT, which syncs to devices); kind bonus = optional (written as a NOTE, which does not). " +
       "TIER: confirm. The FIRST write of each week's plan: call with dry_run: true (the default), show the athlete the sessions from `will_create` and `summary`, and call with dry_run: false ONLY after they say yes. Never skip the dry run. " +
       "If the week already has sessions from this connector the result says is_update: true and lists will_update with the exact changes: treat it as an update, show those changes and get a yes before writing. Sessions already planned but missing from the request are LEFT ALONE (see left_untouched); remove one with remove_planned_session. " +
-      "Check get_calendar and get_weekly_summary (planned) first so you do not plan what is already there. Every session gets a uid gman-<ISO week>-<day>-<slug> (e.g. gman-2026W49-thu-ftp-test, also its external_id) and the tag g-man, so writing the same plan again updates it instead of duplicating it. " +
+      "Check get_calendar and get_weekly_summary (planned) first so you do not plan what is already there. Every session gets a key gman-<ISO week>-<day>-<slug> (e.g. gman-2026W49-thu-ftp-test, sent as its external_id) and the tag g-man, so writing the same plan again finds the sessions by key and updates them instead of duplicating them (intervals.icu assigns its own uid, which is never used). " +
       "Undo with undo_last_write (it removes the sessions this write added and restores the ones it changed). If the result has push_errors, tell the athlete: that session may not sync to Zwift or Garmin. Events the athlete made or that Zwift synced are never touched.",
     inputSchema: weekPlanInput,
     run: (env, args, f) => writeWeekPlanTool(env, args, f),
@@ -373,11 +373,11 @@ export const WRITE_TOOLS: WriteToolDef[] = [
     groups: ["plan"],
     tier: "tell",
     description:
-      "CHANGES ONE planned session of the current week that this connector wrote (uid starts gman- and it has the g-man tag): move it to another day of this week, rename it, or change its description, type, duration_minutes or indoor flag. " +
+      "CHANGES ONE planned session of the current week that this connector wrote (its key starts gman- and it has the g-man tag): move it to another day of this week, rename it, or change its description, type, duration_minutes or indoor flag. " +
       "Anything else on the calendar (the athlete's own entries, Zwift-synced events) is refused, and so is a date outside the current week. " +
       "TIER: tell. When the athlete asks to move or change a session (for example they are skipping a day), call once with dry_run: false and then TELL them in ONE line what changed and that it can be undone, " +
-      "e.g. \"Moved Thursday's FTP test to Friday (can be undone).\" dry_run defaults to TRUE (shows the change and writes nothing). Get the uid from get_weekly_summary (planned.sessions) or get_calendar. " +
-      "A move changes the day in the uid. Undo with undo_last_write.",
+      "e.g. \"Moved Thursday's FTP test to Friday (can be undone).\" dry_run defaults to TRUE (shows the change and writes nothing). Pass `key`: the `gman-...` text shown as `key` / `external_id` in get_weekly_summary (planned.sessions) or get_calendar (not the uid). " +
+      "A move changes the day in the key (the result gives new_key). Undo with undo_last_write.",
     inputSchema: updatePlannedInput,
     run: (env, args, f) => updatePlannedSessionTool(env, args, f),
   },
@@ -386,7 +386,7 @@ export const WRITE_TOOLS: WriteToolDef[] = [
     groups: ["plan"],
     tier: "tell",
     description:
-      "REMOVES ONE planned session of the current week that this connector wrote (uid starts gman- and it has the g-man tag), for example one the athlete says they are skipping. " +
+      "REMOVES ONE planned session of the current week that this connector wrote (its key starts gman- and it has the g-man tag; pass it as `key`, the `gman-...` text shown as `key` / `external_id`), for example one the athlete says they are skipping. " +
       "Never removes anything else, and there is no way to remove a range. " +
       "TIER: tell. Call once with dry_run: false when the athlete has said the session is off, then TELL them in ONE line what you removed and that it can be undone. dry_run defaults to TRUE (shows what would be removed and writes nothing). " +
       "Undo with undo_last_write (it puts the session back).",
