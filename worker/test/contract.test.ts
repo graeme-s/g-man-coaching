@@ -97,6 +97,10 @@ const PINNED: Record<string, string[]> = {
     "activity.intervals: array", "activity.intervals[].label: string", "activity.intervals[].average_watts: number",
     "activity.intervals[].weighted_average_watts: number", "activity.intervals[].average_heartrate: number",
   ],
+  get_activity_segment_stats: [ // segment stats via interval-stats (#47, only ADDS fields to get_activity)
+    "activity.segments[].stats_source: string", "activity.segments[].wbal_start: number", "activity.segments[].wbal_end: number",
+    "activity.segments[].max_watts: number", "activity.segments[].intensity: number", "activity.segments[].average_gradient: number",
+  ],
   get_activity_best_efforts: [ // get_activity with best_efforts (only ADDS fields to get_activity)
     "activity.best_efforts: array", "activity.best_efforts[].secs: number", "activity.best_efforts[].watts: number",
     "activity.best_efforts[].start_secs: number", "activity.best_efforts[].avg_hr: number",
@@ -199,7 +203,7 @@ const content = (res: any) => {
 // ---------------------------------------------------------------------------------------------
 describe("contract: every MCP tool keeps its pinned fields", () => {
   it("pins every registered tool (a new tool needs a list above)", () => {
-    const pinned = new Set(Object.keys(PINNED).map((k) => k.replace(/_(busy_week|full|intervals|best_efforts|interval_stats)$/, "")));
+    const pinned = new Set(Object.keys(PINNED).map((k) => k.replace(/_(busy_week|full|intervals|best_efforts|interval_stats|segment_stats)$/, "")));
     expect([...pinned].sort()).toEqual(Object.keys(toolDescriptions).sort());
   });
 
@@ -248,6 +252,15 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
     const sc = content(await activityTool(env, { id: "i100", best_efforts: [1200] }, withBe as any, NOW, null));
     expectContract(sc, PINNED.get_activity);
     expectContract(sc, PINNED.get_activity_best_efforts);
+  });
+
+  it("get_activity segments via interval-stats", async () => {
+    const withStats = async (url: string) => url.includes("/interval-stats")
+      ? new Response(JSON.stringify({ average_watts: 300, max_watts: 500, intensity: 95, average_gradient: 5, wbal_start: 20000, wbal_end: 8000, average_heartrate: 160 }))
+      : fakeFetch(url);
+    const sc = content(await activityTool(env, { id: "i100" }, withStats as any, NOW, null));
+    expectContract(sc, PINNED.get_activity);
+    expectContract(sc, PINNED.get_activity_segment_stats);
   });
 
   it("get_activity (full)", async () => {

@@ -7,6 +7,7 @@ import {
 import { findDuplicates, sourceOf } from "./duplicates";
 import { sortNewestFirst } from "./snapshot";
 import { type Streams, STREAMS, parseStreams, sliceByIndex, statsForSlice } from "./window";
+import { type IntervalDetail, getIntervalDetail } from "./intervalstats";
 
 // ---------------------------------------------------------------------------------------------
 // FIELD TABLE: summary name -> intervals.icu field. Every name here is CONFIRMED by the coach
@@ -46,7 +47,12 @@ const DISTANCE_FIELDS = ["icu_distance", "distance"];
 // Segments. CONFIRMED by a live call (1 Dec 2026): GET /activity/{id}/segments returns a plain array like
 //   {"id": 3562190602850755600, "start_index": 461, "end_index": 2367, "name": "Loopin Lava", "segment_id": 38132886, "starred": false}
 // There is NO time, power or HR on an effort. start_index / end_index are positions in the activity's streams
-// (1 Hz Zwift data), so the numbers are worked out from the streams (one extra call, see getSegments).
+// (1 Hz Zwift data). Issue #47: each segment's numbers now come from intervals.icu's own interval-stats
+// (GET /activity/{id}/interval-stats?start_index&end_index, src/intervalstats.ts, one call per segment); the numbers
+// worked out from the streams (one extra call) are the fallback. See getSegments for the request budget.
+// NEW segment fields (names from the OpenAPI Interval schema, ASSUMPTIONS until seen live): wbal_start, wbal_end
+// (W' balance in joules), max_watts, intensity (% of FTP), average_gradient (%), and stats_source
+// ("interval-stats" or "streams (fallback)").
 // Mapping stays tolerant: a wrapped list (efforts / segment_efforts) and a few alternative names are accepted.
 export const SEGMENTS_PATH = (id: string | number) => `activity/${id}/segments`;
 const EFFORT_LISTS = ["efforts", "segment_efforts"];
@@ -107,23 +113,51 @@ export interface SegmentSummary {
   name?: unknown; segment_id?: unknown;
   start_secs?: number; duration_secs?: number; distance_metres?: number;
   avg_watts?: number; normalised_power_w?: number; avg_hr?: number; max_hr?: number; decoupling_pct?: number;
+  // Only when interval-stats answered:
+  wbal_start?: number; wbal_end?: number; max_watts?: number; intensity?: number; average_gradient?: number;
+  stats_source?: "interval-stats" | "streams (fallback)";
+}
+type MappedSegment = ReturnType<typeof mapSegments>[number];
+
+// One segment's numbers worked out from the streams (the fallback). Pure (no fetching).
+// Time comes from the streams: start = time[start_index], and the end sample (end_index) is INCLUDED.
+// A segment whose indices do not fit the streams is listed by name only.
+function segmentFromStreams(seg: MappedSegment, streams: Streams): SegmentSummary {
+  const out: SegmentSummary = { name: seg.name, segment_id: seg.segment_id };
+  const slice = sliceByIndex(streams, seg.start_index, seg.end_index);
+  if (!slice) return out;
+  const w = statsForSlice(streams, "seconds", slice, { decoupling: slice.endSecs - slice.startSecs >= MIN_DECOUPLING_SECS });
+  return {
+    ...out, start_secs: w.start_secs, duration_secs: w.duration_secs, distance_metres: w.distance_metres,
+    avg_watts: w.avg_power_w, normalised_power_w: w.normalised_power_w, avg_hr: w.avg_hr, max_hr: w.max_hr,
+    decoupling_pct: w.decoupling_pct,
+  };
 }
 
 // Turn mapped segments + the activity's streams into the numbers. Pure (no fetching).
-// Time comes from the streams: start = time[start_index], and the end sample (end_index) is INCLUDED.
-// A segment whose indices do not fit the streams is listed by name only.
 export function segmentStats(segments: ReturnType<typeof mapSegments>, streams: Streams): SegmentSummary[] {
-  return segments.slice(0, MAX_SEGMENTS).map((seg) => {
-    const out: SegmentSummary = { name: seg.name, segment_id: seg.segment_id };
-    const slice = sliceByIndex(streams, seg.start_index, seg.end_index);
-    if (!slice) return out;
-    const w = statsForSlice(streams, "seconds", slice, { decoupling: slice.endSecs - slice.startSecs >= MIN_DECOUPLING_SECS });
-    return {
-      ...out, start_secs: w.start_secs, duration_secs: w.duration_secs, distance_metres: w.distance_metres,
-      avg_watts: w.avg_power_w, normalised_power_w: w.normalised_power_w, avg_hr: w.avg_hr, max_hr: w.max_hr,
-      decoupling_pct: w.decoupling_pct,
-    };
-  });
+  return segments.slice(0, MAX_SEGMENTS).map((seg) => segmentFromStreams(seg, streams));
+}
+
+// Put intervals.icu's own numbers over a segment (only where it has a value). `base` is the streams version if there
+// is one (it keeps exact start, duration and distance). Without streams the start is start_index (1 Hz, CONFIRMED for
+// Zwift) and the length is the index count (end included). Decoupling only for segments of 10 minutes or more.
+export function segmentFromIntervalStats(seg: MappedSegment, d: IntervalDetail, base?: SegmentSummary): SegmentSummary {
+  const out: SegmentSummary = { ...(base ?? { name: seg.name, segment_id: seg.segment_id }) };
+  if (out.start_secs === undefined && Number.isInteger(seg.start_index) && Number.isInteger(seg.end_index) && seg.end_index >= seg.start_index) {
+    out.start_secs = seg.start_index;
+    out.duration_secs = seg.end_index - seg.start_index + 1;
+  }
+  if (out.distance_metres === undefined && d.distance_metres !== undefined) out.distance_metres = d.distance_metres;
+  if (d.avg_power_w !== undefined) out.avg_watts = d.avg_power_w;
+  if (d.normalised_power_w !== undefined) out.normalised_power_w = d.normalised_power_w;
+  if (d.avg_hr !== undefined) out.avg_hr = d.avg_hr;
+  if (d.max_hr !== undefined) out.max_hr = d.max_hr;
+  if ((out.duration_secs ?? 0) < MIN_DECOUPLING_SECS) delete out.decoupling_pct;
+  else if (d.decoupling_pct !== undefined) out.decoupling_pct = d.decoupling_pct;
+  for (const k of ["wbal_start", "wbal_end", "max_watts", "intensity", "average_gradient"] as const) if (d[k] !== undefined) out[k] = d[k];
+  out.stats_source = "interval-stats";
+  return out;
 }
 
 // Duplicate flag for `target`, from nearby activities (the target itself is always in the list).
@@ -153,10 +187,18 @@ export async function getActivityData(
   return { raw, dup: duplicateInfo(raw, Array.isArray(nearby) ? nearby : []) };
 }
 
-// Segments, only if the record says it has segments: ONE segments call plus ONE streams call (only if there is at
-// least one segment). Failures never throw:
+// Segments, only if the record says it has segments. REQUEST BUDGET (free plan: 50 per call; get_activity itself
+// uses at most about 13 for the activity, duplicate check, intervals and best efforts):
+//   1 segments call + 1 streams call (always, run beside the first stats call: exact times and the fallback)
+//   + at most MAX_STATS_CALLS interval-stats calls (one per segment) = at most 17 here.
+// The FIRST segment is asked alone: if interval-stats fails for it, the other calls are not made (a broken or
+// unsupported endpoint costs 1 request, not 15). The rest run in parallel. Segments past MAX_STATS_CALLS, and any
+// segment whose own call fails, get today's streams numbers (stats_source "streams (fallback)").
+// Failures never throw:
 //   segments call fails -> { segments_unavailable: true }
-//   streams call fails  -> segment names only, with { segment_stats_unavailable: true }
+//   a segment with neither interval-stats nor streams numbers -> its name only; if that happened because the streams call
+//   failed, { segment_stats_unavailable: true }
+export const MAX_STATS_CALLS = 15;
 export async function getSegments(env: IntervalsEnv, raw: any, fetchFn?: FetchFn) {
   if (raw?.has_segments !== true || raw?.id === undefined) return {};
   let mapped: ReturnType<typeof mapSegments>;
@@ -167,13 +209,27 @@ export async function getSegments(env: IntervalsEnv, raw: any, fetchFn?: FetchFn
   }
   const extra = mapped.length > MAX_SEGMENTS ? { segments_total: mapped.length } : {}; // said when the list was cut
   if (!mapped.length) return { segments: [] };
-  try {
-    const streams = parseStreams(await intervalsGetRoot(env, STREAMS.path(String(raw.id)), fetchFn));
-    return { segments: segmentStats(mapped, streams), ...extra };
-  } catch {
-    const names = mapped.slice(0, MAX_SEGMENTS).map((m) => ({ name: m.name, segment_id: m.segment_id }));
-    return { segments: names, segment_stats_unavailable: true, ...extra };
-  }
+  const segs = mapped.slice(0, MAX_SEGMENTS);
+
+  const streamsP: Promise<Streams | undefined> = intervalsGetRoot(env, STREAMS.path(String(raw.id)), fetchFn).then(parseStreams, () => undefined);
+  const askable = segs.flatMap((s, i) => (Number.isInteger(s.start_index) && Number.isInteger(s.end_index) && s.end_index >= s.start_index ? [i] : [])).slice(0, MAX_STATS_CALLS);
+  const details = new Map<number, IntervalDetail>();
+  const ask = async (i: number) => {
+    try { details.set(i, await getIntervalDetail(env, raw.id, segs[i].start_index, segs[i].end_index, fetchFn)); return true; } catch { return false; }
+  };
+  if (askable.length && await ask(askable[0])) await Promise.all(askable.slice(1).map(ask));
+  const streams = await streamsP;
+
+  let missing = false; // a segment ended up with no numbers because the streams were unavailable
+  const out = segs.map((seg, i) => {
+    const d = details.get(i);
+    const fromStreams = streams ? segmentFromStreams(seg, streams) : undefined;
+    if (d) return segmentFromIntervalStats(seg, d, fromStreams?.start_secs !== undefined ? fromStreams : undefined);
+    if (fromStreams) return fromStreams.start_secs !== undefined ? { ...fromStreams, stats_source: "streams (fallback)" as const } : fromStreams;
+    missing = true;
+    return { name: seg.name, segment_id: seg.segment_id };
+  });
+  return { segments: out, ...(missing ? { segment_stats_unavailable: true } : {}), ...extra };
 }
 
 // ---------------------------------------------------------------------------------------------
