@@ -73,12 +73,12 @@ describe("registration", () => {
     expect(cfgs.update_planned_session.description).toMatch(/TIER: tell/);
     expect(cfgs.remove_planned_session.description).toMatch(/TIER: tell/);
   });
-  it("the real wrangler.toml does not enable the plan group", async () => {
+  it("the real wrangler.toml enables the plan group (2 Dec 2026, after the device-sync test)", async () => {
     // @ts-ignore: vite's ?raw import gives the file text
     const toml: string = (await import("../wrangler.toml?raw")).default;
     const line = toml.match(/^WRITE_GROUPS = "(.*)"$/m);
     expect(line).not.toBeNull();
-    expect(line![1].split(",").map((g: string) => g.trim())).not.toContain("plan");
+    expect(line![1].split(",").map((g: string) => g.trim())).toContain("plan");
   });
   it("a tool call with the group off is refused by the guard even if called directly", async () => {
     const cal = fakeCalendar();
