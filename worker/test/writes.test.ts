@@ -2,24 +2,12 @@
 import { describe, expect, it } from "vitest";
 import { ALLOWED_WRITES, WriteRefused, checkWrite, enabledGroups, guardedWrite, type WriteEnv } from "../src/writes";
 import { registerWriteTools, undoLastWriteTool, updateThresholdTool } from "../src/writetools";
+import { fakeUndoLog } from "./fakeUndoLog";
 
 const NOW = new Date("2026-12-03T09:00:00Z");
 
-// A tiny in-memory stand-in for the KV namespace that counts writes.
-function fakeKv() {
-  const store = new Map<string, string>();
-  const kv = {
-    puts: 0,
-    async put(k: string, v: string) { kv.puts++; store.set(k, v); },
-    async get(k: string) { return store.get(k) ?? null; },
-    async delete(k: string) { store.delete(k); },
-    async list({ prefix }: { prefix: string }) {
-      return { keys: [...store.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true };
-    },
-    store,
-  };
-  return kv;
-}
+// An in-memory stand-in for the UndoLog Durable Object that counts writes (see fakeUndoLog.ts).
+const fakeKv = fakeUndoLog;
 
 const record = () => ({
   id: 7, types: ["Ride", "VirtualRide"], ftp: 263, indoor_ftp: 257, lthr: 168, max_hr: 190,
@@ -46,8 +34,8 @@ function fakeIntervals(opts: { mutate?: (rec: any, body: any) => void; failPut?:
   return { fetchFn, calls, records, writes: () => calls.filter((c) => c.method !== "GET") };
 }
 
-const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { OAUTH_KV: any } =>
-  ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, OAUTH_KV: kv as any }) as any;
+const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { UNDO_LOG: any } =>
+  ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, UNDO_LOG: kv as any }) as any;
 
 describe("groups and registration", () => {
   const names = (groups: string | undefined) => {
@@ -244,7 +232,7 @@ describe("update_threshold_settings", () => {
 
   it("no write and no log if the undo log (KV) is missing; a failed PUT removes its log entry", async () => {
     const api = fakeIntervals();
-    const noKv = { ...mkEnv("thresholds"), OAUTH_KV: undefined } as any;
+    const noKv = { ...mkEnv("thresholds"), UNDO_LOG: undefined } as any;
     await expect(updateThresholdTool(noKv, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/undo log/);
     expect(api.writes()).toEqual([]);
     const kv = fakeKv(), bad = fakeIntervals({ failPut: 500 });
@@ -256,6 +244,59 @@ describe("update_threshold_settings", () => {
     const kv = fakeKv(), api = fakeIntervals();
     const out = await updateThresholdTool(mkEnv("thresholds", kv), { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW);
     expect(JSON.stringify(out) + [...kv.store.values()].join()).not.toMatch(/secret-key|Basic /);
+  });
+});
+
+describe("no change means no write and no log", () => {
+  it("thresholds already at the asked values: no_change, no PUT, no log entry, also on a dry run", async () => {
+    const kv = fakeKv(), env = mkEnv("thresholds", kv), api = fakeIntervals();
+    for (const dry_run of [true, false]) {
+      const out = (await updateThresholdTool(env, { sport: "Run", lthr: 170, max_hr: 192, dry_run }, api.fetchFn, NOW)).structuredContent as any;
+      expect(out.no_change).toBe(true);
+      expect(out.nothing_to_change).toBe(true);
+      expect(out.summary).toMatch(/no change needed.*nothing written/);
+    }
+    expect(api.writes()).toEqual([]);
+    expect(kv.puts).toBe(0);
+    expect(kv.store.size).toBe(0);
+  });
+});
+
+describe("the undo log is consistent at once", () => {
+  it("write then undo straight away finds the entry (no 'nothing to undo')", async () => {
+    const kv = fakeKv(), env = mkEnv("thresholds", kv), api = fakeIntervals();
+    await updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW);
+    const dry = (await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any;
+    expect(dry.nothing_to_undo).toBeUndefined();
+    expect(dry.sent).toEqual({ ftp: 263 });
+  });
+  it("two writes, then undo: the newest is undone first; undone entries are skipped", async () => {
+    const kv = fakeKv(), env = mkEnv("thresholds", kv), api = fakeIntervals();
+    await updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, new Date("2026-12-03T09:00:00Z"));
+    await updateThresholdTool(env, { sport: "Run", lthr: 172, dry_run: false }, api.fetchFn, new Date("2026-12-03T09:00:01Z"));
+    const first = (await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(first.sport).toBe("Run");
+    const second = (await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(second.sport).toBe("Ride");
+    expect(((await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any).nothing_to_undo).toBe(true);
+  });
+  it("expired entries (older than 30 days) are not offered", async () => {
+    const kv = fakeKv(), env = mkEnv("thresholds", kv), api = fakeIntervals();
+    await updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW);
+    kv.clock = () => Date.now() + 31 * 24 * 60 * 60 * 1000;
+    expect(((await undoLastWriteTool(env, {}, api.fetchFn, NOW)).structuredContent as any).nothing_to_undo).toBe(true);
+  });
+  it("a missing undo log binding refuses every write and undo, and nothing is sent", async () => {
+    const env = { ...mkEnv("thresholds"), UNDO_LOG: undefined } as any, api = fakeIntervals();
+    await expect(updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/undo log is not available, so nothing was written/);
+    await expect(undoLastWriteTool(env, {}, api.fetchFn, NOW)).rejects.toThrow(/undo log is not available/);
+    expect(api.writes()).toEqual([]);
+  });
+  it("if the log cannot be saved, nothing is written", async () => {
+    const kv = fakeKv(), env = mkEnv("thresholds", kv), api = fakeIntervals();
+    kv.put = async () => { throw new Error("down"); };
+    await expect(updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/could not save the undo log/);
+    expect(api.writes()).toEqual([]);
   });
 });
 
@@ -304,22 +345,22 @@ describe("undo_last_write", () => {
 
   it("refuses an entry marked not undoable", async () => {
     const kv = fakeKv(), env = mkEnv("thresholds", kv), api = fakeIntervals();
-    await kv.put("undo:2026-12-03T00:00:00.000Z-x", JSON.stringify({ tool: "later_tool", time: "t", group: "notes", endpoint: { method: "PUT", path: "x" }, previous: {}, new: {}, undoable: false }));
+    await kv.put("2026-12-03T00:00:00.000Z-x", JSON.stringify({ tool: "later_tool", time: "t", group: "notes", endpoint: { method: "PUT", path: "x" }, previous: {}, new: {}, undoable: false }));
     await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/cannot be undone/);
   });
 
   it("undo log entries carry tool, time, endpoint, previous, new and undoable, with a 30 day TTL", async () => {
-    const puts: any[] = [];
-    const kv = fakeKv(); const orig = kv.put.bind(kv);
-    kv.put = async (k: string, v: string, o?: any) => { puts.push(o); return orig(k, v); };
+    const kv = fakeKv();
     const api = fakeIntervals();
     await updateThresholdTool(mkEnv("thresholds", kv), { sport: "Run", lthr: 172, dry_run: false }, api.fetchFn, NOW);
     const [key, raw] = [...kv.store.entries()][0];
-    expect(key.startsWith("undo:")).toBe(true);
+    expect(key.startsWith(NOW.toISOString())).toBe(true); // the key starts with the time, so keys sort by time
     expect(JSON.parse(raw)).toMatchObject({
       tool: "update_threshold_settings", time: NOW.toISOString(), undoable: true, previous: { lthr: 170 }, new: { lthr: 172 },
       endpoint: { method: "PUT", path: "athlete/i0/sport-settings/Run" },
     });
-    expect(puts[0]).toEqual({ expirationTtl: 30 * 24 * 60 * 60 });
+    expect(kv.expires.get(key)! - kv.clock()).toBeLessThanOrEqual(30 * 24 * 60 * 60 * 1000);
+    expect(kv.expires.get(key)! - kv.clock()).toBeGreaterThan(29 * 24 * 60 * 60 * 1000);
   });
+
 });

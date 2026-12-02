@@ -29,8 +29,9 @@ export type WriteGroup = (typeof WRITE_GROUP_NAMES)[number];
 export interface WriteEnv extends IntervalsEnv {
   // Comma list, e.g. "thresholds" or "calendar,notes". Empty or missing = no write tool exists at all.
   WRITE_GROUPS?: string;
-  // The existing KV namespace; the undo log lives in it under the prefix "undo:".
-  OAUTH_KV?: KVNamespace;
+  // The undo log lives in ONE SQLite-backed Durable Object (class UndoLog in undolog.ts), which is strongly consistent: an entry
+  // written a moment ago is always found by the next undo. (KV was tried first and lagged by up to a minute.) Missing = no write.
+  UNDO_LOG?: UndoLogNamespace;
 }
 
 // The groups switched on. Unknown names (typos) are ignored, which fails SAFE (a typo enables nothing).
@@ -120,6 +121,9 @@ export interface AllowedWrite {
 // here on purpose: planned sessions belong to the weekly-plan group, which is a separate switch.
 // ---------------------------------------------------------------------------------------------
 export const CALENDAR_WRITE_CATEGORIES = CALENDAR_CATEGORIES; // SICK, INJURED, HOLIDAY, NOTE, RACE_A/B/C (+ nothing else)
+// UNDO LOG STORE: CONFIRMED live (2 Dec 2026) that KV list/get lag by up to about a minute ("No recent write to undo" straight
+// after two writes), so the log is a SQLite-backed Durable Object (UndoLog, undolog.ts), which is strongly consistent. No `undo:`
+// KV keys are written or read any more; old KV entries were test data that is already undone, so nothing was migrated.
 // NO `uid`: CONFIRMED live (2 Dec 2026) that Intervals replaces a uid we send with its own UUID, so identity is external_id + tag.
 // A body with a `uid` key is refused (it is not on this list).
 export const CALENDAR_WRITE_FIELDS = ["category", "start_date_local", "end_date_local", "name", "description", "external_id", "tags"] as const;
@@ -462,10 +466,34 @@ export async function guardedWrite(
 export type Tier = "confirm" | "tell";
 
 // ---------------------------------------------------------------------------------------------
-// UNDO LOG (existing OAUTH_KV, prefix "undo:", about 30 days). One KV write per REAL write. Never on reads or dry runs.
+// UNDO LOG (a SQLite-backed Durable Object, class UndoLog in undolog.ts; entries kept about 30 days).
+// One log write per REAL write. Never on reads, dry runs or "no change" answers. Strongly consistent, unlike KV.
 // ---------------------------------------------------------------------------------------------
-export const UNDO_PREFIX = "undo:";
 export const UNDO_TTL_SECONDS = 30 * 24 * 60 * 60;
+export const UNDO_LATEST_LIMIT = 25; // only the newest few are ever needed
+
+// What the Durable Object offers (called over RPC). The test fake offers the same five methods.
+export interface UndoLogApi {
+  put(key: string, entry: UndoEntry): Promise<void>;
+  get(key: string): Promise<UndoEntry | null>;
+  update(key: string, entry: UndoEntry): Promise<void>;
+  delete(key: string): Promise<void>;
+  // Newest first. Entries that are already undone or older than 30 days are left out.
+  latest(limit: number): Promise<{ key: string; entry: UndoEntry }[]>;
+}
+// The part of a DurableObjectNamespace we use (a loose shape, so the real namespace and the test fake both fit).
+export interface UndoLogNamespace {
+  idFromName(name: string): any;
+  get(id: any): any;
+}
+export const UNDO_LOG_NAME = "undo"; // a single instance holds the whole log
+
+// The log, or a refusal when the binding is missing (so no write tool can ever write without a log).
+export function undoLogOf(env: WriteEnv): UndoLogApi {
+  const ns = env.UNDO_LOG;
+  if (!ns) throw new WriteRefused("refused: the undo log is not available, so nothing was written");
+  return ns.get(ns.idFromName(UNDO_LOG_NAME)) as UndoLogApi;
+}
 
 export interface UndoEntry {
   tool: string;
@@ -483,33 +511,30 @@ export interface UndoEntry {
   undone_at?: string; // set once undo_last_write has reversed it
 }
 
-// Keys sort by time, so the newest entry is the last key.
+// Keys sort by time, so the newest entry has the biggest key.
 export function newUndoKey(now: Date): string {
-  return `${UNDO_PREFIX}${now.toISOString()}-${Math.random().toString(36).slice(2, 6)}`;
+  return `${now.toISOString()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export async function putUndo(kv: KVNamespace, key: string, entry: UndoEntry): Promise<void> {
-  await kv.put(key, JSON.stringify(entry), { expirationTtl: UNDO_TTL_SECONDS });
+// Save an entry. If it cannot be saved the caller must write NOTHING.
+export async function putUndo(env: WriteEnv, key: string, entry: UndoEntry): Promise<void> {
+  const log = undoLogOf(env);
+  try { await log.put(key, entry); } catch { throw new WriteRefused("refused: could not save the undo log, so nothing was written"); }
 }
 
-// All undo entries, newest first.
-export async function listUndo(kv: KVNamespace): Promise<{ key: string; entry: UndoEntry }[]> {
-  const keys: string[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await kv.list({ prefix: UNDO_PREFIX, cursor });
-    keys.push(...page.keys.map((k) => k.name));
-    cursor = page.list_complete ? undefined : (page as any).cursor;
-  } while (cursor);
-  keys.sort().reverse();
-  keys.length = Math.min(keys.length, 25); // only the newest few are ever needed
-  const out: { key: string; entry: UndoEntry }[] = [];
-  for (const key of keys) {
-    const raw = await kv.get(key);
-    if (!raw) continue;
-    try { out.push({ key, entry: JSON.parse(raw) as UndoEntry }); } catch { /* skip a damaged entry */ }
-  }
-  return out;
+// Remove an entry again (the write failed). A failure here is harmless: the entry just stays.
+export async function dropUndo(env: WriteEnv, key: string): Promise<void> {
+  try { await undoLogOf(env).delete(key); } catch { /* the entry stays: harmless */ }
+}
+
+// The newest entries that are not undone yet, newest first.
+export async function listUndo(env: WriteEnv): Promise<{ key: string; entry: UndoEntry }[]> {
+  return undoLogOf(env).latest(UNDO_LATEST_LIMIT);
+}
+
+// Mark an entry as undone, so the next undo goes one step further back. Log only: a failure is ignored.
+export async function markUndone(env: WriteEnv, key: string, entry: UndoEntry, now: Date): Promise<void> {
+  try { await undoLogOf(env).update(key, { ...entry, undone_at: now.toISOString() }); } catch { /* log only */ }
 }
 
 // THE SAFE ORDER for one real write, shared by every tool that writes an event:
@@ -523,22 +548,20 @@ export async function logThenWrite<T>(
   env: WriteEnv, now: Date, entry: UndoEntry, send: () => Promise<T>, refusedText: string,
   afterWrite?: (result: T) => UndoEntry["result_ids"],
 ): Promise<T> {
-  const kv = env.OAUTH_KV;
-  if (!kv) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
   const key = newUndoKey(now);
-  try { await putUndo(kv, key, entry); } catch { throw new WriteRefused("refused: could not save the undo log, so nothing was written"); }
+  await putUndo(env, key, entry); // throws WriteRefused when the log is missing or cannot be saved: nothing is written then
   let result: T;
   try {
     result = await send();
   } catch (err) {
-    try { await kv.delete(key); } catch { /* the entry stays: harmless */ }
+    await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused ${refusedText} (status ${err.status}); nothing was changed`);
     throw err;
   }
   if (afterWrite) {
     try {
       const ids = afterWrite(result);
-      if (ids) await putUndo(kv, key, { ...entry, result_ids: ids });
+      if (ids) await undoLogOf(env).update(key, { ...entry, result_ids: ids });
     } catch { /* the write is done; undo will look the event up by its external_id instead */ }
   }
   return result;

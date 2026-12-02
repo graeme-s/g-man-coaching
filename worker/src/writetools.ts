@@ -30,7 +30,7 @@ import { setWellnessNotesTool, undoWellness, wellnessInput } from "./wellnesswri
 import { clearSportSettingsCache, getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
   ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
-  asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, listUndo, newUndoKey, putUndo, UNDO_TTL_SECONDS,
+  asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, dropUndo, listUndo, markUndone, newUndoKey, putUndo, undoLogOf,
   type Tier, type UndoEntry, type WriteEnv, type WriteGroup, type WriteRequest,
 } from "./writes";
 
@@ -84,8 +84,7 @@ async function writeSportSettings(
   p: { tool: string; sport: string; beforeRecord: any; sent: Record<Field, number> | Record<string, number>; undoable: boolean;
        previous: Record<string, unknown>; undoneKey?: string },
 ) {
-  const kv = env.OAUTH_KV;
-  if (!kv) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
+  undoLogOf(env); // refuses when the undo log is missing
   const recalc = "lthr" in p.sent || "max_hr" in p.sent;
   const req: WriteRequest = {
     method: "PUT",
@@ -100,11 +99,11 @@ async function writeSportSettings(
     endpoint: { method: "PUT", path, query: req.query },
     previous: p.previous, new: p.sent, before_record: p.beforeRecord, undoable: p.undoable,
   };
-  try { await putUndo(kv, key, entry); } catch { throw new WriteRefused("refused: could not save the undo log, so nothing was written"); }
+  await putUndo(env, key, entry);
   try {
     await guardedWrite(env, req, fetchFn);
   } catch (err) {
-    try { await kv.delete(key); } catch { /* the entry stays: harmless */ }
+    await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the update (status ${err.status}); nothing was changed`);
     throw err;
   }
@@ -182,7 +181,7 @@ export async function updateThresholdTool(
     before, after, sent, unchanged_fields: unchanged, reminder: REMINDER,
   };
   if (changed.length === 0) {
-    return asResult({ ...base, dry_run: dryRun, undoable: true, nothing_to_change: true,
+    return asResult({ ...base, dry_run: dryRun, undoable: true, nothing_to_change: true, no_change: true,
       summary: `${args.sport}: no change needed, the values already match (nothing written)` });
   }
   const recalc = "lthr" in sent || "max_hr" in sent;
@@ -225,9 +224,9 @@ const UNDOERS: Record<string, Undoer> = {
 
 export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean }, fetchFn?: FetchFn, now: Date = new Date()) {
   const dryRun = args.dry_run !== false;
-  if (!env.OAUTH_KV) throw new WriteRefused("The undo log (KV) is not available.");
+  undoLogOf(env); // refuses when the undo log is missing
   // Newest write that is not itself an undo and has not already been undone.
-  const logged = (await listUndo(env.OAUTH_KV)).find((e) => e.entry.tool !== "undo_last_write" && !e.entry.undone_at);
+  const logged = (await listUndo(env)).find((e) => e.entry.tool !== "undo_last_write" && !e.entry.undone_at);
   if (!logged) return asResult({ dry_run: dryRun, nothing_to_undo: true, summary: "No recent write to undo (the log keeps 30 days)." });
   const { key, entry } = logged;
   if (!entry.undoable) throw new WriteRefused(`The last write (${entry.tool}, ${entry.time}) cannot be undone.`);
@@ -236,7 +235,7 @@ export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean
   if (undoer) {
     const r = await undoer(env, entry, dryRun, fetchFn, now);
     if (r.markUndone) {
-      try { await env.OAUTH_KV.put(key, JSON.stringify({ ...entry, undone_at: now.toISOString() }), { expirationTtl: UNDO_TTL_SECONDS }); } catch { /* log only */ }
+      await markUndone(env, key, entry, now);
     }
     return asResult(r.data);
   }
@@ -270,7 +269,7 @@ export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean
     tool: "undo_last_write", sport, beforeRecord: record, sent: restore, undoable: false, previous: Object.fromEntries(fields.map((f) => [f, record[f]])),
   });
   // Mark the original as undone, so the next undo goes one step further back.
-  try { await env.OAUTH_KV.put(key, JSON.stringify({ ...entry, undone_at: now.toISOString() }), { expirationTtl: 30 * 24 * 60 * 60 }); } catch { /* log only */ }
+  await markUndone(env, key, entry, now);
   return asResult({
     ...base, after: r.afterRec ? thresholdView(r.afterRec) : after, dry_run: false, undoable: false, recalc_hr_zones: recalc,
     unexpected_changes: r.unexpected, ...(r.verification_failed ? { verification_failed: true } : {}),
@@ -318,7 +317,7 @@ export const WRITE_TOOLS: WriteToolDef[] = [
       "TIER: tell. Use it when the athlete tells you about an illness, injury, holiday or race, or asks you to note something on the calendar. " +
       "dry_run defaults to TRUE (shows the entry and writes nothing): when the athlete's intent is clear, call it once with dry_run: false and then TELL them in ONE line what you added and that it can be undone, " +
       "e.g. \"Added SICK 2 to 6 Nov (can be undone).\" Check get_calendar first so you do not add something that is already there. " +
-      "The entry is stamped as ours (external_id starting gman-, shown as `key` in get_calendar, plus the tag g-man; intervals.icu assigns its own uid, which is never used), so asking for the same entry twice finds the first one and updates it instead of duplicating it. The result gives event_id and key. " +
+      "The entry is stamped as ours (external_id starting gman-, shown as `key` in get_calendar, plus the tag g-man; intervals.icu assigns its own uid, which is never used), so asking for the same entry twice finds the first one and updates it instead of duplicating it. If the stored entry already matches what you asked for, nothing is sent or logged and the result says no_change: true (tell the athlete it was already on the calendar; there is nothing to undo). The result gives event_id and key. " +
       "Undo with undo_last_write (it finds the entry by the event id it logged, or by its key, and removes it, or restores the previous version if this updated an existing one). get_calendar shows the new entry straight away.",
     inputSchema: calendarEventInput,
     run: (env, args, f) => addCalendarEventTool(env, args, f),

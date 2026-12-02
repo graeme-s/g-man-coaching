@@ -20,7 +20,7 @@ import { z } from "zod";
 import { IntervalsError, intervalsGetRoot, type FetchFn } from "./intervals";
 import { isStravaSource } from "./duplicates";
 import {
-  FEEL_RANGE, MAX_NOTE_CHARS, RPE_RANGE, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, newUndoKey, putUndo,
+  FEEL_RANGE, MAX_NOTE_CHARS, RPE_RANGE, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, dropUndo, newUndoKey, putUndo, undoLogOf,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
 
@@ -85,20 +85,19 @@ export async function addActivityNoteTool(
     return asResult({ ...base, dry_run: true, request: describeRequest(req, path), warning, summary: `Note on ${args.activity_id} (dry run, nothing written; it could not be undone)` });
   }
 
-  const kv = env.OAUTH_KV;
-  if (!kv) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
+  undoLogOf(env); // refuses when the undo log is missing
   // Logged BEFORE the write like every write, so the log shows the note even though it cannot be undone.
   const key = newUndoKey(now);
   const entry: UndoEntry = {
     tool: "add_activity_note", time: now.toISOString(), group: "notes", endpoint: { method: "POST", path },
     previous: {}, new: { content: text }, undoable: false,
   };
-  try { await putUndo(kv, key, entry); } catch { throw new WriteRefused("refused: could not save the undo log, so nothing was written"); }
+  await putUndo(env, key, entry);
   let saved: any;
   try {
     saved = await guardedWrite(env, req, fetchFn);
   } catch (err) {
-    try { await kv.delete(key); } catch { /* harmless */ }
+    await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the note (status ${err.status}); nothing was written and it was not retried.`);
     throw err;
   }
@@ -147,7 +146,7 @@ export async function setActivityFeedbackTool(
 
   const base = { activity_id: args.activity_id, activity_name: raw.name, previous, added_tags: addedTags, undoable: true };
   if (Object.keys(body).length === 0) {
-    return asResult({ ...base, dry_run: dryRun, nothing_to_change: true, summary: `Activity ${args.activity_id}: the values already match (nothing written)` });
+    return asResult({ ...base, dry_run: dryRun, nothing_to_change: true, no_change: true, summary: `Activity ${args.activity_id}: the values already match (nothing written)` });
   }
   const req: WriteRequest = { method: "PUT", path: `activity/${args.activity_id}`, body };
   const { path } = checkWrite(env, req);
@@ -158,8 +157,7 @@ export async function setActivityFeedbackTool(
   const line = `Activity ${args.activity_id}: ${parts.join(", ")}`;
   if (dryRun) return asResult({ ...base, sent: body, dry_run: true, request: describeRequest(req, path), summary: `${line} (dry run, nothing written)` });
 
-  const kv = env.OAUTH_KV;
-  if (!kv) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
+  undoLogOf(env); // refuses when the undo log is missing
   const key = newUndoKey(now);
   const entry: UndoEntry = {
     tool: "set_activity_feedback", time: now.toISOString(), group: "notes", endpoint: { method: "PUT", path },
@@ -170,11 +168,11 @@ export async function setActivityFeedbackTool(
     },
     new: body, before_record: raw, undoable: true,
   };
-  try { await putUndo(kv, key, entry); } catch { throw new WriteRefused("refused: could not save the undo log, so nothing was written"); }
+  await putUndo(env, key, entry);
   try {
     await guardedWrite(env, req, fetchFn); // ONE attempt. A refusal is reported, never retried.
   } catch (err) {
-    try { await kv.delete(key); } catch { /* harmless */ }
+    await dropUndo(env, key);
     if (err instanceof IntervalsError) {
       throw new Error(`intervals.icu refused the update (status ${err.status}); nothing was changed and it was not retried.`);
     }
@@ -200,8 +198,7 @@ export async function setActivityFeedbackTool(
 // write added (other tags, including ones added by hand since, stay). Refuses if RPE / feel were changed again since.
 // ---------------------------------------------------------------------------------------------
 export async function undoActivityFeedback(env: WriteEnv, entry: UndoEntry, dryRun: boolean, fetchFn?: FetchFn, now: Date = new Date()) {
-  const kv = env.OAUTH_KV;
-  if (!kv) throw new WriteRefused("The undo log (KV) is not available.");
+  undoLogOf(env); // refuses when the undo log is missing
   const id = /^activity\/([A-Za-z0-9]+)$/.exec(entry.endpoint.path)?.[1];
   if (!id) throw new WriteRefused("Undo of this write is not possible: its log record is incomplete.");
   let raw: any;
@@ -228,7 +225,7 @@ export async function undoActivityFeedback(env: WriteEnv, entry: UndoEntry, dryR
   if (added.length > 0 && removed.length > 0) body.tags = remaining;
   const base = { undoing: { tool: entry.tool, time: entry.time }, activity_id: id, removed_tags: removed };
   if (Object.keys(body).length === 0) {
-    return { markUndone: !dryRun, data: { ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `Activity ${id}: nothing left to undo (already back to the earlier values).` } };
+    return { markUndone: !dryRun, data: { ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, no_change: true, summary: `Activity ${id}: nothing left to undo (already back to the earlier values).` } };
   }
   const req: WriteRequest = { method: "PUT", path: entry.endpoint.path, body };
   const { path } = checkWrite(env, req);
@@ -244,11 +241,11 @@ export async function undoActivityFeedback(env: WriteEnv, entry: UndoEntry, dryR
     tool: "undo_last_write", time: now.toISOString(), group: "notes", endpoint: { method: "PUT", path },
     previous: { icu_rpe: numOrNull(raw.icu_rpe), feel: numOrNull(raw.feel), tags: current }, new: body, before_record: raw, undoable: false,
   };
-  try { await putUndo(kv, key, log); } catch { throw new WriteRefused("refused: could not save the undo log, so nothing was written"); }
+  await putUndo(env, key, log);
   try {
     await guardedWrite(env, req, fetchFn);
   } catch (err) {
-    try { await kv.delete(key); } catch { /* harmless */ }
+    await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the undo (status ${err.status}); nothing was changed and it was not retried.`);
     throw err;
   }

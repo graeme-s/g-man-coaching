@@ -5,25 +5,13 @@ import { canEditFeedback } from "../src/duplicates";
 import { WriteRefused, checkWrite, guardedWrite, type WriteEnv } from "../src/writes";
 import { registerWriteTools, undoLastWriteTool } from "../src/writetools";
 import { activityTool, listActivitiesTool, snapshotTool } from "../src/tools";
+import { fakeUndoLog } from "./fakeUndoLog";
 
 const NOW = new Date("2026-12-03T09:00:00Z");
 
-function fakeKv() {
-  const store = new Map<string, string>();
-  const kv = {
-    puts: 0,
-    async put(k: string, v: string) { kv.puts++; store.set(k, v); },
-    async get(k: string) { return store.get(k) ?? null; },
-    async delete(k: string) { store.delete(k); },
-    async list({ prefix }: { prefix: string }) {
-      return { keys: [...store.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true };
-    },
-    store,
-  };
-  return kv;
-}
-const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { OAUTH_KV: any } =>
-  ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, OAUTH_KV: kv as any }) as any;
+const fakeKv = fakeUndoLog;
+const mkEnv = (groups: string, kv = fakeKv()): WriteEnv & { UNDO_LOG: any } =>
+  ({ INTERVALS_API_KEY: "secret-key", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: groups, UNDO_LOG: kv as any }) as any;
 
 // A fake intervals.icu with activities, messages and the activity PUT.
 function fakeApi(activities: any[], opts: { putStatus?: number; ignorePut?: boolean; msgStatus?: number } = {}) {
@@ -183,7 +171,7 @@ describe("add_activity_note", () => {
     await expect(addActivityNoteTool(env, { activity_id: "../x", text: "x", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(WriteRefused);
     await expect(addActivityNoteTool(env, { activity_id: "i999", text: "x", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/Could not read/);
     await expect(addActivityNoteTool(env, { activity_id: "i300", text: "x", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/does not belong/);
-    await expect(addActivityNoteTool({ ...env, OAUTH_KV: undefined } as any, { activity_id: "i100", text: "x", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/undo log/);
+    await expect(addActivityNoteTool({ ...env, UNDO_LOG: undefined } as any, { activity_id: "i100", text: "x", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/undo log/);
     await expect(addActivityNoteTool(mkEnv(""), { activity_id: "i100", text: "x", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/not enabled/);
     expect(api.writes()).toEqual([]);
   });
@@ -235,6 +223,7 @@ describe("set_activity_feedback", () => {
     const kv = fakeKv(), api = fakeApi([zwift()]);
     const out = (await setActivityFeedbackTool(mkEnv("notes", kv), { activity_id: "i100", rpe: 6, add_tags: ["zwift"], dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
     expect(out.nothing_to_change).toBe(true);
+    expect(out.no_change).toBe(true);
     expect(api.writes()).toEqual([]);
     expect(kv.puts).toBe(0);
   });
@@ -274,7 +263,7 @@ describe("set_activity_feedback", () => {
   it("refuses a foreign activity, a missing log, and the group being off", async () => {
     const api = fakeApi([zwift({ icu_athlete_id: "i9" }), zwift({ id: "i101" })]);
     await expect(setActivityFeedbackTool(mkEnv("notes"), { activity_id: "i100", rpe: 5, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/does not belong/);
-    await expect(setActivityFeedbackTool({ ...mkEnv("notes"), OAUTH_KV: undefined } as any, { activity_id: "i101", rpe: 5, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/undo log/);
+    await expect(setActivityFeedbackTool({ ...mkEnv("notes"), UNDO_LOG: undefined } as any, { activity_id: "i101", rpe: 5, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/undo log/);
     await expect(setActivityFeedbackTool(mkEnv("calendar"), { activity_id: "i101", rpe: 5, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/not enabled/);
     expect(api.writes()).toEqual([]);
   });
