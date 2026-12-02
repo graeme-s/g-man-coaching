@@ -34,7 +34,12 @@ export function fakeUndoLog() {
     },
     async latest(limit: number) {
       const out: { key: string; entry: UndoEntry }[] = [];
-      for (const key of [...store.keys()].sort().reverse()) {
+      // Same order as the real one: the ISO time at the start of the key, newest first; same millisecond -> last inserted first.
+      // (A Map keeps insertion order, and update() replaces a value in place, so its position is kept like SQLite's rowid.)
+      const keys = [...store.keys()];
+      const ordered = keys.map((k, i) => ({ k, i })).sort((a, b) =>
+        a.k.slice(0, 24) === b.k.slice(0, 24) ? b.i - a.i : a.k.slice(0, 24) < b.k.slice(0, 24) ? 1 : -1).map((x) => x.k);
+      for (const key of ordered) {
         if ((expires.get(key) ?? Infinity) < log.clock()) continue;
         const entry = JSON.parse(store.get(key)!) as UndoEntry;
         if (!entry.undone_at) out.push({ key, entry });

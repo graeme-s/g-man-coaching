@@ -41,6 +41,27 @@ describe("UndoLog (real Durable Object)", () => {
     expect((await log.latest(10)).map((e) => e.entry.tool)).toEqual(["two", "one"]);
   });
 
+  it("two writes in the same millisecond: the one written last comes first, whatever the random suffix", async () => {
+    const log = logNamed("t-tie");
+    // "zzzz" sorts after "aaaa", so ordering by the whole key would wrongly put the first write first.
+    await log.put("2027-01-01T00:00:05.000Z-zzzz", entry({ tool: "first" }));
+    await log.put("2027-01-01T00:00:05.000Z-aaaa", entry({ tool: "second" }));
+    expect((await log.latest(10)).map((e) => e.entry.tool)).toEqual(["second", "first"]);
+    // Updating the older one (e.g. adding its event id) must not make it newer.
+    await log.update("2027-01-01T00:00:05.000Z-zzzz", entry({ tool: "first", result_ids: { event_id: 1 } }));
+    expect((await log.latest(10)).map((e) => e.entry.tool)).toEqual(["second", "first"]);
+  });
+
+  it("the test fake orders same-millisecond writes the same way", async () => {
+    const { fakeUndoLog } = await import("./fakeUndoLog");
+    const log = fakeUndoLog();
+    await log.put("2027-01-01T00:00:05.000Z-zzzz", entry({ tool: "first" }));
+    await log.put("2027-01-01T00:00:05.000Z-aaaa", entry({ tool: "second" }));
+    await log.put("2027-01-01T00:00:04.000Z-mmmm", entry({ tool: "older" }));
+    await log.update("2027-01-01T00:00:05.000Z-zzzz", entry({ tool: "first", result_ids: { event_id: 1 } }));
+    expect((await log.latest(10)).map((e) => e.entry.tool)).toEqual(["second", "first", "older"]);
+  });
+
   it("expired rows are not returned, and the next put removes them", async () => {
     const id = ns.idFromName("t3");
     const log = ns.get(id) as unknown as UndoLogApi;
