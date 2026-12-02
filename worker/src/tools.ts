@@ -2,14 +2,14 @@
 // Handlers are plain functions (env in, result out) so tests can call them without an MCP connection.
 import { z } from "zod";
 import { type FetchFn, type IntervalsEnv, getActivities, shiftDate, todayFor } from "./intervals";
-import { buildSnapshot, mapActivity, sortNewestFirst, wellnessWithFallback } from "./snapshot";
+import { buildSnapshot, mapActivity, sortNewestFirst, wellnessFieldsAvailable, wellnessWithFallback } from "./snapshot";
 import { stripEmpty } from "./clean";
 import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
 import { getBestEfforts } from "./besteffort";
 import { getActivityData, getIntervals, getSegments, summariseActivity } from "./activity";
 import { buildSettings, getSportSettings } from "./settings";
-import { getReadiness } from "./readiness";
+import { getReadinessWithRecords } from "./readiness";
 import { DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_BACK, MAX_DAYS_AHEAD, MAX_DAYS_BACK, getCalendar, getNextRace } from "./calendar";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
@@ -177,6 +177,14 @@ export const snapshotOutput = {
       "Which steps figure to headline: 'yesterday' (steps_yesterday) before 12:00 Europe/London, 'today' (steps) from 12:00. Both values are always returned",
     ),
     sleepSecs: num.describe("seconds"),
+    avgSleepingHR: num.describe("bpm; only when recorded"),
+    sleepScore: num, sleepQuality: num,
+    hrvSDNN: num.describe("ms; only when recorded"),
+    respiration: num, spO2: num.describe("%"),
+    readiness: num.describe("The device's own readiness score (not the `readiness` object below)"),
+    soreness: num, fatigue: num, stress: num, mood: num, motivation: num, injury: num,
+    comments: z.string().optional().describe("The athlete's wellness note for today"),
+    vo2max: num,
   }).optional().describe(
     "Omitted if there is no wellness data. restingHR, hrv, sleepSecs and steps are TODAY's record only (sleep, HRV and resting HR on a date belong to the night before that date); `steps` is steps so far today (partial until the day ends): headline `steps_yesterday` while `steps_display` is 'yesterday' (before 12:00 Europe/London), `steps` from midday; `steps_as_of` says when the count was last updated; " +
     "if today has none, the value is missing: nothing was recorded. Weight falls back to the most recent in 14 days (see wellness_dates)",
@@ -188,6 +196,14 @@ export const snapshotOutput = {
     "Context only: the most recent hrv, restingHR, sleepSecs and steps within the last 14 days, each with its record date (sleep, HRV and resting HR on a date belong to the night before it). " +
     "Never use these as last night's values and they never feed readiness",
   ),
+  wellness_fields_available: z.object({
+    window_days: z.number().describe("Days looked at (30, ending today)"),
+    from: z.string(), to: z.string(),
+    days_with_record: z.number().describe("Days in the window that have any wellness record"),
+    days_with_data: z.record(z.string(), z.number()).describe(
+      "For each extra wellness field (avgSleepingHR, sleepScore, sleepQuality, hrvSDNN, respiration, spO2, readiness, soreness, fatigue, stress, mood, motivation, injury, comments, vo2max): on how many of those days it has data. 0 = never recorded in the window",
+    ),
+  }).optional().describe("Which extra wellness fields hold data, last 30 days. Information only: nothing here feeds readiness"),
   next_race: z.object({
     name: z.string().optional(),
     date: z.string().describe("Local date, YYYY-MM-DD"),
@@ -521,7 +537,9 @@ export const toolDescriptions = {
     "If either side has no data within those limits, the change and direction are omitted. avg7 and rolling7 are unchanged (need 4 of 7 days). " +
     "steps EXCLUDES TODAY from rolling7, avg7, change7d and change28d, because today's count is still partial; today's raw value stays in `series` (and `current`). " +
     "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " +
-    "`next_race` ({name, date, category, days_until}) and `days_to_next_race` give the next race on the intervals.icu calendar (RACE_A/B/C, today counts, within a year); both are left out when none is booked, and `calendar_unavailable: true` means the calendar could not be read (then say you don't know, not that there is no race). Use get_calendar for illness, injury, holidays and notes. " + GLOSSARY,
+    "`next_race` ({name, date, category, days_until}) and `days_to_next_race` give the next race on the intervals.icu calendar (RACE_A/B/C, today counts, within a year); both are left out when none is booked, and `calendar_unavailable: true` means the calendar could not be read (then say you don't know, not that there is no race). Use get_calendar for illness, injury, holidays and notes. " +
+    "`wellness` also carries, ONLY when today's record has them: avgSleepingHR, sleepScore, sleepQuality, hrvSDNN, respiration, spO2, readiness (the device's own score), soreness, fatigue, stress, mood, motivation, injury, comments and vo2max. Missing means not recorded, never zero. Scales and direction (is a high soreness bad?) are not confirmed yet, so quote the numbers without interpreting them. " +
+    "`wellness_fields_available` reports, for each of those fields, on how many of the last 30 days it has data (`days_with_data`, out of `days_with_record`). It is information only and does not change `readiness`. " + GLOSSARY,
 };
 
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.
@@ -559,9 +577,10 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
     // Readiness is one extra wellness call, fetched alongside the existing ones.
     // Sport-settings is one more read (cached 1 h); it never throws, it just returns undefined on failure.
     // The next race is one more read (cached 15 min); it never throws, it reports calendar_unavailable instead.
-    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, readiness, sportSettings, nextRace] = await Promise.all([
+    // The wellness availability report reuses the 60-day wellness records readiness already fetched (no extra call).
+    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, { readiness, records }, sportSettings, nextRace] = await Promise.all([
       buildSnapshot(env, now, fetchFn),
-      getReadiness(env, now, fetchFn),
+      getReadinessWithRecords(env, now, fetchFn),
       getSportSettings(env, fetchFn),
       getNextRace(env, now, fetchFn),
     ]);
@@ -577,6 +596,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
       ...snapshot,
       // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
       ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, env.TIMEZONE || undefined),
+      wellness_fields_available: wellnessFieldsAvailable(records, snapshot.date),
       ...nextRace,
       readiness,
       settings: buildSettings(rawActivities, sportSettings, env.TIMEZONE || undefined),

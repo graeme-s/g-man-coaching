@@ -41,6 +41,7 @@ const PINNED: Record<string, string[]> = {
     "wellness.weight: number", "wellness.hrv: number", "wellness.restingHR: number", "wellness.sleepSecs: number", "wellness.steps: number",
     "wellness.steps_yesterday.value: number", "wellness.steps_yesterday.date: string", "wellness.steps_display: string",
     "wellness_dates: object", "wellness_last_known: object",
+    "wellness_fields_available: object", "wellness_fields_available.days_with_data: object", "wellness_fields_available.days_with_data.mood: number",
     ...ACTIVITY_ROW.map((f) => `recentActivities[].${f}`),
     "possible_duplicates: array", "duplicate_load_7d: number",
     "settings: object", "settings.weight: number", "settings.sports: object", "settings.missing_sports: array",

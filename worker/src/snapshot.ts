@@ -120,6 +120,44 @@ export function syncFreshness(acts: any[], wellness: any[]) {
 //  - wellness_last_known: for context, the most recent record of each of those four in the last 14 days, with its date.
 //  - weight changes slowly, so it keeps its fallback (most recent weight in 14 days) and says which day it came from.
 const LAST_KNOWN_DAYS = 14;
+
+// ---------------------------------------------------------------------------------------------
+// EXTRA WELLNESS FIELDS (issue #53). Passed through in `wellness` ONLY when today's record has a value,
+// and counted in `wellness_fields_available` over the last 30 days. Missing is missing: never turned into 0.
+// Names are from the OpenAPI `Wellness` schema (not yet seen in a live response, so ASSUMPTIONS until the first
+// availability report has been checked). Types: numbers, except `comments` (text).
+//   avgSleepingHR (bpm), sleepScore, sleepQuality (whole number), hrvSDNN (ms), respiration, spO2 (%),
+//   readiness (the device's own score; NOT our readiness), soreness / fatigue / stress / mood / motivation / injury
+//   (whole numbers; scale and direction not yet calibrated: the coach sets them once by hand, see the write ticket),
+//   comments (free text), vo2max.
+// Note `hrvSDNN` is also one of the fallbacks for `hrv` (HRV_FIELDS); here it is shown as its own reading as well.
+// ---------------------------------------------------------------------------------------------
+export const EXTRA_WELLNESS_FIELDS = [
+  "avgSleepingHR", "sleepScore", "sleepQuality", "hrvSDNN", "respiration", "spO2", "readiness",
+  "soreness", "fatigue", "stress", "mood", "motivation", "injury", "comments", "vo2max",
+] as const;
+export const AVAILABILITY_DAYS = 30;
+
+// A field "has data" when it is not null, undefined or empty text. A real 0 counts as data.
+const hasValue = (v: unknown) => v !== null && v !== undefined && v !== "";
+
+// How many of the last 30 days (today and the 29 before) have data for each extra field.
+// `records` are wellness records (id = the day). Several records for one day count once.
+export function wellnessFieldsAvailable(records: any[], today: string) {
+  const from = shiftDate(today, -(AVAILABILITY_DAYS - 1));
+  const days_with_data: Record<string, number> = Object.fromEntries(EXTRA_WELLNESS_FIELDS.map((f) => [f, 0]));
+  const seen = new Set<string>();
+  const counted = new Set<string>();
+  for (const r of records) {
+    const id = r?.id;
+    if (typeof id !== "string" || id < from || id > today) continue;
+    seen.add(id);
+    for (const f of EXTRA_WELLNESS_FIELDS) {
+      if (hasValue(r[f]) && !counted.has(`${f}|${id}`)) { counted.add(`${f}|${id}`); days_with_data[f]++; }
+    }
+  }
+  return { window_days: AVAILABILITY_DAYS, from, to: today, days_with_record: seen.size, days_with_data };
+}
 export function wellnessWithFallback(
   snapshotWellness: Record<string, any>, today: string, todayRecord: any, days: any[],
   now: Date = new Date(), timeZone?: string,
@@ -149,6 +187,9 @@ export function wellnessWithFallback(
   const ySteps = read.steps(days.find((d) => d?.id === yDate));
   if (ySteps !== null) wellness.steps_yesterday = { value: ySteps, date: yDate };
   wellness.steps_display = stepsDisplay(now, timeZone);
+
+  // Extra wellness fields: today's record only, and only the ones that have a value.
+  for (const f of EXTRA_WELLNESS_FIELDS) if (hasValue(todayRecord?.[f])) wellness[f] = todayRecord[f];
 
   // Weight: today's, else the most recent weight in the 14 days (already in the snapshot), with its date.
   const wToday = read.weight(todayRecord);
