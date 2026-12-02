@@ -79,11 +79,11 @@ describe("groups and registration", () => {
   });
   // Pins exactly which write groups are switched on in production. Enabling another group must change
   // this line too, so it is always a deliberate, owner-approved PR (issue #57). Enabled so far:
-  // thresholds (2 Dec 2026, for the FTP test).
+  // thresholds (2 Dec 2026, for the FTP test), calendar (2 Dec 2026).
   it("the real wrangler.toml enables only the approved write groups", async () => {
     // @ts-ignore: vite's ?raw import gives the file text
     const toml: string = (await import("../wrangler.toml?raw")).default;
-    expect(toml).toMatch(/^WRITE_GROUPS = "thresholds"$/m);
+    expect(toml).toMatch(/^WRITE_GROUPS = "thresholds,calendar"$/m);
     expect(toml).not.toMatch(/WRITES_ENABLED/);
   });
   it("works with the real MCP server object (empty = no tools, thresholds = 2 tools)", async () => {
