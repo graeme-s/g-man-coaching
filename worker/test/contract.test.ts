@@ -10,7 +10,7 @@
 // Types: number, string, boolean, array, object.
 import { describe, expect, it } from "vitest";
 import {
-  activityTool, aerobicTool, calendarTool, listActivitiesTool, powerCurveTool, snapshotTool, toolDescriptions, trendsTool, weeklyTool, windowTool,
+  activityTool, aerobicTool, hrCurveTool, calendarTool, listActivitiesTool, powerCurveTool, snapshotTool, toolDescriptions, trendsTool, weeklyTool, windowTool,
 } from "../src/tools";
 
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
@@ -88,6 +88,12 @@ const PINNED: Record<string, string[]> = {
     "as_of: string", "durations_secs: array", "source: string", "rides_considered: number",
     "windows[].days: number", "windows[].from: string", "windows[].to: string", "windows[].bests: array",
     "windows[].bests[].secs: number", "windows[].bests[].watts: number", "windows[].bests[].date: string", "windows[].bests[].activity_id: string",
+  ],
+
+  get_hr_curve: [ // new in #58
+    "as_of: string", "type: string", "durations_secs: array", "windows[].days: number", "windows[].from: string", "windows[].to: string",
+    "windows[].bests: array", "windows[].bests[].secs: number", "windows[].bests[].bpm: number",
+    "windows[].bests[].date: string", "windows[].bests[].activity_id: string",
   ],
 
   get_aerobic_efficiency: [ // new in #51
@@ -174,6 +180,7 @@ const fakeFetch = async (url: string) => {
   if (url.includes("/streams")) return json(streams);
   if (url.includes("/wellness/")) return json(wellnessDays[39]);
   if (url.includes("/wellness")) return json(wellnessDays);
+  if (url.includes("hr-curves")) return json({ list: [{ secs: [300, 1200, 3600], values: [170, 165, 155], activity_id: ["i100", "i100", "i100"] }, { secs: [300, 1200, 3600], values: [172, 166, 156], activity_id: ["i100", "i100", "i100"] }], activities: { i100: { id: "i100", start_date_local: "2026-11-23T07:00:00" } } });
   if (url.includes("power-curves")) return json({ list: [] });
   if (url.includes("power-hr-curve")) return json({ minWatts: 0, maxWatts: 300, bucketSize: 25, bpm: Array(12).fill(140), cadence: Array(12).fill(85), minutes: Array(12).fill(20), lthr: 165, max_hr: 190, ftp: 250 });
   if (url.includes("/activity/")) return json(ride);
@@ -255,6 +262,10 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
 
   it("get_power_curve", async () => {
     expectContract(content(await powerCurveTool(env, {}, fakeFetch, NOW, null)), PINNED.get_power_curve);
+  });
+
+  it("get_hr_curve", async () => {
+    expectContract(content(await hrCurveTool(env, {}, fakeFetch, NOW, null)), PINNED.get_hr_curve);
   });
 
   it("get_aerobic_efficiency", async () => {
