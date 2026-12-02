@@ -109,6 +109,11 @@ const PINNED: Record<string, string[]> = {
     "efforts: array", "efforts[].id: string", "efforts[].date: string", "efforts[].name: string", "efforts[].type: string", "efforts[].ftp: number",
     "efforts[].intervals: array", "efforts[].intervals[].duration_secs: number", "efforts[].intervals[].avg_watts: number",
     "efforts[].intervals[].intensity_pct: number", "efforts[].intervals[].avg_hr: number",
+    // additive, live-feedback change (2 Dec): best matching interval per row
+    "query.type: string", "query.detail_limit: number",
+    "efforts[].best_interval: object", "efforts[].best_interval.label: string", "efforts[].best_interval.start_secs: number",
+    "efforts[].best_interval.duration_secs: number", "efforts[].best_interval.avg_watts: number", "efforts[].best_interval.intensity_pct: number",
+    "efforts[].best_interval.avg_hr: number", "efforts[].best_interval.np: number",
   ],
 
   get_aerobic_efficiency: [ // new in #51
@@ -292,7 +297,10 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
   });
 
   it("find_similar_efforts", async () => {
-    expectContract(content(await similarEffortsTool(env, {}, fakeFetch, NOW, null)), PINNED.find_similar_efforts);
+    const withDetail = async (url: string) => url.endsWith("/intervals")
+      ? new Response(JSON.stringify({ icu_intervals: [{ type: "WORK", label: "Test", start_time: 600, moving_time: 1200, average_watts: 250, weighted_average_watts: 252, intensity: 100, average_heartrate: 165 }] }))
+      : fakeFetch(url);
+    expectContract(content(await similarEffortsTool(env, {}, withDetail as any, NOW, null)), PINNED.find_similar_efforts);
   });
 
   it("get_aerobic_efficiency", async () => {
