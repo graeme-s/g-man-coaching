@@ -38,9 +38,14 @@ export class UndoLog extends DurableObject implements UndoLogApi {
     this.ctx.storage.sql.exec("DELETE FROM undo WHERE key = ?", key);
   }
 
-  // Newest first (keys start with the ISO time). Skips expired and already-undone entries.
+  // Newest first. Keys start with the 24-character ISO time; two writes in the SAME millisecond are then ordered by
+  // insertion (SQLite's rowid), never by the key's random suffix, so undo always takes the one written last.
+  // update() uses UPDATE, which keeps the rowid, so marking an entry undone or adding its ids never makes it "newer".
+  // Skips expired and already-undone entries.
   async latest(limit: number): Promise<{ key: string; entry: UndoEntry }[]> {
-    const rows = this.ctx.storage.sql.exec("SELECT key, entry FROM undo WHERE expires >= ? ORDER BY key DESC", Date.now()).toArray();
+    const rows = this.ctx.storage.sql.exec(
+      "SELECT key, entry FROM undo WHERE expires >= ? ORDER BY substr(key, 1, 24) DESC, rowid DESC", Date.now(),
+    ).toArray();
     const out: { key: string; entry: UndoEntry }[] = [];
     for (const r of rows) {
       if (out.length >= limit) break;
