@@ -345,8 +345,8 @@ export const WRITE_TOOLS: WriteToolDef[] = [
     groups: ["notes"],
     tier: "tell",
     description:
-      "SETS the athlete's own feedback on one activity: rpe (rate of perceived exertion, whole number 1 to 10), feel (whole number 1 to 5) and/or add_tags (tags to ADD). " +
-      "SCALES ARE UNCONFIRMED: RPE is assumed 1 to 10 and feel 1 to 5, and which end of feel is good is NOT known (scale to be confirmed before this group is enabled). Do not interpret the numbers, and use the athlete's own words about how it felt. " +
+      "SETS the athlete's own feedback on one activity: rpe (rate of perceived exertion, whole number 1 = very easy to 10 = maximal), feel (one WORD: strong, good, normal, poor or weak, exactly as Intervals.icu shows it) and/or add_tags (tags to ADD). " +
+      "Scales confirmed against the athlete's own entry (2 Dec 2026): feel is stored as 1 = strong ... 5 = weak, so a LOW stored number is GOOD; always pass the word, never a number. Use the athlete's own words about how it felt; do not guess a feel they did not give. " +
       "TIER: tell. Only write what the athlete has told you. dry_run defaults to TRUE (shows the change and writes nothing); call with dry_run: false, then TELL the athlete in one line what you set and that it can be undone. " +
       "Tags are read, the new ones added and the merged list written back: existing tags are never removed or replaced. Only icu_rpe, feel and tags can be written, nothing else. " +
       "The result gives the previous RPE, feel and tags. Undo with undo_last_write: it restores RPE and feel and removes only the tags this write added. " +

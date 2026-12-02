@@ -179,6 +179,13 @@ export const THRESHOLD_SPORTS = ["Ride", "VirtualRide", "Run"] as const;
 export const ACTIVITY_FEEDBACK_FIELDS = ["icu_rpe", "feel", "tags"] as const;
 export const RPE_RANGE = { min: 1, max: 10 } as const;
 export const FEEL_RANGE = { min: 1, max: 5 } as const;
+// CONFIRMED live (2 Dec 2026): the athlete set Feel "Good" by hand and intervals.icu stored feel = 2. The Intervals.icu screen
+// offers five words, best first, so 1 = Strong ... 5 = Weak (a LOW number is GOOD). RPE: whole numbers 1 to 10 (stored 9 for 9).
+export const FEEL_WORDS = ["strong", "good", "normal", "poor", "weak"] as const;
+export type FeelWord = (typeof FEEL_WORDS)[number];
+export const feelNumber = (w: FeelWord): number => FEEL_WORDS.indexOf(w) + 1;
+export const feelWord = (n: unknown): FeelWord | undefined =>
+  typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 5 ? FEEL_WORDS[n - 1] : undefined;
 export const MAX_NOTE_CHARS = 2000;
 const inRange = (v: unknown, r: { min: number; max: number }) => v === null || (typeof v === "number" && Number.isInteger(v) && v >= r.min && v <= r.max);
 

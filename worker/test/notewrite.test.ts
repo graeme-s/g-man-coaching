@@ -69,16 +69,39 @@ describe("registration", () => {
     expect(note).toMatch(/NO health, family or work details/);
     expect(note).toMatch(/anyone who can see the activity/);
     const fb = cfgs.set_activity_feedback.description as string;
-    expect(fb).toMatch(/scale to be confirmed before this group is enabled/);
+    expect(fb).toMatch(/strong, good, normal, poor or weak/);
+    expect(fb).toMatch(/LOW stored number is GOOD/);
     expect(fb).toMatch(/can_edit_feedback/);
     expect(fb).toMatch(/never removed/);
   });
-  it("the real wrangler.toml does not enable the notes group", async () => {
+  it("the real wrangler.toml enables the notes group (approved 2 Dec 2026, scale confirmed)", async () => {
     // @ts-ignore: vite's ?raw import gives the file text
     const toml: string = (await import("../wrangler.toml?raw")).default;
     const line = toml.match(/^WRITE_GROUPS = "(.*)"$/m);
     expect(line).not.toBeNull();
-    expect(line![1].split(",").map((s) => s.trim())).not.toContain("notes");
+    expect(line![1].split(",").map((s) => s.trim())).toContain("notes");
+  });
+});
+
+describe("feel as a word (scale confirmed live 2 Dec 2026: Good was stored as 2)", () => {
+  it("maps strong..weak to 1..5, low is good", async () => {
+    const { FEEL_WORDS, feelNumber, feelWord } = await import("../src/writes");
+    expect(FEEL_WORDS.map(feelNumber)).toEqual([1, 2, 3, 4, 5]);
+    expect(feelNumber("good")).toBe(2);
+    expect(feelWord(2)).toBe("good");
+    expect(feelWord(0)).toBeUndefined();
+    expect(feelWord(6)).toBeUndefined();
+  });
+  it("set_activity_feedback sends feel 2 for 'good' and says the words in its summary", async () => {
+    const api = fakeApi([zwift()]); const env = mkEnv("notes");
+    const out = (await setActivityFeedbackTool(env, { activity_id: "i100", rpe: 9, feel: "good", dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(api.writes().at(-1)!.body).toEqual({ icu_rpe: 9, feel: 2 });
+    expect(out.summary).toMatch(/feel normal→good/);
+  });
+  it("refuses a word that is not on the screen", async () => {
+    const api = fakeApi([zwift()]); const env = mkEnv("notes");
+    await expect(setActivityFeedbackTool(env, { activity_id: "i100", feel: "great" as any, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/strong, good, normal, poor, weak/);
+    expect(api.writes().length).toBe(0);
   });
 });
 
