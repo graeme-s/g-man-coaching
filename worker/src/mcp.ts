@@ -19,7 +19,16 @@ import {
   aerobicInput,
   aerobicOutput,
   aerobicTool,
+  similarEffortsInput,
+  similarEffortsOutput,
+  similarEffortsTool,
+  hrCurveInput,
+  hrCurveOutput,
+  hrCurveTool,
   powerCurveInput,
+  runPaceInput,
+  runPaceOutput,
+  runPaceTool,
   powerCurveOutput,
   powerCurveTool,
   trendsInput,
@@ -94,6 +103,36 @@ export class GManMCP extends McpAgent<Env> {
         annotations: readOnly,
       },
       (args) => powerCurveTool(this.env, args),
+    );
+    this.server.registerTool(
+      "get_hr_curve",
+      {
+        description: toolDescriptions.get_hr_curve,
+        inputSchema: hrCurveInput,
+        outputSchema: hrCurveOutput,
+        annotations: readOnly,
+      },
+      (args) => hrCurveTool(this.env, args),
+    );
+    this.server.registerTool(
+      "find_similar_efforts",
+      {
+        description: toolDescriptions.find_similar_efforts,
+        inputSchema: similarEffortsInput,
+        outputSchema: similarEffortsOutput,
+        annotations: readOnly,
+      },
+      (args) => similarEffortsTool(this.env, args),
+    );
+    this.server.registerTool(
+      "get_run_pace",
+      {
+        description: toolDescriptions.get_run_pace,
+        inputSchema: runPaceInput,
+        outputSchema: runPaceOutput,
+        annotations: readOnly,
+      },
+      (args) => runPaceTool(this.env, args),
     );
     this.server.registerTool(
       "get_aerobic_efficiency",

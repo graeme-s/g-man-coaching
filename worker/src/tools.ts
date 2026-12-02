@@ -13,6 +13,9 @@ import { getReadinessWithRecords } from "./readiness";
 import { DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_BACK, MAX_DAYS_AHEAD, MAX_DAYS_BACK, getCalendar, getNextRace } from "./calendar";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
+import { DEFAULT_DURATIONS as HR_DEFAULT_DURATIONS, DEFAULT_WINDOWS as HR_DEFAULT_WINDOWS, HR_TYPES, MAX_DURATIONS as HR_MAX_DURATIONS, MAX_DURATION_SECS as HR_MAX_DURATION_SECS, MAX_WINDOWS as HR_MAX_WINDOWS, MAX_WINDOW_DAYS as HR_MAX_WINDOW_DAYS, getHrCurve } from "./hrcurve";
+import { DEFAULT_LIMIT as SIM_DEFAULT_LIMIT, DEFAULT_MAX_MINUTES, DEFAULT_MAX_PCT_FTP, DEFAULT_MIN_MINUTES, DEFAULT_MIN_PCT_FTP, MAX_LIMIT as SIM_MAX_LIMIT, MAX_MINUTES, MAX_PCT_FTP, MIN_MINUTES as SIM_MIN_MINUTES, MIN_PCT_FTP, SEARCH_TYPES, findSimilarEfforts } from "./intervalsearch";
+import { DEFAULT_DAYS_FOR_5K, DEFAULT_WINDOWS as PACE_DEFAULT_WINDOWS, MAX_DAYS_FOR_5K, MAX_WINDOWS as PACE_MAX_WINDOWS, MAX_WINDOW_DAYS as PACE_MAX_WINDOW_DAYS, getRunPace } from "./pace";
 import { getActivityWindow } from "./window";
 import { BUCKET_WATTS, DEFAULT_WINDOW_DAYS, FLAT_BPM, MAX_WINDOW_DAYS as MAX_AEROBIC_DAYS, MIN_MINUTES, getAerobicEfficiency } from "./aerobic";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
@@ -417,6 +420,99 @@ export const powerCurveOutput = {
     .describe("Every power-curves request made (query string and HTTP status, 200 = worked); for diagnosing"),
 };
 
+export const hrCurveInput = {
+  windows: z.array(z.number().int().min(1).max(HR_MAX_WINDOW_DAYS)).max(HR_MAX_WINDOWS).optional()
+    .describe(`Windows in days, each ending today (default ${HR_DEFAULT_WINDOWS.join(", ")}; max ${HR_MAX_WINDOW_DAYS} days)`),
+  durations: z.array(z.number().int().min(1).max(HR_MAX_DURATION_SECS)).max(HR_MAX_DURATIONS).optional()
+    .describe(`Effort lengths in seconds (default ${HR_DEFAULT_DURATIONS.join(", ")} = 5, 20, 60 min)`),
+  type: z.enum(HR_TYPES).optional().describe("Sport type (default VirtualRide; also Ride or Run)"),
+};
+export const hrCurveOutput = {
+  as_of: AS_OF,
+  type: z.string().describe("The sport type asked for"),
+  windows: z.array(z.object({
+    days: z.number(), from: z.string().describe("YYYY-MM-DD, local"), to: z.string().describe("YYYY-MM-DD, local"),
+    bests: z.array(z.object({
+      secs: z.number().describe("Effort length in seconds"), bpm: z.number().describe("Best sustained average heart rate, bpm"),
+      date: z.string().optional().describe("Local date the best was set, YYYY-MM-DD (left out if intervals.icu did not say)"),
+      activity_id: z.string().optional(),
+    })).describe("Best per duration; a duration with no data is left out"),
+  })).optional().describe("Omitted when hr_curve_unavailable"),
+  durations_secs: z.array(z.number()),
+  attempts: z.array(z.object({ query: z.string(), status: z.union([z.number(), z.string()]) })).optional()
+    .describe("Only when the request failed: each hr-curves request and its HTTP status, for diagnosing"),
+  hr_curve_unavailable: z.boolean().optional().describe("true = intervals.icu could not be read; say so, do not guess"),
+};
+
+export const similarEffortsInput = {
+  min_minutes: z.number().min(SIM_MIN_MINUTES).max(MAX_MINUTES).optional().describe(`Shortest interval in minutes (default ${DEFAULT_MIN_MINUTES}; ${SIM_MIN_MINUTES} to ${MAX_MINUTES})`),
+  max_minutes: z.number().min(SIM_MIN_MINUTES).max(MAX_MINUTES).optional().describe(`Longest interval in minutes (default ${DEFAULT_MAX_MINUTES}; must not be below min_minutes)`),
+  min_pct_ftp: z.number().min(MIN_PCT_FTP).max(MAX_PCT_FTP).optional().describe(`Lowest intensity as % of FTP (default ${DEFAULT_MIN_PCT_FTP}; ${MIN_PCT_FTP} to ${MAX_PCT_FTP})`),
+  max_pct_ftp: z.number().min(MIN_PCT_FTP).max(MAX_PCT_FTP).optional().describe(`Highest intensity as % of FTP (default ${DEFAULT_MAX_PCT_FTP}; must not be below min_pct_ftp)`),
+  type: z.enum(SEARCH_TYPES).optional().describe("What the intensity is measured in: AUTO, POWER, HR or PACE (default: intervals.icu decides)"),
+  min_reps: z.number().int().min(1).optional().describe("Only activities with at least this many matching intervals"),
+  max_reps: z.number().int().min(1).optional().describe("Only activities with at most this many matching intervals"),
+  limit: z.number().int().min(1).max(SIM_MAX_LIMIT).optional().describe(`Most activities to return (default ${SIM_DEFAULT_LIMIT}, max ${SIM_MAX_LIMIT})`),
+};
+export const similarEffortsOutput = {
+  as_of: AS_OF,
+  query: z.object({
+    min_minutes: z.number(), max_minutes: z.number(), min_pct_ftp: z.number(), max_pct_ftp: z.number(),
+    type: z.string().optional(), min_reps: z.number().optional(), max_reps: z.number().optional(), limit: z.number(),
+  }).describe("The search actually made, defaults filled in"),
+  efforts: z.array(z.object({
+    id: z.string(), date: z.string().optional().describe("Local date, YYYY-MM-DD"), name: z.string().optional(), type: z.string().optional(),
+    ftp: z.number().optional().describe("The FTP (watts) intervals.icu had on that day"),
+    intervals: z.array(z.object({
+      duration_secs: z.number().optional(), avg_watts: z.number().optional(), intensity_pct: z.number().optional(), avg_hr: z.number().optional(),
+    })).optional().describe("The matching interval(s), when intervals.icu returns them"),
+    probable_duplicate_of: z.string().optional().describe("Id of the activity this row probably copies (HealthFit etc.); only checked among these rows"),
+    duplicate_reason: z.string().optional(),
+  })).optional().describe("One row per matching activity, newest first. Omitted when interval_search_unavailable"),
+  intervals_not_returned: z.boolean().optional().describe("true = intervals.icu gave activities without their intervals; use get_activity (include_intervals / best_efforts) on the one you want"),
+  attempts: z.array(z.object({ query: z.string(), status: z.union([z.number(), z.string()]) })).optional().describe("Only when the request failed: the query and HTTP status, for diagnosing"),
+  interval_search_unavailable: z.boolean().optional().describe("true = intervals.icu could not be searched; say so, do not guess"),
+};
+
+export const runPaceInput = {
+  windows: z.array(z.number().int().min(1).max(PACE_MAX_WINDOW_DAYS)).max(PACE_MAX_WINDOWS).optional()
+    .describe(`Windows in days, each ending today (default ${PACE_DEFAULT_WINDOWS.join(", ")}; max ${PACE_MAX_WINDOW_DAYS} days)`),
+  days_for_5k: z.number().int().min(1).max(MAX_DAYS_FOR_5K).optional()
+    .describe(`How many days back to look for best 5 km efforts (default ${DEFAULT_DAYS_FOR_5K}, max ${MAX_DAYS_FOR_5K})`),
+};
+export const runPaceOutput = {
+  as_of: AS_OF,
+  type: z.string().describe("Always Run"),
+  windows: z.array(z.object({
+    days: z.number(), from: z.string().describe("YYYY-MM-DD, local"), to: z.string().describe("YYYY-MM-DD, local"),
+    bests: z.array(z.object({
+      distance_m: z.number(), label: z.string().describe("1 km, 5 km or 10 km"),
+      time_secs: z.number(), time: z.string().describe("Best time, m:ss (or h:mm:ss)"),
+      pace: z.string().describe("Pace of that best, min/km as m:ss"), pace_secs_per_km: z.number(),
+      date: z.string().optional().describe("Local date, YYYY-MM-DD (left out if intervals.icu did not say)"),
+      activity_id: z.string().optional(),
+    })).optional().describe("A distance with no data is left out; omitted when there are no runs in the window (see note)"),
+    note: z.string().optional().describe("'no runs in this window' when bests is omitted"),
+  })).optional().describe("Omitted when pace_curve_unavailable"),
+  efforts_5k: z.array(z.object({
+    date: z.string().optional(), activity_id: z.string().optional(),
+    time_secs: z.number(), time: z.string().describe("Best 5 km time inside that run, m:ss"),
+    pace: z.string().describe("min/km as m:ss"), pace_secs_per_km: z.number(),
+  })).optional().describe("Best 5 km per run, newest first, up to 10 (parkrun progress). Omitted when efforts_5k_unavailable"),
+  efforts_5k_note: z.string().optional().describe("Set when efforts_5k is empty: no 5 km runs in the period"),
+  threshold_pace: z.object({
+    raw: z.number().describe("The number stored in intervals.icu (assumed metres per second)"),
+    pace_units: z.string().optional().describe("The unit intervals.icu displays, e.g. MINS_KM"),
+    pace: z.string().optional().describe("Threshold pace as min/km m:ss; left out when the unit is unclear"),
+    pace_secs_per_km: z.number().optional(), note: z.string(),
+  }).optional().describe("From the Run sport settings; omitted if none is set"),
+  attempts: z.array(z.object({ query: z.string(), status: z.union([z.number(), z.string()]) })).optional()
+    .describe("Only when a request failed: each request and its HTTP status, for diagnosing"),
+  pace_curve_unavailable: z.boolean().optional().describe("true = the pace curve could not be read; say so, do not guess"),
+  efforts_5k_unavailable: z.boolean().optional().describe("true = best 5 km efforts could not be read; say so, do not guess"),
+  threshold_pace_unavailable: z.boolean().optional().describe("true = sport settings could not be read, so threshold pace is unknown"),
+};
+
 export const aerobicInput = {
   window_days: z.number().int().min(1).max(MAX_AEROBIC_DAYS).optional()
     .describe(`Length of each window in days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}). The last N days are compared with the N days before them`),
@@ -504,6 +600,26 @@ export const toolDescriptions = {
     "INDOOR ONLY by rule: only non-duplicate rides with real power count (a watts stream or device_watts true), because the athlete has no outdoor power meter; " +
     "type and trainer are never used. A duration with no data is left out of bests. `source` says which data path was used; excluded_efforts counts bests set by a duplicate or a ride without power. " +
     "Cached for 1 hour. " + GLOSSARY,
+  get_hr_curve:
+    `Best SUSTAINED HEART RATE (bpm) for each window in days (default ${HR_DEFAULT_WINDOWS.join(" and ")}, each ending today) at each duration (default 5, 20 and 60 min), ` +
+    "with the local date and activity id of each best, for sport type VirtualRide (default), Ride or Run. " +
+    "Use it to check a threshold-HR (LTHR) change intervals.icu made automatically (e.g. 161 to 163) against history: compare it with the best 20-minute HR. " +
+    "ROUGH GUIDE ONLY, not a rule: best 20-minute HR x about 0.95 is near LTHR (a hard solo effort is needed for it to mean anything). " +
+    "A duration with no data is left out of bests. `hr_curve_unavailable: true` means intervals.icu could not be read: say so rather than guessing. " +
+    "Read-only, one request, cached for 1 hour. For power use get_power_curve. " + GLOSSARY,
+  find_similar_efforts:
+    `Find every activity with an interval of a given length and intensity, to compare like-for-like efforts over time (newest first). Defaults: ${DEFAULT_MIN_MINUTES} to ${DEFAULT_MAX_MINUTES} minutes at ${DEFAULT_MIN_PCT_FTP} to ${DEFAULT_MAX_PCT_FTP}% of FTP, i.e. roughly 20-minute threshold efforts such as FTP tests and long climbs (The Grade, Spiral Summit). ` +
+    `Inputs: min_minutes/max_minutes (${SIM_MIN_MINUTES} to ${MAX_MINUTES}), min_pct_ftp/max_pct_ftp (${MIN_PCT_FTP} to ${MAX_PCT_FTP}), optional type (AUTO, POWER, HR, PACE), min_reps/max_reps, limit (default ${SIM_DEFAULT_LIMIT}, max ${SIM_MAX_LIMIT}). ` +
+    "Each row in `efforts` is an activity: id, date, name, type, ftp (the FTP on that day) and, when intervals.icu returns them, `intervals` (duration_secs, avg_watts, intensity_pct, avg_hr). " +
+    "`intervals_not_returned: true` means only the activities came back: use get_activity with include_intervals or best_efforts on the one you want. " +
+    "`probable_duplicate_of` marks a row that probably copies another row (HealthFit etc.); it is only checked among the rows returned, so a copy may go unmarked. " +
+    "`interval_search_unavailable: true` means intervals.icu could not be searched: say so rather than guessing. Read-only, one request, cached for 1 hour. " + GLOSSARY,
+  get_run_pace:
+    `RUNNING pace, read-only. Use it for running and parkrun (5 km) progress and for race-pace guidance from threshold pace. Returns: (1) the best time and pace (min/km, m:ss) for 1 km, 5 km and 10 km in each window in days (default ${PACE_DEFAULT_WINDOWS.join(" and ")}, each ending today), with the date and activity id; a distance with no data is left out; ` +
+    `(2) efforts_5k: the best 5 km inside each run, newest first, up to 10, over the last days_for_5k days (default ${DEFAULT_DAYS_FOR_5K}, max ${MAX_DAYS_FOR_5K}); (3) threshold_pace from the Run sport settings, as min/km (pace_units is the unit intervals.icu displays). ` +
+    "The athlete only runs occasionally, so empty results are normal: a window with no runs has no bests and note 'no runs in this window'; empty efforts_5k has efforts_5k_note. Say so plainly, do not invent times. " +
+    "pace_curve_unavailable / efforts_5k_unavailable / threshold_pace_unavailable mean that part could not be read: say so rather than guessing, the other parts still stand. Race pace guidance is a rough guide from threshold pace and recent bests, not a rule. " +
+    "Read-only, cached for 1 hour. For cycling use get_power_curve. " + GLOSSARY,
   get_aerobic_efficiency:
     `Is the athlete's aerobic fitness improving? Compares HEART RATE at the same POWER over the last window_days days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}, Europe/London dates) with the window_days days before that, for the power buckets ${BUCKET_WATTS.join(", ")} W. ` +
     "A LOWER heart rate at the same power means fitter. Each bucket has `current` and `previous` ({bpm, minutes of data behind it}); a bucket with under " + MIN_MINUTES + " minutes in a window is ignored (that side is left out, so there is no change). " +
@@ -595,7 +711,7 @@ export const toolDescriptions = {
 };
 
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.
-const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks", "events"]);
+const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks", "events", "efforts", "efforts_5k"]);
 
 // Wrap a result as an MCP tool response: structured data plus the same JSON as text.
 // Adds as_of (local time) and strips empty fields with the one shared helper (clean.ts).
@@ -753,6 +869,48 @@ export async function powerCurveTool(
 ) {
   try {
     return ok(env, now, await getPowerCurve(env, args, now, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function hrCurveTool(
+  env: IntervalsEnv,
+  args: { windows?: number[]; durations?: number[]; type?: string },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof getHrCurve>[4],
+) {
+  try {
+    return ok(env, now, await getHrCurve(env, args, now, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function runPaceTool(
+  env: IntervalsEnv,
+  args: { windows?: number[]; days_for_5k?: number },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof getRunPace>[4],
+) {
+  try {
+    return ok(env, now, await getRunPace(env, args, now, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function similarEffortsTool(
+  env: IntervalsEnv,
+  args: Parameters<typeof findSimilarEfforts>[1],
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof findSimilarEfforts>[3],
+) {
+  try {
+    return ok(env, now, await findSimilarEfforts(env, args, fetchFn, cache));
   } catch (err) {
     return fail(err);
   }
