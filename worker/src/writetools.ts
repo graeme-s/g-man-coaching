@@ -1,4 +1,5 @@
-// WRITE TOOLS (issue #54): update_threshold_settings (#15), add_calendar_event (#55, calendarwrite.ts), add_activity_note and set_activity_feedback (#63, notewrite.ts), and undo_last_write.
+// WRITE TOOLS (issue #54): update_threshold_settings (#15), add_calendar_event (#55, calendarwrite.ts), add_activity_note and set_activity_feedback (#63, notewrite.ts),
+// write_week_plan, update_planned_session and remove_planned_session (#56, planwrite.ts), and undo_last_write.
 // Everything that changes intervals.icu goes through guardedWrite() in writes.ts. Nothing here talks to
 // intervals.icu with a non-GET request directly.
 //
@@ -21,6 +22,9 @@
 import { z } from "zod";
 import { IntervalsError, type FetchFn } from "./intervals";
 import { addCalendarEventTool, calendarEventInput, undoCalendarEvent } from "./calendarwrite";
+import {
+  removePlannedInput, removePlannedSessionTool, undoPlan, updatePlannedInput, updatePlannedSessionTool, weekPlanInput, writeWeekPlanTool,
+} from "./planwrite";
 import { addActivityNoteTool, feedbackInput, noteInput, setActivityFeedbackTool, undoActivityFeedback } from "./notewrite";
 import { clearSportSettingsCache, getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
@@ -208,6 +212,15 @@ export const undoInput = {
   dry_run: z.boolean().optional().describe("Default TRUE: only show what would be restored. Pass false only after the athlete has agreed."),
 };
 
+type Undoer = (env: WriteEnv, entry: UndoEntry, dryRun: boolean, fetchFn?: FetchFn, now?: Date) => Promise<{ markUndone: boolean; data: Record<string, unknown> }>;
+const UNDOERS: Record<string, Undoer> = {
+  set_activity_feedback: undoActivityFeedback,
+  add_calendar_event: undoCalendarEvent,
+  write_week_plan: undoPlan,
+  update_planned_session: undoPlan,
+  remove_planned_session: undoPlan,
+};
+
 export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean }, fetchFn?: FetchFn, now: Date = new Date()) {
   const dryRun = args.dry_run !== false;
   if (!env.OAUTH_KV) throw new WriteRefused("The undo log (KV) is not available.");
@@ -216,17 +229,10 @@ export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean
   if (!logged) return asResult({ dry_run: dryRun, nothing_to_undo: true, summary: "No recent write to undo (the log keeps 30 days)." });
   const { key, entry } = logged;
   if (!entry.undoable) throw new WriteRefused(`The last write (${entry.tool}, ${entry.time}) cannot be undone.`);
-  // Activity feedback (#63): put RPE / feel back and remove only the tags that write added. (Notes are never undoable.)
-  if (entry.tool === "set_activity_feedback") {
-    const r = await undoActivityFeedback(env, entry, dryRun, fetchFn, now);
-    if (r.markUndone) {
-      try { await env.OAUTH_KV.put(key, JSON.stringify({ ...entry, undone_at: now.toISOString() }), { expirationTtl: UNDO_TTL_SECONDS }); } catch { /* log only */ }
-    }
-    return asResult(r.data);
-  }
-  // Calendar entries (#55) have their own undo: delete the entry the Worker made, or restore its previous version.
-  if (entry.tool === "add_calendar_event") {
-    const r = await undoCalendarEvent(env, entry, dryRun, fetchFn, now);
+  // Each of these kinds of write has its own undo (activity feedback #63, calendar entries #55, weekly plan #56). A note is never undoable.
+  const undoer = UNDOERS[entry.tool];
+  if (undoer) {
+    const r = await undoer(env, entry, dryRun, fetchFn, now);
     if (r.markUndone) {
       try { await env.OAUTH_KV.put(key, JSON.stringify({ ...entry, undone_at: now.toISOString() }), { expirationTtl: UNDO_TTL_SECONDS }); } catch { /* log only */ }
     }
@@ -344,6 +350,46 @@ export const WRITE_TOOLS: WriteToolDef[] = [
       "NOT POSSIBLE on Strava-imported activities (the API refuses them): check can_edit_feedback in get_activity / list_activities first; if it is false do not try, and say so. If intervals.icu still refuses, report it and do not retry.",
     inputSchema: feedbackInput,
     run: (env, args, f) => setActivityFeedbackTool(env, args, f),
+  },
+  {
+    name: "write_week_plan",
+    groups: ["plan"],
+    tier: "confirm",
+    description:
+      "WRITES the athlete's training plan for the CURRENT week (Monday to Sunday, Europe/London) onto their intervals.icu calendar in one call. Any date outside the current week is refused, and no other week can be planned. " +
+      "Each session has a date, a kind, a name, and for anchors a type (Ride, VirtualRide, Run or WeightTraining) with optional duration_minutes and indoor, plus an optional plain-text description (NOT Intervals workout syntax). " +
+      "kind anchor = a session that must happen (written as a WORKOUT, which syncs to devices); kind bonus = optional (written as a NOTE, which does not). " +
+      "TIER: confirm. The FIRST write of each week's plan: call with dry_run: true (the default), show the athlete the sessions from `will_create` and `summary`, and call with dry_run: false ONLY after they say yes. Never skip the dry run. " +
+      "If the week already has sessions from this connector the result says is_update: true and lists will_update with the exact changes: treat it as an update, show those changes and get a yes before writing. Sessions already planned but missing from the request are LEFT ALONE (see left_untouched); remove one with remove_planned_session. " +
+      "Check get_calendar and get_weekly_summary (planned) first so you do not plan what is already there. Every session gets a uid gman-<ISO week>-<day>-<slug> (e.g. gman-2026W49-thu-ftp-test, also its external_id) and the tag g-man, so writing the same plan again updates it instead of duplicating it. " +
+      "Undo with undo_last_write (it removes the sessions this write added and restores the ones it changed). If the result has push_errors, tell the athlete: that session may not sync to Zwift or Garmin. Events the athlete made or that Zwift synced are never touched.",
+    inputSchema: weekPlanInput,
+    run: (env, args, f) => writeWeekPlanTool(env, args, f),
+  },
+  {
+    name: "update_planned_session",
+    groups: ["plan"],
+    tier: "tell",
+    description:
+      "CHANGES ONE planned session of the current week that this connector wrote (uid starts gman- and it has the g-man tag): move it to another day of this week, rename it, or change its description, type, duration_minutes or indoor flag. " +
+      "Anything else on the calendar (the athlete's own entries, Zwift-synced events) is refused, and so is a date outside the current week. " +
+      "TIER: tell. When the athlete asks to move or change a session (for example they are skipping a day), call once with dry_run: false and then TELL them in ONE line what changed and that it can be undone, " +
+      "e.g. \"Moved Thursday's FTP test to Friday (can be undone).\" dry_run defaults to TRUE (shows the change and writes nothing). Get the uid from get_weekly_summary (planned.sessions) or get_calendar. " +
+      "A move changes the day in the uid. Undo with undo_last_write.",
+    inputSchema: updatePlannedInput,
+    run: (env, args, f) => updatePlannedSessionTool(env, args, f),
+  },
+  {
+    name: "remove_planned_session",
+    groups: ["plan"],
+    tier: "tell",
+    description:
+      "REMOVES ONE planned session of the current week that this connector wrote (uid starts gman- and it has the g-man tag), for example one the athlete says they are skipping. " +
+      "Never removes anything else, and there is no way to remove a range. " +
+      "TIER: tell. Call once with dry_run: false when the athlete has said the session is off, then TELL them in ONE line what you removed and that it can be undone. dry_run defaults to TRUE (shows what would be removed and writes nothing). " +
+      "Undo with undo_last_write (it puts the session back).",
+    inputSchema: removePlannedInput,
+    run: (env, args, f) => removePlannedSessionTool(env, args, f),
   },
   {
     name: "undo_last_write",

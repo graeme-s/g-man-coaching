@@ -351,6 +351,18 @@ export const weeklyOutput = {
   current_streak: z.number().describe("Completed weeks in a row that hit the target, plus the in-progress week if it has already hit"),
   this_week: z.object({ sessions: z.number(), target: z.number(), remaining: z.number() }),
   weeks: z.array(weekSchema).describe("Oldest first; every week is present, with zeros when empty"),
+  planned: z.object({
+    week: z.string().describe("The current ISO week, e.g. 2026W49"),
+    anchors_planned: z.number(), anchors_done: z.number(), bonus_planned: z.number(), bonus_done: z.number(),
+    sessions: z.array(z.object({
+      uid: z.string(), date: z.string(), day: z.string(), kind: z.enum(["anchor", "bonus"]), name: z.string().optional(), type: z.string().optional(),
+      done: z.boolean().optional().describe("true = an activity of the same sport family happened that day; false = none yet; left out = cannot tell (no sport on the planned session)"),
+      matched_activity: z.object({ id: z.union([z.string(), z.number()]).optional(), name: z.string().optional(), type: z.string().optional() }).optional(),
+    })).optional().describe("Left out when nothing is planned"),
+  }).optional().describe("Planned vs done for the CURRENT week, from the sessions this connector wrote to the calendar (uid gman-<week>-..., tag g-man)"),
+  anchors_planned: z.number().optional().describe("Same as planned.anchors_planned"),
+  anchors_done: z.number().optional().describe("Same as planned.anchors_done"),
+  planned_unavailable: z.boolean().optional().describe("true when the calendar could not be read: the rest of the summary is unaffected"),
 };
 
 export const calendarInput = {
@@ -550,7 +562,10 @@ export const toolDescriptions = {
     "and time_in_zone: power_secs (seconds in power zones 1.., indoor rides) and hr_secs (seconds in HR zones 1.., outdoor rides and runs). " +
     "Indoor or outdoor is decided from the recording's streams only: a ride with a power (watts) stream is indoor, because the athlete has no outdoor power meter (Zwift rides also carry a virtual latlng stream, so GPS can't be used); the type name and trainer flag are never used. " +
     "Empty weeks are present with zeros. current_streak = completed weeks in a row (most recent first) that hit the target; the in-progress week adds 1 only once it has hit, and a week still short of target does not break the streak. " +
-    "this_week = {sessions, target, remaining}. The streak can only look back as far as the weeks requested, so ask for more weeks for a long streak. " + GLOSSARY,
+    "this_week = {sessions, target, remaining}. The streak can only look back as far as the weeks requested, so ask for more weeks for a long streak. " +
+    "PLANNED VS DONE (current week only): `planned` lists the sessions this connector wrote to the calendar with write_week_plan (uid gman-<ISO week>-<day>-<slug>): per session uid, date, day, kind (anchor = WORKOUT, bonus = NOTE), name, type, done and matched_activity, plus anchors_planned, anchors_done, bonus_planned, bonus_done (also top-level anchors_planned and anchors_done). " +
+    "done is true when an activity happened the SAME DAY in the SAME SPORT FAMILY (any ride type for Ride or VirtualRide, Run, WeightTraining of 15+ minutes); it does not judge whether the workout was followed. done left out = cannot tell (no sport on the planned session, e.g. a bonus note). " +
+    "planned is empty when nothing is planned; planned_unavailable true means the calendar could not be read (the rest is unaffected). " + GLOSSARY,
   get_trends:
     `Direction of travel over the last N days (default ${DEFAULT_TREND_DAYS}, max ${MAX_TREND_DAYS}) for the chosen metrics (default: all). ` +
     "Metrics: weight (kg), hrv (ms), restingHR (bpm), sleepSecs (seconds), eftp (W, estimated FTP), " +

@@ -38,6 +38,19 @@ const MAX_DESCRIPTION = 1000; // keeps one long pasted note from flooding the an
 export const GMAN_PREFIX = "gman-";
 export const GMAN_TAG = "g-man";
 
+// "Flu / chest infection!" -> "flu-chest-infection". Plain lower-case letters, digits and dashes, at most 40 characters.
+// Used to build the uids of calendar entries and planned sessions.
+export function slugify(name: string): string {
+  const s = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+  return s || "entry";
+}
+
+// The Worker owns an event only if its uid starts with "gman-" AND it carries the tag "g-man" (two checks, agreed 1 Dec).
+// (Moved here from writes.ts so the read side can use it too; writes.ts re-exports it.)
+export function isGmanOwned(e: any): boolean {
+  return typeof e?.uid === "string" && e.uid.startsWith(GMAN_PREFIX) && Array.isArray(e?.tags) && e.tags.includes(GMAN_TAG);
+}
+
 export interface CalendarEvent {
   id?: number | string;
   uid?: string;

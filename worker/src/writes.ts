@@ -15,7 +15,8 @@
 // To add a write in a later release: add ONE entry to ALLOWED_WRITES (with its own field list) and a tool
 // that calls guardedWrite(). Nothing else opens up. Entries for later groups are NOT added in this release.
 import { BASE, IntervalsError, authHeaders, type FetchFn, type IntervalsEnv } from "./intervals";
-import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG } from "./calendar";
+import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, isGmanOwned } from "./calendar";
+import { MAX_SESSIONS, parsePlanUid } from "./planweek";
 
 // ---------------------------------------------------------------------------------------------
 // GROUPS (per-group switches). WRITE_GROUPS in wrangler.toml is a comma list of these. It ships EMPTY.
@@ -47,7 +48,11 @@ export interface WriteRequest {
   method: Method;
   path: string;
   query?: Record<string, string | boolean | number>;
-  body?: Record<string, unknown>;
+  // One object, or (only for an endpoint marked bodyIsList, the weekly plan's bulk create) a list of objects.
+  body?: Record<string, unknown> | Record<string, unknown>[];
+  // Which group's allowlist entry to use when two entries share a path (the single-event DELETE exists for "calendar" and
+  // "plan"). Omitted = the first entry that matches. It can only NARROW the choice: the entry's own group must still be on.
+  group?: WriteGroup;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -58,7 +63,7 @@ export interface WriteRequest {
 // (weight, HRV, resting HR, sleep, steps...) and is banned: devices own device data.
 export const WELLNESS_ALLOWED_FIELDS = ["soreness", "fatigue", "stress", "mood", "motivation", "injury", "comments"] as const;
 
-function banReason(method: Method, path: string, body?: Record<string, unknown>): string | undefined {
+function banReason(method: Method, path: string, body?: Record<string, unknown> | Record<string, unknown>[]): string | undefined {
   const p = path.toLowerCase();
   if (method === "GET") return undefined;
   if (/(^|\/)activity\//.test(p) && method === "DELETE") return "deleting an activity is banned";
@@ -103,6 +108,8 @@ export interface AllowedWrite {
   athleteInPath?: boolean;
   // True for a request that must carry NO body (a single-event DELETE).
   noBody?: boolean;
+  // True when the body is a LIST of objects (at most MAX_SESSIONS). Every item is checked against `fields` and `checkBody`.
+  bodyIsList?: boolean;
   // Optional extra check of the body values (and the query); returns a problem text or undefined.
   checkBody?: (body: Record<string, unknown>, query: Record<string, string | boolean | number>) => string | undefined;
 }
@@ -116,10 +123,8 @@ export const CALENDAR_WRITE_FIELDS = ["category", "start_date_local", "end_date_
 const LOCAL_MIDNIGHT = /^\d{4}-\d{2}-\d{2}T00:00:00$/;
 const GMAN_UID = /^gman-[a-z0-9][a-z0-9-]{0,78}$/;
 
-// The Worker owns an event only if its uid starts with "gman-" AND it carries the tag "g-man" (two checks, agreed 1 Dec).
-export function isGmanOwned(e: any): boolean {
-  return typeof e?.uid === "string" && e.uid.startsWith(GMAN_PREFIX) && Array.isArray(e?.tags) && e.tags.includes(GMAN_TAG);
-}
+// Ownership check (uid prefix "gman-" AND tag "g-man"): defined in calendar.ts, re-exported here for the write tools.
+export { isGmanOwned };
 
 const calendarEventCheck = (body: Record<string, unknown>, query: Record<string, string | boolean | number>) => {
   if (query.upsertOnUid !== true) return "upsertOnUid must be true";
@@ -171,7 +176,105 @@ const activityFeedbackCheck = (body: Record<string, unknown>) => {
   return undefined;
 };
 
+// ---------------------------------------------------------------------------------------------
+// WEEKLY PLAN (issue #56, group "plan"). A planned session is a WORKOUT (anchor session) or a NOTE (bonus / optional
+// session) in the current ISO week, with uid gman-<ISO week>-<day>-<slug>, the same external_id and the tag g-man.
+// The checks below are the last line of defence: they run for every item of a bulk create and for every single-event PUT.
+// "Current week" itself needs the clock, so the tools check that; here the uid must agree with the date it sits on.
+// A description is plain text (never Intervals workout syntax, never a structured workout_doc: neither field is allowed).
+// ---------------------------------------------------------------------------------------------
+export const PLAN_WRITE_FIELDS = ["category", "start_date_local", "name", "description", "uid", "external_id", "tags", "type", "moving_time", "indoor"] as const;
+export const PLAN_TYPES = ["Ride", "VirtualRide", "Run", "WeightTraining"] as const;
+export const PLAN_MIN_SECS = 5 * 60;
+export const PLAN_MAX_SECS = 8 * 60 * 60;
+
+// New sessions are written at local midnight; an existing one may carry a time the athlete set by hand, which an update keeps.
+const LOCAL_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
+
+function planEventCheck(body: Record<string, unknown>): string | undefined {
+  if (body.category !== "WORKOUT" && body.category !== "NOTE") return "category must be WORKOUT (anchor session) or NOTE (bonus session)";
+  if (typeof body.start_date_local !== "string" || !LOCAL_DATETIME.test(body.start_date_local)) return "start_date_local must look like 2026-12-05T00:00:00";
+  const parsed = parsePlanUid(body.uid);
+  if (!parsed) return `uid must look like ${GMAN_PREFIX}2026W49-thu-ftp-test (week, day, slug)`;
+  if (parsed.date !== body.start_date_local.slice(0, 10)) return "the day and week in the uid must match start_date_local";
+  if (body.external_id !== body.uid) return "external_id must equal uid";
+  if (!Array.isArray(body.tags) || !body.tags.every((t) => typeof t === "string") || !body.tags.includes(GMAN_TAG)) return `tags must include "${GMAN_TAG}"`;
+  if (typeof body.name !== "string" || body.name.trim() === "" || body.name.length > 100) return "name must be 1 to 100 characters";
+  if (body.description !== undefined && (typeof body.description !== "string" || body.description.length > 1000)) return "description must be text of at most 1000 characters";
+  if (body.type !== undefined && !(PLAN_TYPES as readonly string[]).includes(body.type as string)) return `type must be one of ${PLAN_TYPES.join(", ")}`;
+  if (body.category === "WORKOUT") {
+    if (body.type === undefined) return "a WORKOUT needs a type";
+    if (body.moving_time !== undefined && !(Number.isInteger(body.moving_time) && (body.moving_time as number) >= PLAN_MIN_SECS && (body.moving_time as number) <= PLAN_MAX_SECS)) {
+      return "moving_time must be whole seconds from 300 to 28800";
+    }
+    if (body.indoor !== undefined && typeof body.indoor !== "boolean") return "indoor must be true or false";
+  } else if (body.moving_time !== undefined || body.indoor !== undefined) {
+    return "a NOTE carries no moving_time or indoor";
+  }
+  return undefined;
+}
+
+const planBulkCheck = (body: Record<string, unknown>, query: Record<string, string | boolean | number>) => {
+  if (query.upsertOnUid !== true) return "upsertOnUid must be true";
+  if (query.updatePlanApplied !== false) return "updatePlanApplied must be false";
+  return planEventCheck(body);
+};
+
 export const ALLOWED_WRITES: AllowedWrite[] = [
+  {
+    // Create one calendar event, or update the one that has the same uid (upsert). Never a list, never a range.
+    name: "calendar event (create / upsert on uid)",
+    group: "calendar",
+    method: "POST",
+    path: /^athlete\/([^/]+)\/events$/,
+    fields: CALENDAR_WRITE_FIELDS,
+    query: ["upsertOnUid"],
+    checkBody: calendarEventCheck,
+  },
+  {
+    // Delete exactly ONE event by its numeric id (used only by undo). `others` and `notBefore` (which would delete
+    // neighbouring events) are not on the query list. The tool also checks the uid prefix and tag BEFORE calling this.
+    name: "calendar event (delete one)",
+    group: "calendar",
+    method: "DELETE",
+    path: /^athlete\/([^/]+)\/events\/(\d+)$/,
+    fields: [],
+    query: [],
+    noBody: true,
+  },
+  {
+    // Create or update the whole week's planned sessions in ONE call (matching on uid). Never apply-plan, never a range.
+    name: "planned sessions (bulk create / upsert on uid)",
+    group: "plan",
+    method: "POST",
+    path: /^athlete\/([^/]+)\/events\/bulk$/,
+    fields: PLAN_WRITE_FIELDS,
+    query: ["upsertOnUid", "updatePlanApplied"],
+    bodyIsList: true,
+    checkBody: planBulkCheck,
+  },
+  {
+    // Change ONE planned session by its numeric id. The tool sends the whole allowed record every time and has already
+    // checked uid prefix and tag on what is stored.
+    name: "planned session (update one)",
+    group: "plan",
+    method: "PUT",
+    path: /^athlete\/([^/]+)\/events\/(\d+)$/,
+    fields: PLAN_WRITE_FIELDS,
+    query: [],
+    checkBody: (body) => planEventCheck(body),
+  },
+  {
+    // Delete exactly ONE planned session by numeric id (remove_planned_session and the undo of a plan write). No query:
+    // `others` and `notBefore` could delete neighbouring events. The tool checks uid prefix and tag BEFORE calling this.
+    name: "planned session (delete one)",
+    group: "plan",
+    method: "DELETE",
+    path: /^athlete\/([^/]+)\/events\/(\d+)$/,
+    fields: [],
+    query: [],
+    noBody: true,
+  },
   {
     // Post one comment on an activity. The API has NO delete for activity messages, so this can never be undone.
     name: "activity message (post)",
@@ -193,27 +296,6 @@ export const ALLOWED_WRITES: AllowedWrite[] = [
     fields: ACTIVITY_FEEDBACK_FIELDS,
     query: [],
     checkBody: activityFeedbackCheck,
-  },
-  {
-    // Create one calendar event, or update the one that has the same uid (upsert). Never a list, never a range.
-    name: "calendar event (create / upsert on uid)",
-    group: "calendar",
-    method: "POST",
-    path: /^athlete\/([^/]+)\/events$/,
-    fields: CALENDAR_WRITE_FIELDS,
-    query: ["upsertOnUid"],
-    checkBody: calendarEventCheck,
-  },
-  {
-    // Delete exactly ONE event by its numeric id (used only by undo). `others` and `notBefore` (which would delete
-    // neighbouring events) are not on the query list. The tool also checks the uid prefix and tag BEFORE calling this.
-    name: "calendar event (delete one)",
-    group: "calendar",
-    method: "DELETE",
-    path: /^athlete\/([^/]+)\/events\/(\d+)$/,
-    fields: [],
-    query: [],
-    noBody: true,
   },
   {
     name: "sport-settings (one sport)",
@@ -249,7 +331,7 @@ export function checkWrite(env: WriteEnv, req: WriteRequest): { entry: AllowedWr
   let entry: AllowedWrite | undefined;
   let match: RegExpMatchArray | null = null;
   for (const e of ALLOWED_WRITES) {
-    if (e.method !== req.method) continue;
+    if (e.method !== req.method || (req.group && e.group !== req.group)) continue;
     match = path.match(e.path);
     if (match) { entry = e; break; }
   }
@@ -259,18 +341,32 @@ export function checkWrite(env: WriteEnv, req: WriteRequest): { entry: AllowedWr
   // 3. group switch (checked again here even though the tool is not registered when the group is off)
   if (!enabledGroups(env).has(entry.group)) throw new WriteRefused(`refused: write group "${entry.group}" is not enabled`);
   // 4. fields
-  const body = req.body ?? {};
-  const keys = Object.keys(body);
-  if (entry.noBody) {
-    if (keys.length > 0) throw new WriteRefused(`refused: ${entry.name} takes no body`);
-  } else if (keys.length === 0) throw new WriteRefused("refused: empty body");
-  const extra = keys.filter((k) => !entry!.fields.includes(k));
-  if (extra.length > 0) throw new WriteRefused(`refused: field(s) not allowed for ${entry.name}: ${extra.join(", ")}`);
-  // 5. query (checked before the value rules, which may look at it)
+  const rawBody = req.body ?? {};
+  if (Array.isArray(rawBody) !== !!entry.bodyIsList) {
+    throw new WriteRefused(`refused: ${entry.name} ${entry.bodyIsList ? "needs a list of items" : "takes a single object, not a list"}`);
+  }
+  const items: Record<string, unknown>[] = Array.isArray(rawBody) ? rawBody : [rawBody];
+  if (entry.bodyIsList && (items.length === 0 || items.length > MAX_SESSIONS)) {
+    throw new WriteRefused(`refused: ${entry.name} takes 1 to ${MAX_SESSIONS} items`);
+  }
+  // 5. query is checked before the value rules, which may look at it
   const extraQ = Object.keys(req.query ?? {}).filter((k) => !entry!.query.includes(k));
   if (extraQ.length > 0) throw new WriteRefused(`refused: query parameter(s) not allowed: ${extraQ.join(", ")}`);
-  const bad = entry.checkBody?.(body, req.query ?? {});
-  if (bad) throw new WriteRefused(`refused: ${bad}`);
+  for (const body of items) {
+    if (body === null || typeof body !== "object" || Array.isArray(body)) throw new WriteRefused("refused: every item must be an object");
+    const keys = Object.keys(body);
+    if (entry.noBody) {
+      if (keys.length > 0) throw new WriteRefused(`refused: ${entry.name} takes no body`);
+    } else if (keys.length === 0) throw new WriteRefused("refused: empty body");
+    const extra = keys.filter((k) => !entry!.fields.includes(k));
+    if (extra.length > 0) throw new WriteRefused(`refused: field(s) not allowed for ${entry.name}: ${extra.join(", ")}`);
+    const bad = entry.checkBody?.(body, req.query ?? {});
+    if (bad) throw new WriteRefused(`refused: ${bad}`);
+  }
+  if (entry.bodyIsList) {
+    const uids = items.map((b) => b.uid);
+    if (new Set(uids).size !== uids.length) throw new WriteRefused("refused: the same uid appears twice in one request");
+  }
   return { entry, path };
 }
 
@@ -355,4 +451,23 @@ export async function listUndo(kv: KVNamespace): Promise<{ key: string; entry: U
     try { out.push({ key, entry: JSON.parse(raw) as UndoEntry }); } catch { /* skip a damaged entry */ }
   }
   return out;
+}
+
+// THE SAFE ORDER for one real write, shared by every tool that writes an event:
+//   1. save the undo record FIRST (if it cannot be saved, NOTHING is written),
+//   2. send the write (`send` must go through guardedWrite),
+//   3. if intervals.icu refuses, remove the undo record again and say "nothing was changed".
+// `refusedText` finishes the sentence "intervals.icu refused <refusedText> (status 4xx); nothing was changed".
+export async function logThenWrite<T>(env: WriteEnv, now: Date, entry: UndoEntry, send: () => Promise<T>, refusedText: string): Promise<T> {
+  const kv = env.OAUTH_KV;
+  if (!kv) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
+  const key = newUndoKey(now);
+  try { await putUndo(kv, key, entry); } catch { throw new WriteRefused("refused: could not save the undo log, so nothing was written"); }
+  try {
+    return await send();
+  } catch (err) {
+    try { await kv.delete(key); } catch { /* the entry stays: harmless */ }
+    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused ${refusedText} (status ${err.status}); nothing was changed`);
+    throw err;
+  }
 }

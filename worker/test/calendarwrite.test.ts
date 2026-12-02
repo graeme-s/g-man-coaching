@@ -232,7 +232,7 @@ describe("the guard itself (allowlist, ownership fields, bans)", () => {
   });
   it("only the configured athlete, only the plain events path", () => {
     expect(() => checkWrite(env, { ...post(good()), path: "athlete/other/events" })).toThrow(/wrong athlete/);
-    expect(() => checkWrite(env, { ...post(good()), path: "athlete/i0/events/bulk" })).toThrow(/allowlist/);
+    expect(() => checkWrite(env, { ...post(good()), path: "athlete/i0/events/bulk" })).toThrow(/needs a list/); // the plan group's bulk endpoint, never a single object
   });
   it("single-id DELETE is allowed with no body or query; range, bulk and extra bits stay banned", async () => {
     expect(() => checkWrite(env, { method: "DELETE", path: "athlete/i0/events/42" })).not.toThrow();

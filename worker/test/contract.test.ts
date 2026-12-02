@@ -76,6 +76,7 @@ const PINNED: Record<string, string[]> = {
     "this_week.sessions: number", "this_week.target: number", "this_week.remaining: number",
     "weeks[].week_start: string", "weeks[].in_progress: boolean", "weeks[].sessions: number", "weeks[].target: number", "weeks[].hit: boolean",
     "weeks[].strength_sessions: number",
+    "planned: object", "planned.week: string", "planned.anchors_planned: number", "planned.anchors_done: number", "anchors_planned: number", "anchors_done: number", // added by #56
     ...["ride", "run", "strength"].flatMap((s) => ["hours", "distance_km", "load"].map((f) => `weeks[].by_sport.${s}.${f}: number`)),
   ],
   // Only on a week that has a session (checked on the week of the fixture ride, not on every week).

@@ -22,9 +22,9 @@
 //   - DELETE events/{id} (single id) is used only by undo, after the event's uid and tag have been checked.
 import { z } from "zod";
 import { IntervalsError, intervalsGet, shiftDate, type FetchFn } from "./intervals";
-import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, clearCalendarCache } from "./calendar";
+import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, clearCalendarCache, slugify } from "./calendar";
 import {
-  WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, isGmanOwned, newUndoKey, putUndo,
+  CALENDAR_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, isGmanOwned, logThenWrite,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
 
@@ -44,27 +44,24 @@ export const calendarEventInput = {
 // A valid calendar date written as YYYY-MM-DD (rejects 2026-02-31 and the like).
 const validDate = (d: string) => DATE.test(d) && shiftDate(d, 0) === d;
 
-// "Flu / chest infection!" -> "flu-chest-infection". Plain lower-case letters, digits and dashes, at most 40 characters.
-export function slugify(name: string): string {
-  const s = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
-  return s || "entry";
-}
+// slugify lives in calendar.ts (the weekly plan uses it too); re-exported here for the existing imports.
+export { slugify };
 
 // The ownership id: gman-<category>-<start date>-<name slug>, e.g. gman-sick-2026-11-02-flu. The same content gives the same uid.
 export const calendarUid = (category: string, start: string, name: string) =>
   `${GMAN_PREFIX}${category.toLowerCase().replace(/_/g, "")}-${start}-${slugify(name)}`;
 
 // Only these fields are ever copied from an existing event into the undo copy (the same list the guard allows).
-const keepFields = (e: any): Record<string, unknown> => {
+export const keepFields = (e: any, fields: readonly string[] = CALENDAR_WRITE_FIELDS): Record<string, unknown> => {
   const out: Record<string, unknown> = {};
-  for (const f of ["category", "start_date_local", "end_date_local", "name", "description", "uid", "external_id", "tags"]) {
+  for (const f of fields) {
     if (e?.[f] !== undefined && e[f] !== null) out[f] = e[f];
   }
   return out;
 };
 
 // Find the event with this uid on its start day. Throws if the call fails (the caller refuses to write then).
-async function findByUid(env: WriteEnv, uid: string, startDate: string, fetchFn?: FetchFn): Promise<any | undefined> {
+export async function findByUid(env: WriteEnv, uid: string, startDate: string, fetchFn?: FetchFn): Promise<any | undefined> {
   const list = await intervalsGet(env, `events?oldest=${startDate}&newest=${startDate}`, fetchFn);
   if (!Array.isArray(list)) throw new Error("Unexpected response from intervals.icu");
   return list.find((e: any) => e?.uid === uid);
@@ -121,24 +118,14 @@ export async function addCalendarEventTool(
     return asResult({ ...base, dry_run: true, undoable: true, request: describeRequest(req, path), summary: `${line} (dry run, nothing written)` });
   }
 
-  const kv = env.OAUTH_KV;
-  if (!kv) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
+  if (!env.OAUTH_KV) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
   // Log first (a failed log means NO write). For an update the log holds the previous version; for a new entry, nothing.
-  const key = newUndoKey(now);
   const entry: UndoEntry = {
     tool: "add_calendar_event", time: now.toISOString(), group: "calendar",
     endpoint: { method: "POST", path, query: { upsertOnUid: true } },
     previous: existing ? keepFields(existing) : {}, new: body, before_record: existing ?? null, undoable: true,
   };
-  try { await putUndo(kv, key, entry); } catch { throw new WriteRefused("refused: could not save the undo log, so nothing was written"); }
-  let saved: any;
-  try {
-    saved = await guardedWrite(env, req, fetchFn);
-  } catch (err) {
-    try { await kv.delete(key); } catch { /* the entry stays: harmless */ }
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the calendar entry (status ${err.status}); nothing was changed`);
-    throw err;
-  }
+  const saved: any = await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the calendar entry");
   await clearCalendarCache(env); // so get_calendar shows the new entry at once
   return asResult({
     ...base, dry_run: false, undoable: true, event_id: saved?.id,
@@ -183,27 +170,19 @@ export async function undoCalendarEvent(
     req = { method: "POST", path: entry.endpoint.path, query: { upsertOnUid: true }, body: entry.previous };
   } else {
     if (!Number.isInteger(current.id)) throw new WriteRefused("Refused: the event has no numeric id, so it cannot be deleted.");
-    req = { method: "DELETE", path: `athlete/${env.INTERVALS_ATHLETE_ID}/events/${current.id}` };
+    req = { method: "DELETE", path: `athlete/${env.INTERVALS_ATHLETE_ID}/events/${current.id}`, group: "calendar" };
   }
   const { path } = checkWrite(env, req);
   const line = restoring ? `Undo: restored the previous version of ${uid}` : `Undo: removed the calendar entry ${uid}`;
   const answer = { ...base, restored_previous_version: restoring, request: describeRequest(req, path) };
   if (dryRun) return { markUndone: false, data: { ...answer, dry_run: true, undoable: false, summary: `${line} (dry run, nothing written)` } };
 
-  const key = newUndoKey(now);
   const log: UndoEntry = {
     tool: "undo_last_write", time: now.toISOString(), group: "calendar",
     endpoint: { method: req.method, path, query: req.query }, previous: keepFields(current), new: restoring ? entry.previous : {},
     before_record: current, undoable: false,
   };
-  try { await putUndo(kv, key, log); } catch { throw new WriteRefused("refused: could not save the undo log, so nothing was written"); }
-  try {
-    await guardedWrite(env, req, fetchFn);
-  } catch (err) {
-    try { await kv.delete(key); } catch { /* harmless */ }
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the undo (status ${err.status}); nothing was changed`);
-    throw err;
-  }
+  await logThenWrite(env, now, log, () => guardedWrite(env, req, fetchFn), "the undo");
   await clearCalendarCache(env);
   return { markUndone: true, data: { ...answer, dry_run: false, undoable: false, summary: `${line} (written)` } };
 }
