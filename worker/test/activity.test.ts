@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { activityOutput, activityTool } from "../src/tools";
-import { MAX_SEGMENTS, isRaceName, mapSegments, summariseActivity } from "../src/activity";
+import { MAX_INTERVALS, MAX_SEGMENTS, isRaceName, mapSegments, summariseActivity } from "../src/activity";
 
 const NOW = new Date("2026-11-30T12:00:00Z");
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
@@ -261,5 +261,184 @@ describe("segments", () => {
   it("an unreadable segments body is also segments_unavailable", async () => {
     const a = valid(await activityTool(env, { id: "i100" }, fake({ segments: { oops: 1 } }).fn, NOW)).activity;
     expect(a.segments_unavailable).toBe(true);
+  });
+});
+
+// Fixture shaped from the OpenAPI IntervalsDTO (Interval / IntervalGroup): an FTP-test style session.
+const intervalsBody = {
+  id: "i100", analyzed: "2026-11-29T19:05:00Z",
+  icu_intervals: [
+    { id: 1, type: "WORK", label: "Warm up", start_index: 0, start_time: 0, end_time: 600, moving_time: 600, average_watts: 150, intensity: 60, zone: 2, wbal_start: 20000, wbal_end: 20000, junk_field: 1 },
+    { id: 2, type: "RECOVERY", label: "Rest", start_time: 600, end_time: 700, moving_time: 100, average_watts: 90 },
+    { id: 3, type: "WORK", label: "20 min test", start_time: 700, end_time: 1900, moving_time: 1200, average_watts: 262, max_watts: 410,
+      weighted_average_watts: 264, intensity: 105, average_heartrate: 168, max_heartrate: 178, average_cadence: 92, decoupling: 3.2,
+      wbal_start: 20000, wbal_end: 4000, zone: 5 },
+  ],
+  icu_groups: [{ id: "g1", count: 1, moving_time: 1200, average_watts: 262, weighted_average_watts: 264, average_heartrate: 168 }],
+};
+function fakeIv(opts: { status?: number; body?: any } = {}) {
+  const urls: string[] = [];
+  const base = fake();
+  const fn = async (url: string) => {
+    urls.push(url);
+    if (url.endsWith("/intervals")) return opts.status ? new Response("x", { status: opts.status }) : new Response(JSON.stringify(opts.body ?? intervalsBody));
+    return base.fn(url);
+  };
+  return { fn, urls };
+}
+
+describe("get_activity include_intervals", () => {
+  it("off by default: no intervals call and no interval fields", async () => {
+    const f = fakeIv();
+    const a = valid(await activityTool(env, { id: "i100" }, f.fn, NOW, null)).activity;
+    expect(f.urls.some((u) => u.endsWith("/intervals"))).toBe(false);
+    expect("intervals" in a || "interval_groups" in a || "intervals_unavailable" in a).toBe(false);
+    expect(a.interval_summary).toEqual(["2x 7m16s 251w"]);
+  });
+  it("on: work intervals with full detail, recoveries dropped, groups included, existing fields kept", async () => {
+    const f = fakeIv();
+    const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, f.fn, NOW, null)).activity;
+    expect(f.urls.filter((u) => u.includes("/activity/i100/intervals"))).toHaveLength(1);
+    expect(a.intervals.map((i: any) => i.label)).toEqual(["Warm up", "20 min test"]);
+    expect(a.intervals[1]).toEqual({
+      type: "WORK", label: "20 min test", start_time: 700, end_time: 1900, moving_time: 1200, average_watts: 262, max_watts: 410,
+      weighted_average_watts: 264, intensity: 105, average_heartrate: 168, max_heartrate: 178, average_cadence: 92, decoupling: 3.2,
+      wbal_start: 20000, wbal_end: 4000, zone: 5,
+    });
+    expect("junk_field" in a.intervals[0]).toBe(false);
+    expect(a.interval_groups).toEqual([{ id: "g1", count: 1, moving_time: 1200, average_watts: 262, weighted_average_watts: 264, average_heartrate: 168 }]);
+    expect(a.name).toBe("Race: Stage 3");
+    expect(a.segments).toBeDefined();
+    expect("intervals_unavailable" in a).toBe(false);
+  });
+  it("long lists are cut at MAX_INTERVALS and intervals_total says so", async () => {
+    const many = Array.from({ length: MAX_INTERVALS + 5 }, (_, i) => ({ type: "WORK", label: `r${i}`, average_watts: 300 }));
+    const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, fakeIv({ body: { icu_intervals: many } }).fn, NOW, null)).activity;
+    expect(a.intervals).toHaveLength(MAX_INTERVALS);
+    expect(a.intervals_total).toBe(MAX_INTERVALS + 5);
+  });
+  it("any failure gives intervals_unavailable and the normal output, never an error", async () => {
+    for (const f of [fakeIv({ status: 404 }), fakeIv({ status: 500 }), fakeIv({ body: [1, 2] })]) {
+      const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, f.fn, NOW, null)).activity;
+      expect(a.intervals_unavailable).toBe(true);
+      expect("intervals" in a).toBe(false);
+      expect(a.name).toBe("Race: Stage 3");
+      expect(a.avg_power_w).toBe(220);
+    }
+  });
+  it("uses the cache: a second call makes no intervals request, and failures are not cached", async () => {
+    const store = new Map<string, Response>();
+    const cache: any = { match: async (k: Request) => store.get(k.url)?.clone(), put: async (k: Request, r: Response) => { store.set(k.url, r); } };
+    const bad = fakeIv({ status: 500 });
+    await activityTool(env, { id: "i100", include_intervals: true }, bad.fn, NOW, cache);
+    expect(store.size).toBe(0);
+    const f = fakeIv();
+    await activityTool(env, { id: "i100", include_intervals: true }, f.fn, NOW, cache);
+    const again = fakeIv();
+    const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, again.fn, NOW, cache)).activity;
+    expect(again.urls.some((u) => u.endsWith("/intervals"))).toBe(false);
+    expect(a.intervals).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// get_activity best_efforts (issue #49). Schema-shaped fixtures: BestEfforts {efforts: [Effort]} and Interval.
+// ---------------------------------------------------------------------------------------------
+describe("get_activity best_efforts", () => {
+  // Effort: start_index, end_index, average, duration, distance. 1200 s effort starts at index 600 (10 min into the ride).
+  const effort = (secs: number, start: number, avg: number) => ({ efforts: [{ start_index: start, end_index: start + secs - 1, average: avg, duration: secs, distance: 1 }] });
+  const stats = { average_heartrate: 168, max_heartrate: 181, decoupling: 2.46, average_watts: 262 };
+
+  function fakeBe(o: { be?: Record<number, any>; beStatus?: Record<number, number>; stats?: any; statsStatus?: number } = {}) {
+    const urls: string[] = [];
+    const base = fake();
+    const fn = async (url: string) => {
+      urls.push(url);
+      const m = /\/best-efforts\?stream=watts&duration=(\d+)&count=1$/.exec(url);
+      if (m) {
+        const d = Number(m[1]);
+        if (o.beStatus?.[d]) return new Response("x", { status: o.beStatus[d] });
+        return new Response(JSON.stringify((o.be ?? { 60: effort(60, 100, 410), 1200: effort(1200, 600, 262.4) })[d] ?? { efforts: [] }));
+      }
+      if (url.includes("/interval-stats")) return o.statsStatus ? new Response("x", { status: o.statsStatus }) : new Response(JSON.stringify(o.stats ?? stats));
+      return base.fn(url);
+    };
+    return { fn, urls };
+  }
+  const run = async (f: ReturnType<typeof fakeBe>, best_efforts?: number[], cache: any = null) =>
+    valid(await activityTool(env, { id: "i100", best_efforts }, f.fn, NOW, cache)).activity;
+
+  it("off by default: no best-efforts or interval-stats call, no new fields", async () => {
+    const f = fakeBe();
+    const a = await run(f);
+    expect(f.urls.some((u) => u.includes("best-efforts") || u.includes("interval-stats"))).toBe(false);
+    expect("best_efforts" in a || "best_efforts_unavailable" in a).toBe(false);
+    const empty = await run(fakeBe(), []);
+    expect("best_efforts" in empty).toBe(false);
+  });
+  it("on: best power, start time, HR and decoupling (10 min+ only), existing fields kept", async () => {
+    const f = fakeBe();
+    const a = await run(f, [1200, 60]);
+    expect(a.best_efforts).toEqual([
+      { secs: 60, watts: 410, start_secs: 100, start_local: "2026-11-29T18:01:40", avg_hr: 168, max_hr: 181 },
+      { secs: 1200, watts: 262.4, start_secs: 600, start_local: "2026-11-29T18:10:00", avg_hr: 168, max_hr: 181, decoupling: 2.5 },
+    ]);
+    expect(f.urls.some((u) => u.endsWith("interval-stats?start_index=600&end_index=1799"))).toBe(true);
+    expect(f.urls.some((u) => u.includes("/streams"))).toBe(true); // only the segments call (zwift has_segments), not best efforts
+    expect(a.name).toBe("Race: Stage 3");
+    expect("best_efforts_unavailable" in a).toBe(false);
+  });
+  it("interval-stats failing falls back to the streams maths, fetched once", async () => {
+    const f = fakeBe({ statsStatus: 500 });
+    const a = await run(f, [60, 1200]);
+    // streams: watts 200 (300 in 10..69), HR 150 (170 at 69). The 60 s effort at index 100 is all 200 W / 150 bpm.
+    expect(a.best_efforts[0]).toMatchObject({ secs: 60, watts: 410, avg_hr: 150, max_hr: 150, start_secs: 100 });
+    expect("decoupling" in a.best_efforts[0]).toBe(false);
+    expect(a.best_efforts[1]).toMatchObject({ secs: 1200, avg_hr: 150 });
+    expect(a.best_efforts[1].hr_unavailable).toBeUndefined();
+    expect(f.urls.filter((u) => u.includes("/streams"))).toHaveLength(2); // 1 for segments + 1 shared by both best efforts
+  });
+  it("interval-stats and streams both failing keeps the power with hr_unavailable", async () => {
+    const f = fakeBe({ statsStatus: 500 });
+    const a = valid(await activityTool(env, { id: "i100", best_efforts: [60] }, async (u: string) => (u.includes("/streams") ? new Response("x", { status: 500 }) : f.fn(u)), NOW, null)).activity;
+    expect(a.best_efforts).toEqual([{ secs: 60, watts: 410, start_secs: 100, start_local: "2026-11-29T18:01:40", hr_unavailable: true }]);
+  });
+  it("a ride shorter than a duration says too_short; one failed search says unavailable; the rest still work", async () => {
+    const a = await run(fakeBe({ beStatus: { 300: 500 } }), [60, 300, 7200]);
+    expect(a.best_efforts[0].watts).toBe(410);
+    expect(a.best_efforts[1]).toEqual({ secs: 300, unavailable: true });
+    expect(a.best_efforts[2]).toEqual({ secs: 7200, too_short: true });
+    expect("best_efforts_unavailable" in a).toBe(false);
+  });
+  it("every search failing, or an odd answer, gives best_efforts_unavailable and the normal output, never an error", async () => {
+    for (const f of [fakeBe({ beStatus: { 60: 404, 1200: 404 } }), fakeBe({ be: { 60: [1], 1200: "x" } })]) {
+      const a = await run(f, [60, 1200]);
+      expect(a.best_efforts_unavailable).toBe(true);
+      expect("best_efforts" in a).toBe(false);
+      expect(a.avg_power_w).toBe(220);
+    }
+  });
+  it("a ride whose stream_types has no watts is unavailable without any call", async () => {
+    const f = fakeBe();
+    const a = valid(await activityTool(env, { id: "i101", best_efforts: [60] }, f.fn, NOW, null)).activity;
+    expect(a.best_efforts_unavailable).toBe(true);
+    expect(f.urls.some((u) => u.includes("best-efforts"))).toBe(false);
+  });
+  it("durations are cleaned: duplicates and rubbish dropped, sorted, at most 5", async () => {
+    const f = fakeBe();
+    await run(f, [300, 60, 60, -5, 0, 120, 180, 240, 1200, 99999]);
+    const asked = f.urls.filter((u) => u.includes("best-efforts")).map((u) => Number(/duration=(\d+)/.exec(u)![1]));
+    expect(asked.sort((a, b) => a - b)).toEqual([60, 120, 180, 240, 300]);
+  });
+  it("uses the cache; only complete answers are cached", async () => {
+    const store = new Map<string, Response>();
+    const cache: any = { match: async (k: Request) => store.get(k.url)?.clone(), put: async (k: Request, r: Response) => { store.set(k.url, r); } };
+    await run(fakeBe({ beStatus: { 60: 500 } }), [60, 1200], cache);
+    expect(store.size).toBe(0);
+    await run(fakeBe(), [60, 1200], cache);
+    const again = fakeBe();
+    const a = await run(again, [1200, 60], cache);
+    expect(again.urls.some((u) => u.includes("best-efforts"))).toBe(false);
+    expect(a.best_efforts).toHaveLength(2);
   });
 });

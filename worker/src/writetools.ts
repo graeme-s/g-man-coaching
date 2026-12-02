@@ -1,0 +1,324 @@
+// WRITE TOOLS (issue #54): update_threshold_settings (#15) and undo_last_write.
+// Everything that changes intervals.icu goes through guardedWrite() in writes.ts. Nothing here talks to
+// intervals.icu with a non-GET request directly.
+//
+// These tools are only REGISTERED when their group is listed in WRITE_GROUPS (see registerWriteTools).
+// WRITE_GROUPS ships empty, so in production no write tool exists until the owner approves a one-line PR.
+//
+// ---------------------------------------------------------------------------------------------
+// ASSUMPTIONS TABLE (to confirm on the first supervised write)
+//   - PUT sport-settings/{type} changes ONLY the fields we send. The OpenAPI spec does not say (the wellness PUT
+//     does say so; this one does not). So we send only the changed allowed fields, then GET the record again and
+//     compare every OTHER top-level field with the copy from before. Anything that differs comes back as
+//     `unexpected_changes`. Zones (hr_zones) may change legitimately when recalcHrZones is true and are not reported.
+//     The FULL before-record is kept in the undo log so a person can repair it by hand.
+//   - PUT sport-settings/Ride (a single type) finds the record whose `types` list contains that type. If one record
+//     covers Ride and VirtualRide, a change made "for Ride" also changes VirtualRide. The response lists `also_covers`.
+//   - `recalcHrZones` is a required query parameter (spec). true only when lthr or max_hr changes.
+//   - Field names ftp, indoor_ftp, lthr, max_hr are from the SportSettings schema (SPORT_SETTINGS_FIELDS in settings.ts).
+//   - Indoor FTP may be absent or 0 when never set: then we refuse to guess a +/-15% range (set it by hand once).
+// ---------------------------------------------------------------------------------------------
+import { z } from "zod";
+import { IntervalsError, type FetchFn } from "./intervals";
+import { clearSportSettingsCache, getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
+import {
+  ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
+  checkWrite, describeRequest, enabledGroups, guardedWrite, listUndo, newUndoKey, putUndo,
+  type Tier, type UndoEntry, type WriteEnv, type WriteGroup, type WriteRequest,
+} from "./writes";
+
+// The largest change accepted in one step, as a fraction of the current value (a bigger one is probably a typo).
+export const MAX_CHANGE = 0.15;
+
+const UNITS: Record<string, string> = { ftp: "W", indoor_ftp: "W", lthr: "bpm", max_hr: "bpm" };
+type Field = (typeof SPORT_SETTINGS_WRITE_FIELDS)[number];
+
+const REMINDER =
+  "Zwift, Garmin and Strava keep their own FTP/threshold numbers: the athlete must update them by hand. This only changed intervals.icu.";
+
+// ---------------------------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------------------------
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+// Deep equality for JSON values.
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a as object), kb = Object.keys(b as object);
+  if (ka.length !== kb.length) return false;
+  return ka.every((k) => same((a as any)[k], (b as any)[k]));
+}
+
+// The four threshold fields of a record (only those present).
+const thresholdView = (rec: any, fields: readonly string[] = SPORT_SETTINGS_WRITE_FIELDS) => {
+  const out: Record<string, number> = {};
+  for (const f of fields) { const v = num(rec?.[f]); if (v !== undefined) out[f] = v; }
+  return out;
+};
+
+const describeChanges = (before: Record<string, any>, after: Record<string, any>, fields: string[]) =>
+  fields.map((f) => `${f} ${before[f] ?? "unset"}→${after[f]} ${UNITS[f] ?? ""}`.trim()).join(", ");
+
+// Read the sport-settings fresh (no cache) and find the record covering a sport.
+async function readRecord(env: WriteEnv, sport: string, fetchFn?: FetchFn, id?: unknown) {
+  const list = await getSportSettings(env, fetchFn, null);
+  if (!list) return undefined;
+  return list.find((e) => (id !== undefined && e.id === id) || (id === undefined && e.types?.includes(sport)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The shared "really write one sport-settings record" routine, used by update_threshold_settings and by undo.
+// Order: log first (so a failed log means NO write) -> PUT through the guard -> re-read and compare.
+// ---------------------------------------------------------------------------------------------
+async function writeSportSettings(
+  env: WriteEnv, fetchFn: FetchFn | undefined, now: Date,
+  p: { tool: string; sport: string; beforeRecord: any; sent: Record<Field, number> | Record<string, number>; undoable: boolean;
+       previous: Record<string, unknown>; undoneKey?: string },
+) {
+  const kv = env.OAUTH_KV;
+  if (!kv) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
+  const recalc = "lthr" in p.sent || "max_hr" in p.sent;
+  const req: WriteRequest = {
+    method: "PUT",
+    path: `athlete/${env.INTERVALS_ATHLETE_ID}/sport-settings/${p.sport}`,
+    query: { recalcHrZones: recalc },
+    body: p.sent,
+  };
+  const { path } = checkWrite(env, req); // all checks BEFORE touching the log
+  const key = newUndoKey(now);
+  const entry: UndoEntry = {
+    tool: p.tool, time: now.toISOString(), group: "thresholds",
+    endpoint: { method: "PUT", path, query: req.query },
+    previous: p.previous, new: p.sent, before_record: p.beforeRecord, undoable: p.undoable,
+  };
+  try { await putUndo(kv, key, entry); } catch { throw new WriteRefused("refused: could not save the undo log, so nothing was written"); }
+  try {
+    await guardedWrite(env, req, fetchFn);
+  } catch (err) {
+    try { await kv.delete(key); } catch { /* the entry stays: harmless */ }
+    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the update (status ${err.status}); nothing was changed`);
+    throw err;
+  }
+  await clearSportSettingsCache(env); // so get_snapshot shows the new values at once
+  // Re-read and compare. Zones may legitimately move when recalcHrZones is true.
+  const afterRec = await readRecord(env, p.sport, fetchFn, p.beforeRecord?.id);
+  const expectedMoves = new Set<string>([...Object.keys(p.sent), "updated", ...(recalc ? [SPORT_SETTINGS_FIELDS.hrZones] : [])]);
+  const unexpected: { field: string; before?: unknown; after?: unknown }[] = [];
+  if (!afterRec) {
+    return { afterRec: undefined, unexpected, verification_failed: true, key };
+  }
+  for (const f of Object.keys(p.sent)) {
+    if (afterRec[f] !== (p.sent as any)[f]) unexpected.push({ field: f, before: (p.sent as any)[f], after: afterRec[f] }); // sent value did not stick
+  }
+  const fields = new Set([...Object.keys(p.beforeRecord ?? {}), ...Object.keys(afterRec)]);
+  for (const f of fields) {
+    if (expectedMoves.has(f)) continue;
+    if (!same(p.beforeRecord?.[f], afterRec[f])) unexpected.push({ field: f, before: p.beforeRecord?.[f], after: afterRec[f] });
+  }
+  return { afterRec, unexpected, verification_failed: false, key };
+}
+
+const asResult = (data: Record<string, unknown>) => ({
+  structuredContent: data,
+  content: [{ type: "text" as const, text: JSON.stringify(data) }],
+});
+
+// ---------------------------------------------------------------------------------------------
+// update_threshold_settings (#15)
+// ---------------------------------------------------------------------------------------------
+export const thresholdInput = {
+  sport: z.enum(THRESHOLD_SPORTS).describe("Which sport's settings: Ride (outdoor), VirtualRide (Zwift) or Run"),
+  ftp: z.number().int().positive().optional().describe("New (outdoor / default) FTP in watts"),
+  indoor_ftp: z.number().int().positive().optional().describe("New indoor (Zwift / VirtualRide) FTP in watts"),
+  lthr: z.number().int().positive().optional().describe("New lactate threshold heart rate in bpm"),
+  max_hr: z.number().int().positive().optional().describe("New max heart rate in bpm"),
+  dry_run: z.boolean().optional().describe("Default TRUE: only show what would change, write nothing. Pass false only after the athlete has agreed."),
+};
+
+export async function updateThresholdTool(
+  env: WriteEnv,
+  args: { sport: (typeof THRESHOLD_SPORTS)[number]; ftp?: number; indoor_ftp?: number; lthr?: number; max_hr?: number; dry_run?: boolean },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+) {
+  const dryRun = args.dry_run !== false; // anything but an explicit false is a dry run
+  const record = await readRecord(env, args.sport, fetchFn);
+  if (!record) throw new Error(`Could not read the current ${args.sport} settings from intervals.icu, so nothing was changed.`);
+  const before = thresholdView(record);
+
+  // Work out what really changes, and apply the +/-15% guard to each field.
+  const sent: Record<string, number> = {};
+  const unchanged: string[] = [];
+  for (const f of SPORT_SETTINGS_WRITE_FIELDS) {
+    const want = args[f];
+    if (want === undefined) continue;
+    const cur = before[f];
+    if (cur === undefined || cur <= 0) {
+      throw new WriteRefused(`Refused: ${f} has no current value to compare with, so the ±15% safety check cannot run. Set it once by hand in intervals.icu.`);
+    }
+    if (want === cur) { unchanged.push(f); continue; }
+    const change = Math.abs(want - cur) / cur;
+    if (change > MAX_CHANGE) {
+      throw new WriteRefused(
+        `Refused: ${f} ${cur}→${want} is a ${(change * 100).toFixed(1)}% change; the limit is ±${MAX_CHANGE * 100}% in one step (probably a typo). Nothing was written.`,
+      );
+    }
+    sent[f] = want;
+  }
+  // Sanity: threshold HR cannot be above max HR.
+  const finalLthr = sent.lthr ?? before.lthr, finalMax = sent.max_hr ?? before.max_hr;
+  if (finalLthr !== undefined && finalMax !== undefined && finalLthr > finalMax) {
+    throw new WriteRefused(`Refused: lthr ${finalLthr} would be above max_hr ${finalMax}. Nothing was written.`);
+  }
+  const changed = Object.keys(sent);
+  const after = { ...before, ...sent };
+  const base = {
+    sport: args.sport,
+    also_covers: (record.types as string[]).filter((t) => t !== args.sport),
+    before, after, sent, unchanged_fields: unchanged, reminder: REMINDER,
+  };
+  if (changed.length === 0) {
+    return asResult({ ...base, dry_run: dryRun, undoable: true, nothing_to_change: true,
+      summary: `${args.sport}: no change needed, the values already match (nothing written)` });
+  }
+  const recalc = "lthr" in sent || "max_hr" in sent;
+  const req: WriteRequest = {
+    method: "PUT", path: `athlete/${env.INTERVALS_ATHLETE_ID}/sport-settings/${args.sport}`, query: { recalcHrZones: recalc }, body: sent,
+  };
+  const { path } = checkWrite(env, req); // the same checks a real write must pass
+  const line = `${args.sport}: ${describeChanges(before, after, changed)}`;
+
+  if (dryRun) {
+    return asResult({ ...base, dry_run: true, undoable: true, recalc_hr_zones: recalc, request: describeRequest(req, path),
+      summary: `${line} (dry run, nothing written)` });
+  }
+  const previous = Object.fromEntries(changed.map((f) => [f, (before as any)[f]]));
+  const r = await writeSportSettings(env, fetchFn, now, { tool: "update_threshold_settings", sport: args.sport, beforeRecord: record, sent, undoable: true, previous });
+  return asResult({
+    ...base, after: r.afterRec ? thresholdView(r.afterRec) : after, dry_run: false, undoable: true, recalc_hr_zones: recalc,
+    unexpected_changes: r.unexpected,
+    ...(r.verification_failed ? { verification_failed: true } : {}),
+    summary: `${line} (written${r.unexpected.length ? `; CHECK: ${r.unexpected.length} unexpected change(s)` : ""})`,
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// undo_last_write
+// ---------------------------------------------------------------------------------------------
+export const undoInput = {
+  dry_run: z.boolean().optional().describe("Default TRUE: only show what would be restored. Pass false only after the athlete has agreed."),
+};
+
+export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean }, fetchFn?: FetchFn, now: Date = new Date()) {
+  const dryRun = args.dry_run !== false;
+  if (!env.OAUTH_KV) throw new WriteRefused("The undo log (KV) is not available.");
+  // Newest write that is not itself an undo and has not already been undone.
+  const logged = (await listUndo(env.OAUTH_KV)).find((e) => e.entry.tool !== "undo_last_write" && !e.entry.undone_at);
+  if (!logged) return asResult({ dry_run: dryRun, nothing_to_undo: true, summary: "No recent write to undo (the log keeps 30 days)." });
+  const { key, entry } = logged;
+  if (!entry.undoable) throw new WriteRefused(`The last write (${entry.tool}, ${entry.time}) cannot be undone.`);
+  const m = ALLOWED_WRITES.find((a) => a.name.startsWith("sport-settings"))!.path.exec(entry.endpoint.path);
+  if (!m) throw new WriteRefused("Undo of this kind of write is not supported yet.");
+  const sport = m[2];
+
+  const record = await readRecord(env, sport, fetchFn, (entry.before_record as any)?.id);
+  if (!record) throw new Error("Could not read the current settings from intervals.icu, so nothing was changed.");
+  // Refuse if someone changed these fields since (we would overwrite a newer decision).
+  const drifted = Object.keys(entry.new).filter((f) => record[f] !== entry.new[f]);
+  if (drifted.length > 0) {
+    throw new WriteRefused(
+      `Refused: ${drifted.map((f) => `${f} is now ${record[f]} (the write set ${entry.new[f]})`).join("; ")}. It was changed again since, so undo would overwrite that. Fix it by hand in intervals.icu.`,
+    );
+  }
+  const restore = entry.previous as Record<string, number>;
+  const before = thresholdView(record);
+  const after = { ...before, ...restore };
+  const fields = Object.keys(restore);
+  const line = `Undo ${sport}: ${describeChanges(before, after, fields)}`;
+  const recalc = "lthr" in restore || "max_hr" in restore;
+  const req: WriteRequest = { method: "PUT", path: entry.endpoint.path, query: { recalcHrZones: recalc }, body: restore };
+  const { path } = checkWrite(env, req);
+  const base = { undoing: { tool: entry.tool, time: entry.time }, sport, before, after, sent: restore, reminder: REMINDER };
+  if (dryRun) {
+    return asResult({ ...base, dry_run: true, undoable: false, recalc_hr_zones: recalc, request: describeRequest(req, path),
+      summary: `${line} (dry run, nothing written)` });
+  }
+  const r = await writeSportSettings(env, fetchFn, now, {
+    tool: "undo_last_write", sport, beforeRecord: record, sent: restore, undoable: false, previous: Object.fromEntries(fields.map((f) => [f, record[f]])),
+  });
+  // Mark the original as undone, so the next undo goes one step further back.
+  try { await env.OAUTH_KV.put(key, JSON.stringify({ ...entry, undone_at: now.toISOString() }), { expirationTtl: 30 * 24 * 60 * 60 }); } catch { /* log only */ }
+  return asResult({
+    ...base, after: r.afterRec ? thresholdView(r.afterRec) : after, dry_run: false, undoable: false, recalc_hr_zones: recalc,
+    unexpected_changes: r.unexpected, ...(r.verification_failed ? { verification_failed: true } : {}),
+    summary: `${line} (written)`,
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// REGISTRATION. The tool list, each with its group(s) and tier. A tool is registered only if a group is listed.
+// ---------------------------------------------------------------------------------------------
+interface WriteToolDef {
+  name: string;
+  groups: readonly WriteGroup[]; // registered if ANY of these is enabled
+  tier: Tier;
+  description: string;
+  inputSchema: Record<string, z.ZodTypeAny>;
+  run: (env: WriteEnv, args: any, fetchFn?: FetchFn) => Promise<ReturnType<typeof asResult>>;
+}
+
+export const WRITE_TOOLS: WriteToolDef[] = [
+  {
+    name: "update_threshold_settings",
+    groups: ["thresholds"],
+    tier: "confirm",
+    description:
+      "CHANGES the athlete's intervals.icu threshold settings after a test: ftp (outdoor), indoor_ftp, lthr and max_hr for ONE sport (Ride, VirtualRide or Run). " +
+      "TIER: confirm. ALWAYS call with dry_run: true first (that is the default), show the athlete the before and after values from `summary`, " +
+      "and call with dry_run: false ONLY after the athlete has explicitly agreed. Never skip the dry run. " +
+      "Changes of more than ±15% from the current value are refused as a likely typo, and there is no override. " +
+      "Heart-rate zones are recalculated only when lthr or max_hr changes. Only these four fields can be written; nothing else in the settings is touched. " +
+      "The result has before, after, sent, summary, and unexpected_changes (any other setting that moved: tell the athlete if this is not empty). " +
+      "It can be undone with undo_last_write. After a real write, remind the athlete that Zwift, Garmin and Strava FTP must be updated by hand: this tool only changes intervals.icu.",
+    inputSchema: thresholdInput,
+    run: (env, args, f) => updateThresholdTool(env, args, f),
+  },
+  {
+    name: "undo_last_write",
+    groups: WRITE_GROUP_NAMES,
+    tier: "confirm",
+    description:
+      "Reverses the most recent write made by the write tools (within 30 days), restoring the previous values. " +
+      "TIER: confirm. Call with dry_run: true first (the default), show the athlete what would be restored, and call with dry_run: false only after they agree. " +
+      "Refuses if the same settings were changed again since. Writes that cannot be undone say so in their own result.",
+    inputSchema: undoInput,
+    run: (env, args, f) => undoLastWriteTool(env, args, f),
+  },
+];
+
+// The bit of McpServer we use (so tests can pass a fake).
+export interface ToolRegistrar { registerTool: (name: string, config: any, cb: (args: any) => any) => unknown }
+
+// Register the write tools whose group is switched on. With WRITE_GROUPS empty this registers NOTHING.
+export function registerWriteTools(server: ToolRegistrar, env: WriteEnv, fetchFn?: FetchFn): string[] {
+  const groups = enabledGroups(env);
+  const registered: string[] = [];
+  for (const t of WRITE_TOOLS) {
+    if (!t.groups.some((g) => groups.has(g))) continue;
+    server.registerTool(
+      t.name,
+      {
+        description: t.description,
+        inputSchema: t.inputSchema,
+        // Not read-only. destructiveHint: these overwrite existing values. idempotentHint: same call, same result.
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+        _meta: { tier: t.tier },
+      },
+      (args: any) => t.run(env, args, fetchFn),
+    );
+    registered.push(t.name);
+  }
+  return registered;
+}

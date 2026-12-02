@@ -6,8 +6,9 @@ import { buildSnapshot, mapActivity, sortNewestFirst, wellnessWithFallback } fro
 import { stripEmpty } from "./clean";
 import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
-import { getActivityData, getSegments, summariseActivity } from "./activity";
-import { settingsFromActivities } from "./settings";
+import { getBestEfforts } from "./besteffort";
+import { getActivityData, getIntervals, getSegments, summariseActivity } from "./activity";
+import { buildSettings, getSportSettings } from "./settings";
 import { getReadiness } from "./readiness";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
@@ -124,13 +125,29 @@ const sportSettings = z.object({
     to_pct: z.number().optional().describe("% of FTP; omitted = no upper limit"),
     from_watts: num.describe("W, from this sport's FTP"),
     to_watts: num.describe("W"),
+    from_watts_indoor: num.describe("W, from indoor_ftp (only when indoor_ftp is set)"),
+    to_watts_indoor: num.describe("W, from indoor_ftp"),
   })).optional(),
-  source_activity: z.object({ id: z.union([z.string(), z.number()]).optional(), date: z.string().optional() }).describe("The activity these settings were read from"),
+  source_activity: z.object({ id: z.union([z.string(), z.number()]).optional(), date: z.string().optional() }).optional().describe("The activity weight / resting HR were read from (and ftp, lthr, zones when source is the fallback)"),
+  // Added by issue #45 (read from intervals.icu sport-settings).
+  types: z.array(z.string()).optional().describe("Sport types the intervals.icu settings entry covers"),
+  indoor_ftp: num.describe("W. INDOOR FTP (Zwift / VirtualRide). `ftp` is the OUTDOOR FTP. Only from sport-settings; omitted when not set"),
+  w_prime: num.describe("J"),
+  p_max: num.describe("W"),
+  hr_zone_names: z.array(z.string()).optional(),
+  power_zone_names: z.array(z.string()).optional(),
+  sweet_spot_min: num.describe("% of FTP (assumed)"),
+  sweet_spot_max: num.describe("% of FTP (assumed)"),
+  threshold_pace: num.describe("Run threshold pace, as stored by intervals.icu (assumed m/s)"),
+  pace_units: z.string().optional(),
+  updated: z.string().optional().describe("When these sport settings were last edited in intervals.icu (local time)"),
 });
 const settingsSchema = z.object({
   weight: num.describe("kg; icu_weight of the most recent source activity"),
   sports: z.object({ VirtualRide: sportSettings.optional(), Ride: sportSettings.optional(), Run: sportSettings.optional() }).optional().describe("Omitted if no sport has recent activity"),
-  missing_sports: z.array(z.string()).optional().describe("Sports with no activity in the last 14 days, so no settings (absent from `sports`)"),
+  missing_sports: z.array(z.string()).optional().describe("Sports with no settings at all (no sport-settings entry and, in fallback, no activity in the last 14 days)"),
+  source: z.enum(["sport-settings", "activities (fallback)"]).optional().describe("Where the settings came from"),
+  sport_settings_unavailable: z.boolean().optional().describe("true = the intervals.icu sport-settings call failed or was empty, so these are the activity-derived settings and may lag a recent change"),
 });
 
 export const snapshotOutput = {
@@ -176,8 +193,8 @@ export const snapshotOutput = {
     rampRate: num,
   }).optional().describe("Omitted if there is no fitness data"),
   settings: settingsSchema.describe(
-    "Athlete settings (FTP, LTHR, max HR, zones, weight) per sport, read from the latest non-duplicate activity of each sport in the last 14 days " +
-    "(each activity records the settings in force for it); sports with no recent activity are in missing_sports. Zone boundaries are upper bounds read as contiguous zones.",
+    "Athlete settings per sport (VirtualRide, Ride, Run), read from intervals.icu sport-settings (source 'sport-settings'): ftp (OUTDOOR), indoor_ftp (INDOOR / Zwift), lthr, max_hr, zones and names, w_prime, p_max, sweet spot, threshold_pace and `updated`. " +
+    "If that call fails, settings fall back to the latest non-duplicate activity of each sport (source 'activities (fallback)', sport_settings_unavailable true). Zone boundaries are upper bounds read as contiguous zones.",
   ),
   readiness: readinessSchema.describe("Is today OK for a test or hard session? Computed from the last 60 days of wellness data"),
   recentActivities: z.array(activitySchema).describe("Last 14 days of activities, newest first, probable duplicates left out; [] if none"),
@@ -195,6 +212,8 @@ export const snapshotOutput = {
 export const activityInput = {
   id: z.string().describe('intervals.icu activity id (e.g. "i12345678"), or "latest" for the newest non-duplicate activity in the last 14 days'),
   detail: z.enum(["summary", "full"]).optional().describe('"summary" (default) = key numbers; "full" = the raw intervals.icu record'),
+  include_intervals: z.boolean().optional().describe("true = also return the full detail of each work interval and the interval groups (summary only; default false). Use for FTP tests and structured sessions"),
+  best_efforts: z.array(z.number()).max(5).optional().describe("Durations in seconds (up to 5, e.g. [60, 300, 1200]) = also return the best average power within this ride for each, with when it started and the HR and decoupling for that stretch (summary only; default off)"),
 };
 
 export const activityOutput = {
@@ -380,8 +399,9 @@ export const toolDescriptions = {
     "possible_duplicates with the load each adds; duplicate_load_7d is their total load over the last 7 days. " +
     "LIMITATION: CTL, ATL and form come from intervals.icu and STILL INCLUDE duplicate load, so fatigue can look inflated by about duplicate_load_7d. " +
     "The fix is to delete the duplicate in intervals.icu; nothing is deleted automatically. " +
-    "`settings` = FTP, LTHR, max HR, resting HR, HR zones (bpm) and power zones (% of FTP and watts) per sport (VirtualRide, Ride, Run), plus current weight; " +
-    "they come from the latest non-duplicate activity of each sport in the last 14 days, so a sport with no recent activity is listed in settings.missing_sports. " +
+    "`settings` = the athlete's intervals.icu sport settings per sport (VirtualRide, Ride, Run): `ftp`, `indoor_ftp`, lthr, max_hr, HR zones (bpm), power zones (% of FTP and watts), zone names, w_prime, p_max, sweet spot, threshold_pace (Run), `updated` (when the settings were last edited), plus resting HR and current weight. " +
+    "IMPORTANT: `ftp` is the OUTDOOR FTP and `indoor_ftp` is the INDOOR FTP. Indoor rides (Zwift / VirtualRide / trainer) are judged against `indoor_ftp`; outdoor Rides against `ftp`. They can legitimately differ (e.g. 263 outdoor vs 257 indoor), so always say which one you mean and never mix them; if `indoor_ftp` is missing, no separate indoor FTP is set and `ftp` applies to both. Power zone watts are from `ftp`; `from_watts_indoor` / `to_watts_indoor` are from `indoor_ftp` when set. " +
+    "`settings.source` is 'sport-settings' normally. If it is 'activities (fallback)' (sport_settings_unavailable true) the values came from the latest activity of each sport in the last 14 days instead, have no indoor_ftp, and may lag a change made today; say so. A sport in settings.missing_sports has no settings. " +
     "`readiness` is the green/amber/red answer to 'does a test or hard session go ahead today?': USE IT whenever deciding that. " +
     "It compares today's (last night's) HRV and resting HR with 60-day baselines (hrv normal range = mean +/- 1 SD) and raises flags: " +
     "hrv_low, rhr_up (5+ bpm above baseline two days running), short_sleep (under 6 h last night), form_high_risk (form zone is high_risk: form below -30 as a PERCENTAGE OF CTL by default, i.e. (CTL - ATL) / CTL below -30%; or below -30 points if the worker is set to absolute mode). " +
@@ -399,6 +419,14 @@ export const toolDescriptions = {
     "power_zone_times ([{zone: 1..7, secs}], indoor rides), sweet_spot_secs and sweet_spot_pct ({min, max} as % of FTP; the sweet spot overlaps the zones, so it is NOT a zone) and hr_zone_times_secs (Zone 1 first); interval_summary (detected intervals, e.g. \"2x 7m16s 251w\"); " +
     "segments (only when the activity has segments; up to 20, in ride order: [{name, segment_id, start_secs (from the ride start), duration_secs, distance_metres, avg_watts, normalised_power_w, avg_hr, max_hr, decoupling_pct (only for segments of 10 minutes or more)}], worked out from the ride's second-by-second data; " +
     "segments_total says how many there were if the list was cut at 20; segment_stats_unavailable is true if the second-by-second data could not be read, in which case only name and segment_id are given; segments_unavailable is true if the segment list itself could not be read); " +
+    "ONLY when include_intervals is true (ask for it when analysing an FTP test, a ramp test or any structured / interval session, where interval_summary is too coarse; it costs one extra call, so leave it off otherwise): " +
+    "intervals (work intervals only, in order, up to 40: [{label, type, start_time and end_time (seconds from the ride start), moving_time (secs), average_watts, max_watts, weighted_average_watts (normalised power), intensity (% of FTP), average_heartrate, max_heartrate, average_cadence, decoupling (%), wbal_start and wbal_end (W' balance in joules), zone, training_load, joules_above_ftp}]; missing fields are left out; intervals_total says how many there were if cut at 40) " +
+    "and interval_groups (runs of identical intervals: [{id, count, and the same averages}]); intervals_unavailable is true if the interval data could not be read (the rest of the answer is still fine); " +
+    "ONLY when best_efforts is given as seconds, e.g. [60, 300, 1200] (up to 5; one or two extra calls per duration, so leave it off otherwise): " +
+    "best_efforts = [{secs, watts (best average power for that duration WITHIN this ride), start_secs (from the ride start), start_local, avg_hr, max_hr, decoupling (%, only for 10 minutes or longer)}], in ascending duration; " +
+    "an entry may instead be {secs, too_short: true} (ride shorter than that), {secs, unavailable: true} (that search failed) or carry hr_unavailable: true (power found, HR could not be read); " +
+    "best_efforts_unavailable is true if the best efforts could not be read at all (the rest of the answer is still fine). " +
+    "FOR AN FTP TEST OR A RACE: ask best_efforts [1200] and use 95% of the 20-minute power as a guide to FTP; compare it with Intervals' own eFTP (eftp_w) and say which you trust and why. " +
     "source (ZWIFT, Garmin, HealthFit...), is_duplicate and duplicate_of (probable duplicate, e.g. a HealthFit copy); " +
     'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged. Missing fields are left out. ' +
     GLOSSARY,
@@ -472,9 +500,11 @@ function fail(err: unknown) {
 export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
   try {
     // Readiness is one extra wellness call, fetched alongside the existing ones.
-    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, readiness] = await Promise.all([
+    // Sport-settings is one more read (cached 1 h); it never throws, it just returns undefined on failure.
+    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, readiness, sportSettings] = await Promise.all([
       buildSnapshot(env, now, fetchFn),
       getReadiness(env, now, fetchFn),
+      getSportSettings(env, fetchFn),
     ]);
     // Duplicates are hidden here (tool layer only).
     const { kept, duplicates } = splitDuplicates(rawActivities);
@@ -489,7 +519,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
       // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
       ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, env.TIMEZONE || undefined),
       readiness,
-      settings: settingsFromActivities(rawActivities),
+      settings: buildSettings(rawActivities, sportSettings, env.TIMEZONE || undefined),
       recentActivities: kept.map(toolActivity),
       possible_duplicates,
       duplicate_load_7d,
@@ -507,9 +537,10 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
 
 export async function activityTool(
   env: IntervalsEnv,
-  args: { id: string; detail?: "summary" | "full" },
+  args: { id: string; detail?: "summary" | "full"; include_intervals?: boolean; best_efforts?: number[] },
   fetchFn?: FetchFn,
   now: Date = new Date(),
+  cache?: Parameters<typeof getIntervals>[3],
 ) {
   try {
     const detail = args.detail ?? "summary";
@@ -518,7 +549,12 @@ export async function activityTool(
     // Full: the raw record as it is (segment numbers are only worked out for the summary).
     if (detail === "full") return ok(env, now, { detail, activity: localiseRawActivity(found.raw, env) });
     const summary = summariseActivity(found.raw, found.dup);
-    return ok(env, now, { detail, activity: { ...summary, ...(await getSegments(env, found.raw, fetchFn)) } });
+    return ok(env, now, { detail, activity: {
+      ...summary,
+      ...(await getSegments(env, found.raw, fetchFn)),
+      ...(args.include_intervals ? await getIntervals(env, found.raw, fetchFn, cache) : {}),
+      ...(args.best_efforts?.length ? await getBestEfforts(env, found.raw, args.best_efforts, fetchFn, cache) : {}),
+    } });
   } catch (err) {
     return fail(err);
   }
