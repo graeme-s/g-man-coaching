@@ -17,6 +17,7 @@
 import { BASE, IntervalsError, authHeaders, errorFromResponse, type FetchFn, type IntervalsEnv } from "./intervals";
 import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, isGmanOwned } from "./calendar";
 import { MAX_SESSIONS, parsePlanKey } from "./planweek";
+import { descriptionProblem } from "./workoutsteps";
 import { SCALE_MAX, SCALE_MIN, SUBJECTIVE_FIELDS } from "./wellnessscale";
 
 // ---------------------------------------------------------------------------------------------
@@ -204,7 +205,7 @@ const activityFeedbackCheck = (body: Record<string, unknown>) => {
 // session) in the current ISO week, with external_id gman-<ISO week>-<day>-<slug> and the tag g-man (no uid).
 // The checks below are the last line of defence: they run for every item of a bulk create and for every single-event PUT.
 // "Current week" itself needs the clock, so the tools check that; here the external_id must agree with the date it sits on.
-// A description is plain text (never Intervals workout syntax, never a structured workout_doc: neither field is allowed).
+// A description is plain text, plus (WORKOUT only) a step block the Worker rendered from structured steps (#76). workout_doc and file_contents are never allowed.
 // ---------------------------------------------------------------------------------------------
 export const PLAN_WRITE_FIELDS = ["category", "start_date_local", "name", "description", "external_id", "tags", "type", "moving_time", "indoor"] as const;
 export const PLAN_TYPES = ["Ride", "VirtualRide", "Run", "WeightTraining"] as const;
@@ -223,7 +224,12 @@ function planEventCheck(body: Record<string, unknown>): string | undefined {
   if (parsed.date !== body.start_date_local.slice(0, 10)) return "the day and week in the external_id must match start_date_local";
   if (!Array.isArray(body.tags) || !body.tags.every((t) => typeof t === "string") || !body.tags.includes(GMAN_TAG)) return `tags must include "${GMAN_TAG}"`;
   if (typeof body.name !== "string" || body.name.trim() === "" || body.name.length > 100) return "name must be 1 to 100 characters";
-  if (body.description !== undefined && (typeof body.description !== "string" || body.description.length > 1000)) return "description must be text of at most 1000 characters";
+  if (body.description !== undefined) {
+    if (typeof body.description !== "string") return "description must be text";
+    // Plain text (max 1000), optionally followed by a step block that is made ONLY of lines the Worker writes (workoutsteps.ts), WORKOUT only.
+    const problem = descriptionProblem(body.description, body.category);
+    if (problem) return problem;
+  }
   if (body.type !== undefined && !(PLAN_TYPES as readonly string[]).includes(body.type as string)) return `type must be one of ${PLAN_TYPES.join(", ")}`;
   if (body.category === "WORKOUT") {
     if (body.type === undefined) return "a WORKOUT needs a type";
