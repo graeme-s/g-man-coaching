@@ -15,7 +15,9 @@
 //                                   exposed as `key` in get_calendar) plus the tag "g-man". external_id and tags are kept.
 //   category                      - one of the CATEGORIES below.
 //   start_date_local              - local date-time text, e.g. "2026-12-12T00:00:00". The date is the first 10 characters.
-//   end_date_local                - same shape. Multi-day entries have it; CONFIRMED live: Intervals also sets it (start + 1 day)
+//   end_date_local                - same shape, and EXCLUSIVE (CONFIRMED live, 2 Dec 2026): 2026-09-20T00:00:00 means the entry ends
+//                                   at the START of 20 Sep, so its last day is 19 Sep. We add `last_day` (= end - 1 day) to show that.
+//                                   Multi-day entries have it; CONFIRMED live: Intervals also sets it (start + 1 day)
 //                                   on a single-day event we wrote without one.
 //   name, description, type       - free text; `type` is the sport for races (e.g. Ride).
 //   tags                          - list of strings. The Worker adds the tag "g-man" to what it writes.
@@ -61,6 +63,8 @@ export interface CalendarEvent {
   category: string;
   start_date_local: string;
   end_date_local?: string;
+  // The LAST day the entry covers (YYYY-MM-DD) = end_date_local minus 1 day, because end_date_local is exclusive. Only when end_date_local is present.
+  last_day?: string;
   name?: string;
   description?: string;
   type?: string;
@@ -80,6 +84,9 @@ export function mapEvent(e: any): CalendarEvent | undefined {
   const uid = text(e.uid);
   const external_id = text(e.external_id);
   const description = text(e.description);
+  const end = text(e.end_date_local);
+  const endDay = end?.slice(0, 10);
+  const last_day = endDay && /^\d{4}-\d{2}-\d{2}$/.test(endDay) ? shiftDate(endDay, -1) : undefined;
   return {
     id: e.id ?? undefined,
     uid,
@@ -87,7 +94,8 @@ export function mapEvent(e: any): CalendarEvent | undefined {
     key: external_id,
     category: e.category,
     start_date_local: start,
-    end_date_local: text(e.end_date_local),
+    end_date_local: end,
+    last_day,
     name: text(e.name),
     description: description && description.length > MAX_DESCRIPTION ? description.slice(0, MAX_DESCRIPTION) + "…" : description,
     type: text(e.type),

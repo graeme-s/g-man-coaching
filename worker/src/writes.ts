@@ -14,7 +14,7 @@
 //
 // To add a write in a later release: add ONE entry to ALLOWED_WRITES (with its own field list) and a tool
 // that calls guardedWrite(). Nothing else opens up. Entries for later groups are NOT added in this release.
-import { BASE, IntervalsError, authHeaders, type FetchFn, type IntervalsEnv } from "./intervals";
+import { BASE, IntervalsError, authHeaders, errorFromResponse, type FetchFn, type IntervalsEnv } from "./intervals";
 import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, isGmanOwned } from "./calendar";
 import { MAX_SESSIONS, parsePlanKey } from "./planweek";
 import { SCALE_MAX, SCALE_MIN, SUBJECTIVE_FIELDS } from "./wellnessscale";
@@ -126,7 +126,9 @@ export const CALENDAR_WRITE_CATEGORIES = CALENDAR_CATEGORIES; // SICK, INJURED, 
 // KV keys are written or read any more; old KV entries were test data that is already undone, so nothing was migrated.
 // NO `uid`: CONFIRMED live (2 Dec 2026) that Intervals replaces a uid we send with its own UUID, so identity is external_id + tag.
 // A body with a `uid` key is refused (it is not on this list).
-export const CALENDAR_WRITE_FIELDS = ["category", "start_date_local", "end_date_local", "name", "description", "external_id", "tags"] as const;
+export const CALENDAR_WRITE_FIELDS = ["category", "start_date_local", "end_date_local", "name", "description", "external_id", "tags", "type"] as const;
+// Sport type for a calendar entry (Event.type in the OpenAPI spec). REQUIRED by the tool for races (a race without one got HTTP 422 live).
+export const CALENDAR_SPORT_TYPES = ["Ride", "VirtualRide", "GravelRide", "MountainBikeRide", "Run", "VirtualRun", "TrailRun"] as const;
 const LOCAL_MIDNIGHT = /^\d{4}-\d{2}-\d{2}T00:00:00$/;
 const GMAN_KEY = /^gman-[a-z0-9][a-z0-9-]{0,78}$/;
 
@@ -145,6 +147,7 @@ const calendarBodyCheck = (body: Record<string, unknown>) => {
   }
   if (typeof body.name !== "string" || body.name.trim() === "" || body.name.length > 100) return "name must be 1 to 100 characters";
   if (body.description !== undefined && (typeof body.description !== "string" || body.description.length > 1000)) return "description must be text of at most 1000 characters";
+  if (body.type !== undefined && !(CALENDAR_SPORT_TYPES as readonly string[]).includes(body.type as string)) return `type must be one of ${CALENDAR_SPORT_TYPES.join(", ")}`;
   if (typeof body.external_id !== "string" || !GMAN_KEY.test(body.external_id)) return `external_id must start with "${GMAN_PREFIX}" (lower-case letters, digits, dashes)`;
   if (!Array.isArray(body.tags) || !body.tags.every((t) => typeof t === "string") || !body.tags.includes(GMAN_TAG)) return `tags must include "${GMAN_TAG}"`;
   return undefined;
@@ -455,7 +458,7 @@ export async function guardedWrite(
     headers: authHeaders(env),
     body: req.body === undefined ? undefined : JSON.stringify(req.body),
   });
-  if (!res.ok) throw new IntervalsError(res.status);
+  if (!res.ok) throw await errorFromResponse(res, env);
   try { return await res.json(); } catch { return undefined; }
 }
 
@@ -555,7 +558,7 @@ export async function logThenWrite<T>(
     result = await send();
   } catch (err) {
     await dropUndo(env, key);
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused ${refusedText} (status ${err.status}); nothing was changed`);
+    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused ${refusedText} (${err.statusText}); nothing was changed`);
     throw err;
   }
   if (afterWrite) {
