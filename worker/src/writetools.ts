@@ -360,7 +360,12 @@ export const WRITE_TOOLS: WriteToolDef[] = [
     tier: "confirm",
     description:
       "WRITES the athlete's training plan for the CURRENT week (Monday to Sunday, Europe/London) onto their intervals.icu calendar in one call. Any date outside the current week is refused, and no other week can be planned. " +
-      "Each session has a date, a kind, a name, and for anchors a type (Ride, VirtualRide, Run or WeightTraining) with optional duration_minutes and indoor, plus an optional plain-text description (NOT Intervals workout syntax). " +
+      "Each session has a date, a kind, a name, and for anchors a type (Ride, VirtualRide, Run or WeightTraining) with optional duration_minutes and indoor, plus an optional plain-text description (NOT Intervals workout syntax: a line starting with - or like 3x is refused). " +
+      "STEPS: for ANY session meant to reach Zwift or Garmin, give `steps` (anchors only) as DATA, never as text syntax: a list of {minutes, pct_ftp, pct_ftp_to? (ramp), cadence?, label?} and repeats {repeat, steps:[...]}. " +
+      "The Worker writes the Intervals workout text and sets the session length from the steps (do not also give duration_minutes unless it matches). Limits: minutes 1-240 (whole or .5), pct_ftp 40-150, cadence 50-130, label plain words max 40, repeat 2-20 with 1-10 steps and no nesting, at most 20 items and 360 minutes. " +
+      "Example: {date, kind: \"anchor\", name: \"Z2 endurance\", type: \"VirtualRide\", steps: [{minutes:10,pct_ftp:55,label:\"Warmup\"},{minutes:30,pct_ftp:65},{minutes:5,pct_ftp:50,label:\"Cooldown\"}]}. " +
+      "A WORKOUT WITHOUT steps is calendar-only: it will NOT appear on Zwift or Garmin (the result lists it in calendar_only), so tell the athlete. A bonus (NOTE) cannot have steps. " +
+      "After a real write the result gives `structured` (true if intervals.icu turned the steps into a structured workout); if it is false, or the summary warns, tell the athlete that session will not reach their devices. " +
       "kind anchor = a session that must happen (written as a WORKOUT, which syncs to devices); kind bonus = optional (written as a NOTE, which does not). " +
       "TIER: confirm. The FIRST write of each week's plan: call with dry_run: true (the default), show the athlete the sessions from `will_create` and `summary`, and call with dry_run: false ONLY after they say yes. Never skip the dry run. " +
       "If the week already has sessions from this connector the result says is_update: true and lists will_update with the exact changes: treat it as an update, show those changes and get a yes before writing. Sessions already planned but missing from the request are LEFT ALONE (see left_untouched); remove one with remove_planned_session. " +
@@ -374,7 +379,8 @@ export const WRITE_TOOLS: WriteToolDef[] = [
     groups: ["plan"],
     tier: "tell",
     description:
-      "CHANGES ONE planned session of the current week that this connector wrote (its key starts gman- and it has the g-man tag): move it to another day of this week, rename it, or change its description, type, duration_minutes or indoor flag. " +
+      "CHANGES ONE planned session of the current week that this connector wrote (its key starts gman- and it has the g-man tag): move it to another day of this week, rename it, or change its description, steps (replaces the session's steps; same data shape as in write_week_plan, never text syntax), type, duration_minutes or indoor flag. Changing only the description keeps the steps. " +
+      "Steps are how a session reaches Zwift or Garmin; a WORKOUT without steps is calendar-only (tell the athlete). The result gives `structured` after a real write (false means it will not reach the devices: tell the athlete). " +
       "Anything else on the calendar (the athlete's own entries, Zwift-synced events) is refused, and so is a date outside the current week. " +
       "TIER: tell. When the athlete asks to move or change a session (for example they are skipping a day), call once with dry_run: false and then TELL them in ONE line what changed and that it can be undone, " +
       "e.g. \"Moved Thursday's FTP test to Friday (can be undone).\" dry_run defaults to TRUE (shows the change and writes nothing). Pass `key`: the `gman-...` text shown as `key` / `external_id` in get_weekly_summary (planned.sessions) or get_calendar (not the uid). " +

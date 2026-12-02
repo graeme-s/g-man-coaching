@@ -27,8 +27,10 @@
 // RULES
 //   - Dates outside the current week are refused. The week is worked out from the clock, never from the request.
 //   - key = gman-<ISO week>-<day>-<slug> (e.g. gman-2026W49-thu-ftp-test), sent as external_id, plus tag "g-man". A body with a `uid` is refused.
-//   - Anchor session = category WORKOUT. Bonus or optional session = category NOTE. Descriptions are plain text: no Intervals
-//     workout syntax and no structured workout_doc are written (those fields are not on the allowlist).
+//   - Anchor session = category WORKOUT. Bonus or optional session = category NOTE. The athlete's description is plain text: a line that
+//     looks like Intervals workout syntax is refused. A WORKOUT may carry structured `steps` (#76): the Worker renders them into Intervals'
+//     step syntax BELOW the plain text (see workoutsteps.ts), and moving_time is computed from them. A NOTE with steps is refused.
+//     workout_doc and file_contents are never written (not on the allowlist); Intervals builds workout_doc from the description.
 //   - Edit and delete only events whose external_id starts "gman-" AND that carry the tag "g-man". Anything else is refused.
 //   - Undo (undo_last_write) restores or deletes exactly what the last write changed, and refuses if it was changed again since.
 //
@@ -44,13 +46,21 @@
 //     field that moved comes back as `unexpected_changes`. The full before-record is kept in the undo log.
 //   - UNCONFIRMED: whether a PUT may change `external_id` (a move to another day changes the day in the key). If not, the answer shows an
 //     old key and `warnings` says so.
+//   - CONFIRMED live (2 Dec 2026): a description made of step lines (`- 10m 55%`, `- 30m 65%`, `- 5m 50%`) is parsed into a structured
+//     workout and reaches BOTH Zwift and Garmin when upload is switched on in Intervals > Connections. A plain-text description does NOT
+//     reach either. So a WORKOUT without steps is calendar-only (the result says so in `calendar_only`).
+//   - UNCONFIRMED (only `- Nm P%` is proven): the ramp `- 10m ramp 50-75%`, cadence `- 5m 65% 90rpm`, label `- Warmup 10m 55%`, seconds
+//     `- 90s 120%` (used for half minutes) and the `3x` repeat block. All are listed in workoutsteps.ts. If Intervals does not parse
+//     them, the read-back says `structured: false` and the summary warns.
+//   - READ-BACK: `structured` = the answer's `workout_doc` is present and has steps. `sessions_structured` lists it per session. A session
+//     sent with steps that comes back unstructured is warned about. `push_errors` is still reported.
 //   - UNCONFIRMED: whether a plain-text description on a WORKOUT is accepted without `push_errors`. The result lists push_errors
-//     when the answer carries any. THE ONE-WORKOUT DEVICE-SYNC TEST (Zwift and Garmin) IS STILL TO DO before the group is switched on.
-//   - A WORKOUT with no workout structure may not sync to Zwift or Garmin at all; that is what the test is for.
+//     when the answer carries any.
 import { z } from "zod";
 import { type FetchFn, IntervalsError, intervalsGet, shiftDate } from "./intervals";
 import { GMAN_PREFIX, GMAN_TAG, clearCalendarCache, isGmanOwned, slugify } from "./calendar";
 import { diffFields, findByKey, getEventById, keepFields } from "./calendarwrite";
+import { composeDescription, descriptionProblem, freeTextProblem, isStructured, parseSteps, renderSteps, splitDescription, stepsSchema, totalSeconds } from "./workoutsteps";
 import { MAX_SESSIONS, currentWeek, dayOf, listWeekPlanEvents, ownedPlanEvents, parsePlanKey, planKey, weekMonday, type PlanWeek } from "./planweek";
 import {
   PLAN_MAX_SECS, PLAN_MIN_SECS, PLAN_TYPES, PLAN_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, logThenWrite, undoLogOf,
@@ -73,6 +83,8 @@ const READ_FAILED = "Could not read the calendar from intervals.icu, so nothing 
 // ---------------------------------------------------------------------------------------------
 // Inputs
 // ---------------------------------------------------------------------------------------------
+const STEPS_HELP = "WORKOUT only. The structure as DATA, never syntax: a list of steps {minutes (1-240, whole or .5), pct_ftp (40-150), pct_ftp_to? (a ramp end), cadence? (50-130 rpm), label? (plain words, max 40)} or repeats {repeat (2-20), steps: [step...] (1-10, no nested repeats)}. At most 20 items and 360 minutes in total. " +
+  "The Worker writes the Intervals text and sets the session length from the steps. Give steps for any session meant for Zwift or Garmin; without them the session is calendar-only";
 const sessionShape = z.object({
   date: z.string().describe("The day, YYYY-MM-DD. Must be inside the CURRENT ISO week (Monday to Sunday); anything else is refused"),
   kind: z.enum(["anchor", "bonus"]).describe("anchor = a session that must happen (written as a WORKOUT); bonus = optional (written as a NOTE)"),
@@ -81,7 +93,8 @@ const sessionShape = z.object({
   type: z.enum(PLAN_TYPES).optional().describe("Ride (outdoor), VirtualRide (Zwift), Run or WeightTraining. Required for an anchor"),
   duration_minutes: z.number().int().min(PLAN_MIN_SECS / 60).max(PLAN_MAX_SECS / 60).optional().describe("Planned length in minutes (anchors only)"),
   indoor: z.boolean().optional().describe("true for an indoor session (anchors only)"),
-  description: z.string().optional().describe("Plain text, max 1000 characters. NOT Intervals workout syntax"),
+  description: z.string().optional().describe("Plain text, max 1000 characters. NOT Intervals workout syntax: a line starting with - or like 3x is refused. Give structure as `steps`"),
+  steps: stepsSchema.optional().describe(STEPS_HELP),
 });
 type SessionIn = z.infer<typeof sessionShape>;
 
@@ -96,9 +109,10 @@ export const updatePlannedInput = {
   changes: z.object({
     date: z.string().optional().describe("Move it to this day (YYYY-MM-DD, inside the current week). The day in the key changes with it"),
     name: z.string().optional(),
-    description: z.string().optional().describe("Plain text, max 1000 characters"),
+    description: z.string().optional().describe("Plain text, max 1000 characters (no lines starting with - or like 3x). Any steps already on the session are kept"),
+    steps: stepsSchema.optional().describe(`${STEPS_HELP}. Replaces the session's steps`),
     type: z.enum(PLAN_TYPES).optional(),
-    duration_minutes: z.number().int().min(PLAN_MIN_SECS / 60).max(PLAN_MAX_SECS / 60).optional().describe("WORKOUT only"),
+    duration_minutes: z.number().int().min(PLAN_MIN_SECS / 60).max(PLAN_MAX_SECS / 60).optional().describe("WORKOUT only. Ignored in favour of the steps when steps are given"),
     indoor: z.boolean().optional().describe("WORKOUT only"),
   }).describe("Only the fields to change"),
   dry_run: z.boolean().optional().describe("Default TRUE: only show the change, write nothing. Pass false to really write"),
@@ -119,6 +133,27 @@ function textField(v: string | undefined, label: string, max: number, required =
   return t;
 }
 
+// Steps (data) -> the rendered block and the length in seconds. Every problem is a plain refusal.
+function stepsPart(steps: unknown, name: string, givenMinutes?: number): { block: string; seconds: number } {
+  let block: string, seconds: number;
+  try { const items = parseSteps(steps); block = renderSteps(items); seconds = totalSeconds(items); } catch (e) {
+    throw new WriteRefused(`Refused: "${name}": ${(e as Error).message}. Nothing was written.`);
+  }
+  if (seconds < PLAN_MIN_SECS) throw new WriteRefused(`Refused: "${name}": the steps add up to under ${PLAN_MIN_SECS / 60} minutes.`);
+  // moving_time comes from the steps. A length that was also given must roughly agree (within 10%), otherwise one of them is a mistake.
+  if (givenMinutes !== undefined && Math.abs(givenMinutes * 60 - seconds) > seconds * 0.1) {
+    throw new WriteRefused(`Refused: "${name}": duration_minutes (${givenMinutes}) disagrees with the steps (${Math.round(seconds / 60)} minutes). Leave duration_minutes out: the length is worked out from the steps.`);
+  }
+  return { block, seconds };
+}
+// The athlete's own words may not look like workout syntax (only the Worker writes that).
+function plainText(text: string | undefined, name: string): string | undefined {
+  const problem = freeTextProblem(text);
+  if (problem) throw new WriteRefused(`Refused: "${name}": ${problem}`);
+  return text;
+}
+const hasStepBlock = (description: unknown) => typeof description === "string" && splitDescription(description).block !== "";
+
 // "Is this date inside the current week?" The ONE place the week rule is applied.
 function requireInWeek(date: string, week: PlanWeek, what: string) {
   if (!validDate(date)) throw new WriteRefused(`Refused: ${what} must be a real date written YYYY-MM-DD.`);
@@ -131,7 +166,7 @@ function requireInWeek(date: string, week: PlanWeek, what: string) {
 export function buildSession(s: SessionIn, week: PlanWeek): Record<string, unknown> {
   requireInWeek(s.date, week, "the date");
   const name = textField(s.name, "name", MAX_NAME, true)!;
-  const description = textField(s.description, "description", MAX_DESCRIPTION);
+  const text = plainText(textField(s.description, "description", MAX_DESCRIPTION), name);
   const day = dayOf(s.date);
   const key = planKey(week.label, day, slugify(s.slug?.trim() || name));
   const anchor = s.kind === "anchor";
@@ -139,13 +174,17 @@ export function buildSession(s: SessionIn, week: PlanWeek): Record<string, unkno
   if (!anchor && (s.duration_minutes !== undefined || s.indoor !== undefined)) {
     throw new WriteRefused(`Refused: the bonus session "${name}" is a note and carries no duration or indoor flag (put it in the description).`);
   }
+  if (s.steps !== undefined && !anchor) throw new WriteRefused(`Refused: the bonus session "${name}" is a note and cannot carry steps (only an anchor session, written as a WORKOUT, can).`);
+  const fromSteps = s.steps !== undefined ? stepsPart(s.steps, name, s.duration_minutes) : undefined;
+  const description = composeDescription(text, fromSteps?.block); // plain text, blank line, steps
+  const movingTime = fromSteps?.seconds ?? (anchor && s.duration_minutes !== undefined ? s.duration_minutes * 60 : undefined);
   return {
     category: anchor ? "WORKOUT" : "NOTE",
     start_date_local: `${s.date}T00:00:00`,
     name,
     ...(description ? { description } : {}),
     ...(s.type ? { type: s.type } : {}),
-    ...(anchor && s.duration_minutes !== undefined ? { moving_time: s.duration_minutes * 60 } : {}),
+    ...(movingTime !== undefined ? { moving_time: movingTime } : {}),
     ...(anchor && s.indoor !== undefined ? { indoor: s.indoor } : {}),
     external_id: key, // the key: identity is external_id + tag (never a uid, Intervals assigns its own)
     tags: [GMAN_TAG],
@@ -164,6 +203,15 @@ function unexpectedMoves(before: any, after: any, sent: Record<string, unknown>)
   }
   return out;
 }
+
+// Read-back: did Intervals turn the description into a structured workout? Only for sessions we sent with steps.
+function structuredReport(sent: { key: string; event: any }[]) {
+  const sessions = sent.map(({ key, event }) => ({ key, structured: isStructured(event?.workout_doc) }));
+  const failed = sessions.filter((x) => !x.structured).map((x) => x.key);
+  return { sessions, all: failed.length === 0, failed };
+}
+const NOT_STRUCTURED = (keys: string[]) =>
+  `WARNING: ${keys.join(", ")} was sent with steps but intervals.icu did NOT turn it into a structured workout, so it will not reach Zwift or Garmin. Tell the athlete.`;
 
 const pushErrorsOf = (events: any[]) =>
   events.filter((e) => Array.isArray(e?.push_errors) && e.push_errors.length > 0).map((e) => ({ key: e.external_id, push_errors: e.push_errors }));
@@ -232,6 +280,8 @@ export async function writeWeekPlanTool(
     updates.push({ key, id: have.id as number, body: merged, changes, previous_version: keep(have) });
     previousList.push({ key, existed: true, id: have.id as number, version: keep(have) });
   }
+  // WORKOUTs without steps are calendar-only: they do not reach Zwift or Garmin (CONFIRMED live, 2 Dec 2026).
+  const calendarOnly = wanted.filter((b) => b.category === "WORKOUT" && !hasStepBlock(b.description)).map((b) => b.external_id as string);
   const left = owned.filter((e) => !keys.includes(e.external_id)).map((e) => ({ key: e.external_id, name: e.name, date: String(e.start_date_local).slice(0, 10) }));
   const isUpdate = owned.length > 0;
   const base = {
@@ -239,6 +289,7 @@ export async function writeWeekPlanTool(
     tier: "confirm", first_write_of_week: !isUpdate, is_update: isUpdate,
     will_create: creates.map((b) => ({ key: b.external_id, date: String(b.start_date_local).slice(0, 10), category: b.category, name: b.name, type: b.type, moving_time: b.moving_time, indoor: b.indoor, description: b.description })),
     will_update: updates.map(({ key, changes, previous_version }) => ({ key, changes, previous_version })), unchanged, left_untouched: left,
+    ...(calendarOnly.length ? { calendar_only: calendarOnly, calendar_only_note: "These WORKOUTs have no steps, so they are calendar-only and will NOT appear on Zwift or Garmin. Tell the athlete, or give them steps." } : {}),
     ...(left.length ? { note: "Sessions already planned this week but not in this request are left as they are. Use remove_planned_session to drop one." } : {}),
   };
   if (creates.length === 0 && updates.length === 0) {
@@ -295,10 +346,18 @@ export async function writeWeekPlanTool(
   }
   const push_errors = pushErrorsOf(list);
   const ids = afterWrite(result).keys;
+  // Which sessions went in with steps, and did the answer show a structured workout for each?
+  const sentWithSteps = [
+    ...creates.map((b, i) => ({ key: b.external_id as string, body: b, event: result.created[i] })),
+    ...updates.slice(0, result.updated.length).map((u, i) => ({ key: u.key, body: u.body, event: result.updated[i] })),
+  ].filter((x) => hasStepBlock(x.body.description));
+  const structured = sentWithSteps.length ? structuredReport(sentWithSteps) : undefined;
+  if (structured && !structured.all) warnings.push(NOT_STRUCTURED(structured.failed));
   return asResult({
     ...base, dry_run: false, undoable: true, event_ids: Object.entries(ids).map(([key, id]) => ({ key, id })),
+    ...(structured ? { structured: structured.all, sessions_structured: structured.sessions } : {}),
     ...(push_errors.length ? { push_errors } : {}), ...(warnings.length ? { warnings } : {}),
-    summary: `${line} (written, can be undone)`,
+    summary: `${line} (written, can be undone)${structured && !structured.all ? `. ${NOT_STRUCTURED(structured.failed)}` : ""}`,
   });
 }
 
@@ -307,7 +366,7 @@ export async function writeWeekPlanTool(
 // ---------------------------------------------------------------------------------------------
 export async function updatePlannedSessionTool(
   env: WriteEnv,
-  args: { key: string; changes: { date?: string; name?: string; description?: string; type?: (typeof PLAN_TYPES)[number]; duration_minutes?: number; indoor?: boolean }; dry_run?: boolean },
+  args: { key: string; changes: { date?: string; name?: string; description?: string; steps?: unknown; type?: (typeof PLAN_TYPES)[number]; duration_minutes?: number; indoor?: boolean }; dry_run?: boolean },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
@@ -319,11 +378,20 @@ export async function updatePlannedSessionTool(
   const isNote = existing.category === "NOTE";
   if (isNote && (c.duration_minutes !== undefined || c.indoor !== undefined)) throw new WriteRefused("Refused: a bonus session is a note and carries no duration or indoor flag.");
 
+  if (isNote && c.steps !== undefined) throw new WriteRefused("Refused: a bonus session is a note and cannot carry steps (only a WORKOUT can).");
   const want: Record<string, unknown> = {};
   if (c.name !== undefined) want.name = textField(c.name, "name", MAX_NAME, true);
-  if (c.description !== undefined) want.description = textField(c.description, "description", MAX_DESCRIPTION) ?? "";
+  const fromSteps = c.steps !== undefined ? stepsPart(c.steps, String(existing.name ?? key), c.duration_minutes) : undefined;
+  if (c.description !== undefined || fromSteps) {
+    // plain text (new, or the old one) + step block (new, or the old one kept as it is): changing the words never drops the steps
+    const old = splitDescription(typeof existing.description === "string" ? existing.description : undefined);
+    const text = c.description !== undefined ? plainText(textField(c.description, "description", MAX_DESCRIPTION), key) : old.text;
+    const keptBlock = old.block && !descriptionProblem(old.block, "WORKOUT") ? old.block : undefined;
+    want.description = composeDescription(text, isNote ? undefined : (fromSteps?.block ?? keptBlock)) ?? "";
+  }
   if (c.type !== undefined) want.type = c.type;
-  if (c.duration_minutes !== undefined) want.moving_time = c.duration_minutes * 60;
+  if (fromSteps) want.moving_time = fromSteps.seconds; // the steps decide the length
+  else if (c.duration_minutes !== undefined) want.moving_time = c.duration_minutes * 60;
   if (c.indoor !== undefined) want.indoor = c.indoor;
   const oldDate = String(existing.start_date_local).slice(0, 10);
   let newKey = key;
@@ -351,7 +419,8 @@ export async function updatePlannedSessionTool(
   const moved = c.date !== undefined && c.date !== oldDate;
   const shown = changes.filter((x) => !["start_date_local", "external_id"].includes(x.field)).map((x) => x.field);
   const line = `${moved ? `Moved ${key} to ${dayLabel(c.date!)}` : `Changed ${key}`}${shown.length ? `: ${shown.join(", ")}` : ""}`;
-  const answer = { ...base, after: keep(body), changes };
+  const calendarOnly = existing.category === "WORKOUT" && !hasStepBlock(body.description);
+  const answer = { ...base, after: keep(body), changes, ...(calendarOnly ? { calendar_only: true, calendar_only_note: "This WORKOUT has no steps, so it is calendar-only and will NOT appear on Zwift or Garmin. Tell the athlete, or give it steps." } : {}) };
   if (dryRun) return asResult({ ...answer, dry_run: true, undoable: true, request: describeRequest(req, path), summary: `${line} (dry run, nothing written)` });
 
   const entry: UndoEntry = {
@@ -366,10 +435,13 @@ export async function updatePlannedSessionTool(
   }
   const unexpected = unexpectedMoves(existing, saved, body);
   const push_errors = pushErrorsOf(saved ? [saved] : []);
+  const structured = hasStepBlock(body.description) ? structuredReport([{ key: newKey, event: saved }]) : undefined;
+  if (structured && !structured.all) warnings.push(NOT_STRUCTURED(structured.failed));
   return asResult({
     ...answer, dry_run: false, undoable: true, unexpected_changes: unexpected,
+    ...(structured ? { structured: structured.all } : {}),
     ...(push_errors.length ? { push_errors } : {}), ...(warnings.length ? { warnings } : {}),
-    summary: `${line} (written${unexpected.length ? `; CHECK: ${unexpected.length} unexpected change(s)` : ""}, can be undone)`,
+    summary: `${line} (written${unexpected.length ? `; CHECK: ${unexpected.length} unexpected change(s)` : ""}, can be undone)${structured && !structured.all ? `. ${NOT_STRUCTURED(structured.failed)}` : ""}`,
   });
 }
 
