@@ -19,6 +19,9 @@ import {
   aerobicInput,
   aerobicOutput,
   aerobicTool,
+  similarEffortsInput,
+  similarEffortsOutput,
+  similarEffortsTool,
   hrCurveInput,
   hrCurveOutput,
   hrCurveTool,
@@ -107,6 +110,16 @@ export class GManMCP extends McpAgent<Env> {
         annotations: readOnly,
       },
       (args) => hrCurveTool(this.env, args),
+    );
+    this.server.registerTool(
+      "find_similar_efforts",
+      {
+        description: toolDescriptions.find_similar_efforts,
+        inputSchema: similarEffortsInput,
+        outputSchema: similarEffortsOutput,
+        annotations: readOnly,
+      },
+      (args) => similarEffortsTool(this.env, args),
     );
     this.server.registerTool(
       "get_aerobic_efficiency",

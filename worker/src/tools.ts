@@ -14,6 +14,7 @@ import { DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_BACK, MAX_DAYS_AHEAD, MAX_DAYS_BACK, g
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
 import { DEFAULT_DURATIONS as HR_DEFAULT_DURATIONS, DEFAULT_WINDOWS as HR_DEFAULT_WINDOWS, HR_TYPES, MAX_DURATIONS as HR_MAX_DURATIONS, MAX_DURATION_SECS as HR_MAX_DURATION_SECS, MAX_WINDOWS as HR_MAX_WINDOWS, MAX_WINDOW_DAYS as HR_MAX_WINDOW_DAYS, getHrCurve } from "./hrcurve";
+import { DEFAULT_LIMIT as SIM_DEFAULT_LIMIT, DEFAULT_MAX_MINUTES, DEFAULT_MAX_PCT_FTP, DEFAULT_MIN_MINUTES, DEFAULT_MIN_PCT_FTP, MAX_LIMIT as SIM_MAX_LIMIT, MAX_MINUTES, MAX_PCT_FTP, MIN_MINUTES as SIM_MIN_MINUTES, MIN_PCT_FTP, SEARCH_TYPES, findSimilarEfforts } from "./intervalsearch";
 import { getActivityWindow } from "./window";
 import { BUCKET_WATTS, DEFAULT_WINDOW_DAYS, FLAT_BPM, MAX_WINDOW_DAYS as MAX_AEROBIC_DAYS, MIN_MINUTES, getAerobicEfficiency } from "./aerobic";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
@@ -442,6 +443,36 @@ export const hrCurveOutput = {
   hr_curve_unavailable: z.boolean().optional().describe("true = intervals.icu could not be read; say so, do not guess"),
 };
 
+export const similarEffortsInput = {
+  min_minutes: z.number().min(SIM_MIN_MINUTES).max(MAX_MINUTES).optional().describe(`Shortest interval in minutes (default ${DEFAULT_MIN_MINUTES}; ${SIM_MIN_MINUTES} to ${MAX_MINUTES})`),
+  max_minutes: z.number().min(SIM_MIN_MINUTES).max(MAX_MINUTES).optional().describe(`Longest interval in minutes (default ${DEFAULT_MAX_MINUTES}; must not be below min_minutes)`),
+  min_pct_ftp: z.number().min(MIN_PCT_FTP).max(MAX_PCT_FTP).optional().describe(`Lowest intensity as % of FTP (default ${DEFAULT_MIN_PCT_FTP}; ${MIN_PCT_FTP} to ${MAX_PCT_FTP})`),
+  max_pct_ftp: z.number().min(MIN_PCT_FTP).max(MAX_PCT_FTP).optional().describe(`Highest intensity as % of FTP (default ${DEFAULT_MAX_PCT_FTP}; must not be below min_pct_ftp)`),
+  type: z.enum(SEARCH_TYPES).optional().describe("What the intensity is measured in: AUTO, POWER, HR or PACE (default: intervals.icu decides)"),
+  min_reps: z.number().int().min(1).optional().describe("Only activities with at least this many matching intervals"),
+  max_reps: z.number().int().min(1).optional().describe("Only activities with at most this many matching intervals"),
+  limit: z.number().int().min(1).max(SIM_MAX_LIMIT).optional().describe(`Most activities to return (default ${SIM_DEFAULT_LIMIT}, max ${SIM_MAX_LIMIT})`),
+};
+export const similarEffortsOutput = {
+  as_of: AS_OF,
+  query: z.object({
+    min_minutes: z.number(), max_minutes: z.number(), min_pct_ftp: z.number(), max_pct_ftp: z.number(),
+    type: z.string().optional(), min_reps: z.number().optional(), max_reps: z.number().optional(), limit: z.number(),
+  }).describe("The search actually made, defaults filled in"),
+  efforts: z.array(z.object({
+    id: z.string(), date: z.string().optional().describe("Local date, YYYY-MM-DD"), name: z.string().optional(), type: z.string().optional(),
+    ftp: z.number().optional().describe("The FTP (watts) intervals.icu had on that day"),
+    intervals: z.array(z.object({
+      duration_secs: z.number().optional(), avg_watts: z.number().optional(), intensity_pct: z.number().optional(), avg_hr: z.number().optional(),
+    })).optional().describe("The matching interval(s), when intervals.icu returns them"),
+    probable_duplicate_of: z.string().optional().describe("Id of the activity this row probably copies (HealthFit etc.); only checked among these rows"),
+    duplicate_reason: z.string().optional(),
+  })).optional().describe("One row per matching activity, newest first. Omitted when interval_search_unavailable"),
+  intervals_not_returned: z.boolean().optional().describe("true = intervals.icu gave activities without their intervals; use get_activity (include_intervals / best_efforts) on the one you want"),
+  attempts: z.array(z.object({ query: z.string(), status: z.union([z.number(), z.string()]) })).optional().describe("Only when the request failed: the query and HTTP status, for diagnosing"),
+  interval_search_unavailable: z.boolean().optional().describe("true = intervals.icu could not be searched; say so, do not guess"),
+};
+
 export const aerobicInput = {
   window_days: z.number().int().min(1).max(MAX_AEROBIC_DAYS).optional()
     .describe(`Length of each window in days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}). The last N days are compared with the N days before them`),
@@ -536,6 +567,13 @@ export const toolDescriptions = {
     "ROUGH GUIDE ONLY, not a rule: best 20-minute HR x about 0.95 is near LTHR (a hard solo effort is needed for it to mean anything). " +
     "A duration with no data is left out of bests. `hr_curve_unavailable: true` means intervals.icu could not be read: say so rather than guessing. " +
     "Read-only, one request, cached for 1 hour. For power use get_power_curve. " + GLOSSARY,
+  find_similar_efforts:
+    `Find every activity with an interval of a given length and intensity, to compare like-for-like efforts over time (newest first). Defaults: ${DEFAULT_MIN_MINUTES} to ${DEFAULT_MAX_MINUTES} minutes at ${DEFAULT_MIN_PCT_FTP} to ${DEFAULT_MAX_PCT_FTP}% of FTP, i.e. roughly 20-minute threshold efforts such as FTP tests and long climbs (The Grade, Spiral Summit). ` +
+    `Inputs: min_minutes/max_minutes (${SIM_MIN_MINUTES} to ${MAX_MINUTES}), min_pct_ftp/max_pct_ftp (${MIN_PCT_FTP} to ${MAX_PCT_FTP}), optional type (AUTO, POWER, HR, PACE), min_reps/max_reps, limit (default ${SIM_DEFAULT_LIMIT}, max ${SIM_MAX_LIMIT}). ` +
+    "Each row in `efforts` is an activity: id, date, name, type, ftp (the FTP on that day) and, when intervals.icu returns them, `intervals` (duration_secs, avg_watts, intensity_pct, avg_hr). " +
+    "`intervals_not_returned: true` means only the activities came back: use get_activity with include_intervals or best_efforts on the one you want. " +
+    "`probable_duplicate_of` marks a row that probably copies another row (HealthFit etc.); it is only checked among the rows returned, so a copy may go unmarked. " +
+    "`interval_search_unavailable: true` means intervals.icu could not be searched: say so rather than guessing. Read-only, one request, cached for 1 hour. " + GLOSSARY,
   get_aerobic_efficiency:
     `Is the athlete's aerobic fitness improving? Compares HEART RATE at the same POWER over the last window_days days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}, Europe/London dates) with the window_days days before that, for the power buckets ${BUCKET_WATTS.join(", ")} W. ` +
     "A LOWER heart rate at the same power means fitter. Each bucket has `current` and `previous` ({bpm, minutes of data behind it}); a bucket with under " + MIN_MINUTES + " minutes in a window is ignored (that side is left out, so there is no change). " +
@@ -627,7 +665,7 @@ export const toolDescriptions = {
 };
 
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.
-const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks", "events"]);
+const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks", "events", "efforts"]);
 
 // Wrap a result as an MCP tool response: structured data plus the same JSON as text.
 // Adds as_of (local time) and strips empty fields with the one shared helper (clean.ts).
@@ -799,6 +837,20 @@ export async function hrCurveTool(
 ) {
   try {
     return ok(env, now, await getHrCurve(env, args, now, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function similarEffortsTool(
+  env: IntervalsEnv,
+  args: Parameters<typeof findSimilarEfforts>[1],
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof findSimilarEfforts>[3],
+) {
+  try {
+    return ok(env, now, await findSimilarEfforts(env, args, fetchFn, cache));
   } catch (err) {
     return fail(err);
   }
