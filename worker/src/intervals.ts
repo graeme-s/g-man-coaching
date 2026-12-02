@@ -14,12 +14,38 @@ export interface IntervalsEnv {
 // confirmed against real data; change the order or names here if the HRV tile is empty.)
 export const HRV_FIELDS = ["hrv", "hrv4TrainingHRV", "hrvSDNN"] as const;
 
-// Thrown when intervals.icu answers with an error status (401, 500...). Carries only the
-// status code: never the URL, API key or auth header.
+// Thrown when intervals.icu answers with an error status (401, 500...). Carries the status code and, when intervals.icu
+// explained itself, a short cleaned-up `detail` (its error text). NEVER the URL, API key or auth header.
 export class IntervalsError extends Error {
-  constructor(public status: number) {
+  constructor(public status: number, public detail?: string) {
     super(`intervals.icu returned ${status}`);
   }
+  // "status 422" or "status 422: <detail>": the text the tools put inside their "intervals.icu refused ..." sentences.
+  get statusText(): string {
+    return this.detail ? `status ${this.status}: ${this.detail}` : `status ${this.status}`;
+  }
+}
+
+export const MAX_ERROR_DETAIL = 300;
+
+// Make an error body safe and short to show: HTML tags, control characters and newlines removed, whitespace collapsed,
+// the first 300 characters kept, and the API key (and the Basic auth value built from it) blanked out if it ever appears.
+export function cleanErrorDetail(raw: string, secrets: string[] = []): string | undefined {
+  let t = raw;
+  for (const s of secrets) if (s) t = t.split(s).join("[removed]");
+  t = t.replace(/<[^>]*>/g, " ").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  return t === "" ? undefined : t.slice(0, MAX_ERROR_DETAIL);
+}
+
+// Build the IntervalsError for a failed response, reading its body (never throws: a body that can't be read gives no detail).
+export async function errorFromResponse(res: Response, env: IntervalsEnv): Promise<IntervalsError> {
+  let detail: string | undefined;
+  try {
+    const key = env.INTERVALS_API_KEY;
+    const secrets = key ? [key, btoa("API_KEY:" + key)] : [];
+    detail = cleanErrorDetail(await res.text(), secrets);
+  } catch { /* no readable body */ }
+  return new IntervalsError(res.status, detail);
 }
 
 // The fetch function type, so tests can pass in a fake instead of calling the network.
@@ -45,7 +71,7 @@ export async function intervalsGet(
   const res = await fetchFn(`${BASE}/athlete/${env.INTERVALS_ATHLETE_ID}/${path}`, {
     headers: authHeaders(env),
   });
-  if (!res.ok) throw new IntervalsError(res.status);
+  if (!res.ok) throw await errorFromResponse(res, env);
   return res.json();
 }
 
@@ -57,7 +83,7 @@ export async function intervalsGetRoot(
   fetchFn: FetchFn = (input, init) => fetch(input, init),
 ): Promise<any> {
   const res = await fetchFn(`${BASE}/${path}`, { headers: authHeaders(env) });
-  if (!res.ok) throw new IntervalsError(res.status);
+  if (!res.ok) throw await errorFromResponse(res, env);
   return res.json();
 }
 

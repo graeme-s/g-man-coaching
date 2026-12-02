@@ -23,6 +23,12 @@
 // ASSUMPTIONS TABLE (names from the OpenAPI Event / EventEx schemas)
 //   - CONFIRMED (live, 2 Dec 2026): Intervals replaces a non-UUID uid with its own UUID; external_id and tags are kept; a
 //     single-day event gets end_date_local = start + 1 day. (So undo's drift check ignores end_date_local.)
+//   - CONFIRMED (live, 2 Dec 2026): end_date_local is EXCLUSIVE. A NOTE sent with start 2026-09-18 and end_date_local
+//     2026-09-20T00:00:00 was stored exactly so (and shows as covering 18 and 19 Sep only). So the tool's end_date is the athlete's
+//     LAST day, inclusive, and we send end_date + 1 day. A single day is sent with NO end_date_local (Intervals stores start + 1).
+//     If a stored single-day entry has a longer span (it was multi-day before), we send start + 1 to shrink it.
+//   - UNCONFIRMED: race events need a type (HTTP 422 seen live on all four race adds, reason not captured; intervals.icu's error text is
+//     now kept in the refusal message). The tool therefore requires `type` (Event.type, a sport such as Ride or VirtualRide) for races.
 //   - CONFIRMED (live, 2 Dec 2026): an identical repeat add_calendar_event used to PUT an unchanged event and log a useless undo entry.
 //     Now only the fields WE send are compared with the stored event (diffFields; Intervals' extras such as id, uid and
 //     end_date_local on a single day are ignored). Nothing differs -> no_change: true, NO request, NO undo entry, also on a dry run.
@@ -38,18 +44,23 @@ import { z } from "zod";
 import { IntervalsError, intervalsGet, shiftDate, type FetchFn } from "./intervals";
 import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, clearCalendarCache, slugify } from "./calendar";
 import {
-  CALENDAR_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, isGmanOwned, logThenWrite, undoLogOf,
+  CALENDAR_SPORT_TYPES, CALENDAR_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, isGmanOwned, logThenWrite, undoLogOf,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_NAME = 100;
 const MAX_DESCRIPTION = 1000;
+const RACE_CATEGORY_NAMES: readonly string[] = ["RACE_A", "RACE_B", "RACE_C"];
+
+// Add one day (YYYY-MM-DD in, YYYY-MM-DDT00:00:00 out): the exclusive end that intervals.icu wants for an inclusive last day.
+const exclusiveEnd = (lastDay: string) => `${shiftDate(lastDay, 1)}T00:00:00`;
 
 export const calendarEventInput = {
   category: z.enum(CALENDAR_CATEGORIES).describe("SICK, INJURED, HOLIDAY, NOTE, or RACE_A / RACE_B / RACE_C. Nothing else is accepted (never WORKOUT or PLAN)"),
   start_date: z.string().describe("First day, YYYY-MM-DD (the athlete's local date)"),
-  end_date: z.string().optional().describe("Last day, YYYY-MM-DD, for entries that span days (illness, holiday). Omit for a single day"),
+  end_date: z.string().optional().describe("The LAST day, INCLUSIVE, YYYY-MM-DD, for entries that span days (illness, holiday): \"18 to 20 Sep\" is start_date 2026-09-18, end_date 2026-09-20. The tool converts it for intervals.icu, whose own end_date_local is exclusive. Omit for a single day"),
+  type: z.enum(CALENDAR_SPORT_TYPES).optional().describe("Sport type. REQUIRED for races (RACE_A/B/C): Zwift Racing League -> VirtualRide, an Audax or sportive -> Ride, a gravel race -> GravelRide, a running race -> Run. Optional for SICK, INJURED, HOLIDAY and NOTE"),
   name: z.string().describe("Short title, e.g. \"Flu\" or \"Club TT\" (max 100 characters)"),
   description: z.string().optional().describe("Optional longer text (max 1000 characters)"),
   dry_run: z.boolean().optional().describe("Default TRUE: only show what would be added, write nothing. Pass false to really write"),
@@ -117,7 +128,7 @@ const asId = (v: unknown): number | undefined => (typeof v === "number" && Numbe
 
 export async function addCalendarEventTool(
   env: WriteEnv,
-  args: { category: (typeof CALENDAR_CATEGORIES)[number]; start_date: string; end_date?: string; name: string; description?: string; dry_run?: boolean },
+  args: { category: (typeof CALENDAR_CATEGORIES)[number]; start_date: string; end_date?: string; name: string; description?: string; type?: (typeof CALENDAR_SPORT_TYPES)[number]; dry_run?: boolean },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
@@ -134,13 +145,23 @@ export async function addCalendarEventTool(
   const description = args.description?.trim();
   if (description && description.length > MAX_DESCRIPTION) throw new WriteRefused(`Refused: description is longer than ${MAX_DESCRIPTION} characters.`);
 
+  if (args.type !== undefined && !(CALENDAR_SPORT_TYPES as readonly string[]).includes(args.type)) {
+    throw new WriteRefused(`Refused: type must be one of ${CALENDAR_SPORT_TYPES.join(", ")}. Nothing was written.`);
+  }
+  // A race without a sport type was rejected by intervals.icu (HTTP 422, seen live). Refuse BEFORE any request.
+  if (RACE_CATEGORY_NAMES.includes(args.category) && args.type === undefined) {
+    throw new WriteRefused(`Refused: a race needs a sport type (${CALENDAR_SPORT_TYPES.join(", ")}), e.g. Zwift Racing League -> VirtualRide, an Audax or sportive -> Ride. Ask the athlete if it is not clear. Nothing was written.`);
+  }
+
   const key = calendarKey(args.category, args.start_date, name);
+  const multiDay = !!args.end_date && args.end_date > args.start_date;
   const fresh = {
     category: args.category,
     start_date_local: `${args.start_date}T00:00:00`,
-    ...(args.end_date && args.end_date !== args.start_date ? { end_date_local: `${args.end_date}T00:00:00` } : {}),
+    ...(multiDay ? { end_date_local: exclusiveEnd(args.end_date!) } : {}),
     name,
     ...(description ? { description } : {}),
+    ...(args.type ? { type: args.type } : {}),
     external_id: key,
   };
   // The guard first (group switch, field and value rules), BEFORE any look-up, so a switched-off group costs no request at all.
@@ -157,8 +178,12 @@ export async function addCalendarEventTool(
   }
   if (existing && asId(existing.id) === undefined) throw new WriteRefused("Refused: the existing event has no numeric id, so it cannot be updated.");
 
+  // A single day sends no end (Intervals stores start + 1). But if the stored entry spans more than that, send start + 1 so it shrinks.
+  const singleDayEnd = exclusiveEnd(args.start_date);
+  const shrink = !multiDay && typeof existing?.end_date_local === "string" && existing.end_date_local.slice(0, 19) !== singleDayEnd;
   const body: Record<string, unknown> = {
     ...fresh,
+    ...(shrink ? { end_date_local: singleDayEnd } : {}),
     // keep tags the athlete added by hand on an update, and make sure ours is there
     tags: [...new Set([...(Array.isArray(existing?.tags) ? existing.tags : []), GMAN_TAG])],
   };
@@ -167,7 +192,8 @@ export async function addCalendarEventTool(
     : { method: "POST", path: `athlete/${env.INTERVALS_ATHLETE_ID}/events`, query: { upsertOnUid: false }, body };
   const { path } = checkWrite(env, req); // the same checks a real write must pass (also proves the group is on)
 
-  const span = body.end_date_local ? `${args.start_date} to ${args.end_date}` : args.start_date;
+  // The summary shows the athlete's inclusive range (the last day), not Intervals' exclusive end.
+  const span = multiDay ? `${args.start_date} to ${args.end_date}` : args.start_date;
   const line = `${existing ? "Updated" : "Added"} ${args.category} ${span}: ${name}`;
   const base = { event: body, key, replaces_existing: !!existing, ...(existing ? { event_id: existing.id, previous_version: keepFields(existing) } : {}) };
 
@@ -233,7 +259,8 @@ export async function undoCalendarEvent(
   if (!isGmanOwned(current)) {
     throw new WriteRefused(`Refused: the event ${key} is not tagged ${GMAN_TAG} (or has no ${GMAN_PREFIX} external_id), so it is not ours to change.`);
   }
-  const drifted = ["name", "description", "category"].filter((f) => (current[f] ?? undefined) !== (entry.new[f] ?? undefined));
+  // `type` is compared only when we sent one (Intervals may fill in a type by itself on entries we sent none for).
+  const drifted = ["name", "description", "category", ...(entry.new.type !== undefined ? ["type"] : [])].filter((f) => (current[f] ?? undefined) !== (entry.new[f] ?? undefined));
   if (drifted.length > 0) {
     throw new WriteRefused(`Refused: the calendar entry was changed again since (${drifted.join(", ")}), so undo would overwrite that. Fix it by hand in intervals.icu.`);
   }

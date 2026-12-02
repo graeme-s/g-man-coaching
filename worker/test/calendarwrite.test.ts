@@ -67,7 +67,7 @@ describe("add_calendar_event", () => {
       const out = (await addCalendarEventTool(env, { ...sick, dry_run }, api.fetchFn, NOW)).structuredContent as any;
       expect(out.dry_run).toBe(true);
       expect(out.event).toEqual({
-        category: "SICK", start_date_local: "2026-11-02T00:00:00", end_date_local: "2026-11-06T00:00:00", name: "Flu",
+        category: "SICK", start_date_local: "2026-11-02T00:00:00", end_date_local: "2026-11-07T00:00:00", name: "Flu",
         external_id: "gman-sick-2026-11-02-flu", tags: ["g-man"],
       });
       expect(out.key).toBe("gman-sick-2026-11-02-flu");
@@ -236,7 +236,7 @@ describe("the guard itself (allowlist, ownership fields, bans)", () => {
   it("accepts a good body", () => { expect(() => checkWrite(env, post(good()))).not.toThrow(); });
 
   it("throws on any extra field", () => {
-    for (const field of ["color", "icu_training_load", "workout_doc", "file_contents", "type", "id", "hide_from_athlete"]) {
+    for (const field of ["color", "icu_training_load", "workout_doc", "file_contents", "id", "hide_from_athlete"]) {
       expect(() => checkWrite(env, post({ ...good(), [field]: 1 }))).toThrow(/not allowed/);
     }
   });
@@ -466,5 +466,188 @@ describe("get_calendar identity fields", () => {
     const api = fakeCalendar([LIVE_TEST_NOTE]);
     const r: any = await getCalendar(env, {}, NOW, (u: string) => api.fetchFn(u), null);
     expect(r.events[0]).toMatchObject({ key: "gman-note-2026-12-05-test", external_id: "gman-note-2026-12-05-test", uid: LIVE_TEST_NOTE.uid, gman_owned: true });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 2 Dec 2026 live findings: race type, intervals.icu's error text, and the inclusive end date.
+// ---------------------------------------------------------------------------------------------
+const LIVE_BIKEPACKING = {
+  id: 163393051, external_id: "gman-note-2026-09-18-bikepacking-trip-3-days", category: "NOTE",
+  start_date_local: "2026-09-18T00:00:00", end_date_local: "2026-09-20T00:00:00", name: "Bikepacking trip (3 days)", tags: ["g-man"],
+};
+const zrl = { category: "RACE_B" as const, start_date: "2026-12-08", name: "ZRL race" };
+
+describe("race sport type", () => {
+  it("a race without a type is refused BEFORE any request, in a dry run and a real run", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar();
+    for (const dry_run of [true, false]) {
+      await expect(addCalendarEventTool(env, { ...zrl, dry_run }, api.fetchFn, NOW)).rejects.toThrow(/a race needs a sport type.*VirtualRide/);
+    }
+    expect(api.calls).toEqual([]);
+    expect(kv.puts).toBe(0);
+  });
+
+  it("a race with a type sends type in the body (RACE_A, B and C alike)", async () => {
+    const env = mkEnv("calendar"), api = fakeCalendar();
+    for (const category of ["RACE_A", "RACE_B", "RACE_C"] as const) {
+      await addCalendarEventTool(env, { category, start_date: "2026-12-08", name: `ZRL ${category}`, type: "VirtualRide", dry_run: false }, api.fetchFn, NOW);
+    }
+    expect(api.writes()).toHaveLength(3);
+    expect(api.writes()[0].body).toEqual({
+      category: "RACE_A", start_date_local: "2026-12-08T00:00:00", name: "ZRL RACE_A", type: "VirtualRide",
+      external_id: "gman-racea-2026-12-08-zrl-race-a", tags: ["g-man"],
+    });
+  });
+
+  it("type is optional for a NOTE and is sent when given; a repeat with the same type is no_change, a different type is a PUT", async () => {
+    const env = mkEnv("calendar"), api = fakeCalendar();
+    const note = { category: "NOTE" as const, start_date: "2026-12-05", name: "ride out", type: "Ride" as const, dry_run: false };
+    await addCalendarEventTool(env, note, api.fetchFn, NOW);
+    expect(api.writes()[0].body.type).toBe("Ride");
+    expect(((await addCalendarEventTool(env, note, api.fetchFn, NOW)).structuredContent as any).no_change).toBe(true);
+    await addCalendarEventTool(env, { ...note, type: "Run" }, api.fetchFn, NOW);
+    expect(api.writes().map((w) => w.method)).toEqual(["POST", "PUT"]);
+    expect(api.writes()[1].body.type).toBe("Run");
+  });
+
+  it("the guard accepts a type from the list and rejects anything else (create and update)", () => {
+    const env = mkEnv("calendar");
+    const body = (type: unknown) => ({ category: "RACE_A", start_date_local: "2026-12-08T00:00:00", name: "x", external_id: "gman-racea-2026-12-08-x", tags: ["g-man"], type });
+    for (const t of ["Ride", "VirtualRide", "GravelRide", "MountainBikeRide", "Run", "VirtualRun", "TrailRun"]) {
+      expect(() => checkWrite(env, { method: "POST", path: "athlete/i0/events", query: { upsertOnUid: false }, body: body(t) })).not.toThrow();
+    }
+    for (const t of ["Swim", "ride", 5, null, ""]) {
+      expect(() => checkWrite(env, { method: "POST", path: "athlete/i0/events", query: { upsertOnUid: false }, body: body(t) })).toThrow(/type must be one of/);
+      expect(() => checkWrite(env, { method: "PUT", path: "athlete/i0/events/9", body: body(t), group: "calendar" })).toThrow(/type must be one of/);
+    }
+  });
+
+  it("undo of an update keeps type in the previous version and restores it; hand-changed type blocks the undo", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar();
+    const race = { ...zrl, type: "VirtualRide" as const, dry_run: false };
+    await addCalendarEventTool(env, race, api.fetchFn, NOW);
+    await addCalendarEventTool(env, { ...race, type: "Ride" }, api.fetchFn, NOW);
+    const entry = JSON.parse([...kv.store.values()][1]);
+    expect(entry.previous.type).toBe("VirtualRide");
+    api.events[0].type = "Run"; // the athlete changed it by hand
+    await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/type/);
+    api.events[0].type = "Ride";
+    await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW);
+    expect(api.events[0].type).toBe("VirtualRide");
+  });
+});
+
+describe("intervals.icu's error text", () => {
+  const refusing = (status: number, text: string) => async (url: string, init?: RequestInit) =>
+    (init?.method ?? "GET") === "GET" ? new Response("[]") : new Response(text, { status });
+
+  it("a 422 with a body is shown in the refusal, the log entry is removed, and no key or auth header appears", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv);
+    const body = '<html><body><h1>Unprocessable</h1>\n\n  Sport type is required\tfor races  secret-key  ' + btoa("API_KEY:secret-key") + "</body></html>";
+    let message = "";
+    try {
+      await addCalendarEventTool(env, { ...zrl, type: "VirtualRide", dry_run: false }, refusing(422, body), NOW);
+    } catch (e: any) { message = e.message; }
+    expect(message).toMatch(/^intervals\.icu refused the calendar entry \(status 422: Unprocessable Sport type is required for races/);
+    expect(message).toMatch(/; nothing was changed$/);
+    expect(message).not.toMatch(/secret-key|Basic |Authorization|<|\n/);
+    expect(message).not.toContain(btoa("API_KEY:secret-key"));
+    expect(kv.store.size).toBe(0);
+  });
+
+  it("keeps only the first 300 characters, and a body-less error gives the old message", async () => {
+    const env = mkEnv("calendar");
+    await expect(addCalendarEventTool(env, { ...zrl, type: "Ride", dry_run: false }, refusing(422, "x".repeat(2000)), NOW))
+      .rejects.toThrow(new RegExp(`\\(status 422: x{300}\\); nothing was changed$`));
+    await expect(addCalendarEventTool(env, { ...zrl, type: "Ride", dry_run: false }, refusing(500, ""), NOW))
+      .rejects.toThrow(/\(status 500\); nothing was changed$/);
+  });
+
+  it("IntervalsError from a failed GET carries the detail too, and never the key", async () => {
+    const { intervalsGet } = await import("../src/intervals");
+    const err: any = await intervalsGet(mkEnv("calendar"), "events", async () => new Response("<b>bad</b> range secret-key", { status: 400 })).catch((e) => e);
+    expect(err).toBeInstanceOf(IntervalsError);
+    expect(err.detail).toBe("bad range [removed]");
+    expect(JSON.stringify(err) + err.message).not.toContain("secret-key");
+  });
+});
+
+describe("inclusive end date (intervals.icu's end_date_local is exclusive)", () => {
+  it("a multi-day entry sends end + 1 day; the summary shows the inclusive range", async () => {
+    const env = mkEnv("calendar"), api = fakeCalendar();
+    const note = { category: "NOTE" as const, start_date: "2026-09-18", end_date: "2026-09-20", name: "Bikepacking trip (3 days)" };
+    const dry = (await addCalendarEventTool(env, note, api.fetchFn, NOW)).structuredContent as any;
+    expect(dry.event.end_date_local).toBe("2026-09-21T00:00:00");
+    expect(dry.summary).toBe("Added NOTE 2026-09-18 to 2026-09-20: Bikepacking trip (3 days) (dry run, nothing written)");
+    const real = (await addCalendarEventTool(env, { ...note, dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(api.writes()[0].body.end_date_local).toBe("2026-09-21T00:00:00");
+    expect(real.summary).toBe("Added NOTE 2026-09-18 to 2026-09-20: Bikepacking trip (3 days) (written, can be undone)");
+  });
+
+  it("a month end rolls over correctly", async () => {
+    const env = mkEnv("calendar"), api = fakeCalendar();
+    await addCalendarEventTool(env, { category: "HOLIDAY", start_date: "2026-12-28", end_date: "2026-12-31", name: "Away", dry_run: false }, api.fetchFn, NOW);
+    expect(api.writes()[0].body.end_date_local).toBe("2027-01-01T00:00:00");
+  });
+
+  it("repeating a multi-day request is no_change; a single-day repeat is no_change (with or without end_date = start_date)", async () => {
+    const env = mkEnv("calendar"), api = fakeCalendar();
+    const multi = { ...sick, dry_run: false };
+    await addCalendarEventTool(env, multi, api.fetchFn, NOW);
+    expect(((await addCalendarEventTool(env, multi, api.fetchFn, NOW)).structuredContent as any).no_change).toBe(true);
+    const one = { category: "NOTE" as const, start_date: "2026-12-05", name: "test", dry_run: false };
+    await addCalendarEventTool(env, one, api.fetchFn, NOW);
+    expect(api.writes()[0].body.end_date_local).toBe("2026-11-07T00:00:00");
+    expect(api.writes()[1].body.end_date_local).toBeUndefined(); // single day: nothing sent, Intervals stores start + 1
+    for (const end_date of [undefined, "2026-12-05"]) {
+      expect(((await addCalendarEventTool(env, { ...one, end_date }, api.fetchFn, NOW)).structuredContent as any).no_change).toBe(true);
+    }
+    expect(api.writes()).toHaveLength(2);
+  });
+
+  it("shrinking a stored multi-day entry to a single day sends start + 1", async () => {
+    const env = mkEnv("calendar"), api = fakeCalendar();
+    await addCalendarEventTool(env, { category: "NOTE", start_date: "2026-12-05", end_date: "2026-12-08", name: "test", dry_run: false }, api.fetchFn, NOW);
+    await addCalendarEventTool(env, { category: "NOTE", start_date: "2026-12-05", name: "test", dry_run: false }, api.fetchFn, NOW);
+    expect(api.writes()[1]).toMatchObject({ method: "PUT" });
+    expect(api.writes()[1].body.end_date_local).toBe("2026-12-06T00:00:00");
+  });
+
+  it("THE LIVE BIKEPACKING FIX: the stored 18-20 Sep event is found by key and PUT to end 2026-09-21, not no_change and not a POST; undo restores it", async () => {
+    const kv = fakeKv(), env = mkEnv("calendar", kv), api = fakeCalendar([LIVE_BIKEPACKING]);
+    const req = { category: "NOTE" as const, start_date: "2026-09-18", end_date: "2026-09-20", name: "Bikepacking trip (3 days)" };
+    const dry = (await addCalendarEventTool(env, req, api.fetchFn, NOW)).structuredContent as any;
+    expect(dry.no_change).toBeUndefined();
+    expect(dry.replaces_existing).toBe(true);
+    expect(dry.request).toMatchObject({ method: "PUT", path: "/api/v1/athlete/i0/events/163393051" });
+    await addCalendarEventTool(env, { ...req, dry_run: false }, api.fetchFn, NOW);
+    expect(api.writes()).toHaveLength(1);
+    expect(api.writes()[0]).toMatchObject({ method: "PUT", url: "https://intervals.icu/api/v1/athlete/i0/events/163393051" });
+    expect(api.writes()[0].body.end_date_local).toBe("2026-09-21T00:00:00");
+    expect(api.events[0].end_date_local).toBe("2026-09-21T00:00:00");
+    // and asking again now changes nothing
+    expect(((await addCalendarEventTool(env, { ...req, dry_run: false }, api.fetchFn, NOW)).structuredContent as any).no_change).toBe(true);
+    // undo puts the old (short) end back
+    await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW);
+    expect(api.events[0].end_date_local).toBe("2026-09-20T00:00:00");
+  });
+});
+
+describe("get_calendar last_day", () => {
+  it("is end_date_local minus one day, and absent when there is no end_date_local", async () => {
+    const env = mkEnv("calendar");
+    const api = fakeCalendar([
+      { ...LIVE_BIKEPACKING, start_date_local: "2026-12-10T00:00:00", end_date_local: "2026-12-13T00:00:00" },
+      { id: 2, category: "NOTE", start_date_local: "2026-12-11T00:00:00", name: "no end", tags: [] },
+      { id: 3, category: "NOTE", start_date_local: "2026-12-12T00:00:00", end_date_local: "2026-12-13T00:00:00", name: "single", tags: [] },
+      { id: 4, category: "HOLIDAY", start_date_local: "2026-12-30T00:00:00", end_date_local: "2027-01-01T00:00:00", name: "year end", tags: [] },
+    ]);
+    const r: any = await getCalendar(env, { days_ahead: 60 }, NOW, (u: string) => api.fetchFn(u), null);
+    const byId = (id: number) => r.events.find((e: any) => e.id === id);
+    expect(byId(163393051)).toMatchObject({ end_date_local: "2026-12-13T00:00:00", last_day: "2026-12-12" });
+    expect(byId(2).last_day).toBeUndefined();
+    expect(byId(3).last_day).toBe("2026-12-12");
+    expect(byId(4).last_day).toBe("2026-12-31");
   });
 });

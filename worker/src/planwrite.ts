@@ -268,7 +268,7 @@ export async function writeWeekPlanTool(
     for (const [i, u] of updates.entries()) {
       try { out.updated.push(await guardedWrite(env, requests[(creates.length ? 1 : 0) + i], fetchFn)); done++; } catch (err) {
         if (done === 0) throw err;
-        out.failed = `${u.key}${err instanceof IntervalsError ? ` (status ${err.status})` : ""}`;
+        out.failed = `${u.key}${err instanceof IntervalsError ? ` (${err.statusText})` : ""}`;
         break;
       }
     }

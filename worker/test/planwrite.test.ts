@@ -246,7 +246,7 @@ describe("write_week_plan: real write, our own upsert, update, ownership", () =>
     expect(noKv.writes()).toHaveLength(0);
     const kv = fakeKv();
     const refused = fakeCalendar([], { failBulk: 422 });
-    await expect(writeWeekPlanTool(mkEnv("plan", kv), { sessions: [ftpTest], dry_run: false }, refused.fetchFn, NOW)).rejects.toThrow(/status 422\); nothing was changed/);
+    await expect(writeWeekPlanTool(mkEnv("plan", kv), { sessions: [ftpTest], dry_run: false }, refused.fetchFn, NOW)).rejects.toThrow(/status 422: no\); nothing was changed/);
     expect(kv.store.size).toBe(0); // the undo record was removed again
   });
 
@@ -256,7 +256,7 @@ describe("write_week_plan: real write, our own upsert, update, ownership", () =>
     const r: any = (await writeWeekPlanTool(env, {
       sessions: [{ ...ftpTest, duration_minutes: 90 }, { ...longRide, duration_minutes: 240 }, bonus], dry_run: false,
     }, cal.fetchFn, NOW)).structuredContent;
-    expect(r.warnings.join()).toMatch(/refused the change to gman-2026W49-sun-long-ride \(status 422\)/);
+    expect(r.warnings.join()).toMatch(/refused the change to gman-2026W49-sun-long-ride \(status 422: no\)/);
     expect(kv.store.size).toBe(1);
     expect(cal.events.map((e) => e.moving_time ?? null)).toEqual([5400, 7200, null]);
     const dry: any = (await undoLastWriteTool(env, {}, cal.fetchFn, NOW)).structuredContent;

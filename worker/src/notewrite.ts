@@ -98,7 +98,7 @@ export async function addActivityNoteTool(
     saved = await guardedWrite(env, req, fetchFn);
   } catch (err) {
     await dropUndo(env, key);
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the note (status ${err.status}); nothing was written and it was not retried.`);
+    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the note (${err.statusText}); nothing was written and it was not retried.`);
     throw err;
   }
   return asResult({ ...base, dry_run: false, message_id: saved?.id, warning, summary: `Note added to ${args.activity_id}. It cannot be undone; correct a mistake with a follow-up note.` });
@@ -174,7 +174,7 @@ export async function setActivityFeedbackTool(
   } catch (err) {
     await dropUndo(env, key);
     if (err instanceof IntervalsError) {
-      throw new Error(`intervals.icu refused the update (status ${err.status}); nothing was changed and it was not retried.`);
+      throw new Error(`intervals.icu refused the update (${err.statusText}); nothing was changed and it was not retried.`);
     }
     throw err;
   }
@@ -246,7 +246,7 @@ export async function undoActivityFeedback(env: WriteEnv, entry: UndoEntry, dryR
     await guardedWrite(env, req, fetchFn);
   } catch (err) {
     await dropUndo(env, key);
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the undo (status ${err.status}); nothing was changed and it was not retried.`);
+    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the undo (${err.statusText}); nothing was changed and it was not retried.`);
     throw err;
   }
   return { markUndone: true, data: { ...base, sent: body, dry_run: false, undoable: false, summary: `${line} (written)` } };

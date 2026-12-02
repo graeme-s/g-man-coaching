@@ -104,7 +104,7 @@ async function writeSportSettings(
     await guardedWrite(env, req, fetchFn);
   } catch (err) {
     await dropUndo(env, key);
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the update (status ${err.status}); nothing was changed`);
+    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the update (${err.statusText}); nothing was changed`);
     throw err;
   }
   await clearSportSettingsCache(env); // so get_snapshot shows the new values at once
@@ -313,12 +313,14 @@ export const WRITE_TOOLS: WriteToolDef[] = [
     tier: "tell",
     description:
       "ADDS one entry to the athlete's intervals.icu calendar: SICK, INJURED, HOLIDAY, NOTE, or a race (RACE_A, RACE_B, RACE_C), with a start_date, an optional end_date (YYYY-MM-DD) and a name. " +
+      "end_date is the athlete's LAST day, INCLUSIVE (\"18 to 20 Sep\" = start_date 2026-09-18, end_date 2026-09-20); the tool converts it, because intervals.icu's own end_date_local is exclusive (get_calendar shows last_day for the real last day). " +
+      "RACES NEED A SPORT TYPE: pass `type` (Ride, VirtualRide, GravelRide, MountainBikeRide, Run, VirtualRun or TrailRun), e.g. Zwift Racing League -> VirtualRide, an Audax or sportive -> Ride; without it intervals.icu rejected races (422), so the tool refuses a race with no type before sending anything. type is optional for SICK, INJURED, HOLIDAY and NOTE. " +
       "Nothing else is accepted: never WORKOUT or PLAN, and this tool cannot edit or delete anything. " +
       "TIER: tell. Use it when the athlete tells you about an illness, injury, holiday or race, or asks you to note something on the calendar. " +
       "dry_run defaults to TRUE (shows the entry and writes nothing): when the athlete's intent is clear, call it once with dry_run: false and then TELL them in ONE line what you added and that it can be undone, " +
       "e.g. \"Added SICK 2 to 6 Nov (can be undone).\" Check get_calendar first so you do not add something that is already there. " +
       "The entry is stamped as ours (external_id starting gman-, shown as `key` in get_calendar, plus the tag g-man; intervals.icu assigns its own uid, which is never used), so asking for the same entry twice finds the first one and updates it instead of duplicating it. If the stored entry already matches what you asked for, nothing is sent or logged and the result says no_change: true (tell the athlete it was already on the calendar; there is nothing to undo). The result gives event_id and key. " +
-      "Undo with undo_last_write (it finds the entry by the event id it logged, or by its key, and removes it, or restores the previous version if this updated an existing one). get_calendar shows the new entry straight away.",
+      "If intervals.icu refuses, the error carries its own explanation (e.g. status 422: <reason>); pass that on to the athlete. Undo with undo_last_write (it finds the entry by the event id it logged, or by its key, and removes it, or restores the previous version if this updated an existing one). get_calendar shows the new entry straight away.",
     inputSchema: calendarEventInput,
     run: (env, args, f) => addCalendarEventTool(env, args, f),
   },
