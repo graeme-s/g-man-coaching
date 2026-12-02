@@ -1,4 +1,4 @@
-// WRITE TOOLS (issue #54): update_threshold_settings (#15) and undo_last_write.
+// WRITE TOOLS (issue #54): update_threshold_settings (#15), add_calendar_event (#55, calendarwrite.ts) and undo_last_write.
 // Everything that changes intervals.icu goes through guardedWrite() in writes.ts. Nothing here talks to
 // intervals.icu with a non-GET request directly.
 //
@@ -20,10 +20,11 @@
 // ---------------------------------------------------------------------------------------------
 import { z } from "zod";
 import { IntervalsError, type FetchFn } from "./intervals";
+import { addCalendarEventTool, calendarEventInput, undoCalendarEvent } from "./calendarwrite";
 import { clearSportSettingsCache, getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
   ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
-  checkWrite, describeRequest, enabledGroups, guardedWrite, listUndo, newUndoKey, putUndo,
+  asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, listUndo, newUndoKey, putUndo, UNDO_TTL_SECONDS,
   type Tier, type UndoEntry, type WriteEnv, type WriteGroup, type WriteRequest,
 } from "./writes";
 
@@ -120,11 +121,6 @@ async function writeSportSettings(
   return { afterRec, unexpected, verification_failed: false, key };
 }
 
-const asResult = (data: Record<string, unknown>) => ({
-  structuredContent: data,
-  content: [{ type: "text" as const, text: JSON.stringify(data) }],
-});
-
 // ---------------------------------------------------------------------------------------------
 // update_threshold_settings (#15)
 // ---------------------------------------------------------------------------------------------
@@ -219,6 +215,14 @@ export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean
   if (!logged) return asResult({ dry_run: dryRun, nothing_to_undo: true, summary: "No recent write to undo (the log keeps 30 days)." });
   const { key, entry } = logged;
   if (!entry.undoable) throw new WriteRefused(`The last write (${entry.tool}, ${entry.time}) cannot be undone.`);
+  // Calendar entries (#55) have their own undo: delete the entry the Worker made, or restore its previous version.
+  if (entry.tool === "add_calendar_event") {
+    const r = await undoCalendarEvent(env, entry, dryRun, fetchFn, now);
+    if (r.markUndone) {
+      try { await env.OAUTH_KV.put(key, JSON.stringify({ ...entry, undone_at: now.toISOString() }), { expirationTtl: UNDO_TTL_SECONDS }); } catch { /* log only */ }
+    }
+    return asResult(r.data);
+  }
   const m = ALLOWED_WRITES.find((a) => a.name.startsWith("sport-settings"))!.path.exec(entry.endpoint.path);
   if (!m) throw new WriteRefused("Undo of this kind of write is not supported yet.");
   const sport = m[2];
@@ -266,6 +270,8 @@ interface WriteToolDef {
   tier: Tier;
   description: string;
   inputSchema: Record<string, z.ZodTypeAny>;
+  // false for a tool that repeats its effect when called twice (e.g. posting a note). Default true.
+  idempotent?: boolean;
   run: (env: WriteEnv, args: any, fetchFn?: FetchFn) => Promise<ReturnType<typeof asResult>>;
 }
 
@@ -284,6 +290,21 @@ export const WRITE_TOOLS: WriteToolDef[] = [
       "It can be undone with undo_last_write. After a real write, remind the athlete that Zwift, Garmin and Strava FTP must be updated by hand: this tool only changes intervals.icu.",
     inputSchema: thresholdInput,
     run: (env, args, f) => updateThresholdTool(env, args, f),
+  },
+  {
+    name: "add_calendar_event",
+    groups: ["calendar"],
+    tier: "tell",
+    description:
+      "ADDS one entry to the athlete's intervals.icu calendar: SICK, INJURED, HOLIDAY, NOTE, or a race (RACE_A, RACE_B, RACE_C), with a start_date, an optional end_date (YYYY-MM-DD) and a name. " +
+      "Nothing else is accepted: never WORKOUT or PLAN, and this tool cannot edit or delete anything. " +
+      "TIER: tell. Use it when the athlete tells you about an illness, injury, holiday or race, or asks you to note something on the calendar. " +
+      "dry_run defaults to TRUE (shows the entry and writes nothing): when the athlete's intent is clear, call it once with dry_run: false and then TELL them in ONE line what you added and that it can be undone, " +
+      "e.g. \"Added SICK 2 to 6 Nov (can be undone).\" Check get_calendar first so you do not add something that is already there. " +
+      "The entry is stamped as ours (uid starting gman-, same external_id, tag g-man), so asking for the same entry twice updates it instead of duplicating it. " +
+      "Undo with undo_last_write (it removes the entry, or restores the previous version if this updated an existing one). get_calendar shows the new entry straight away.",
+    inputSchema: calendarEventInput,
+    run: (env, args, f) => addCalendarEventTool(env, args, f),
   },
   {
     name: "undo_last_write",
@@ -313,7 +334,7 @@ export function registerWriteTools(server: ToolRegistrar, env: WriteEnv, fetchFn
         description: t.description,
         inputSchema: t.inputSchema,
         // Not read-only. destructiveHint: these overwrite existing values. idempotentHint: same call, same result.
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: t.idempotent !== false, openWorldHint: true },
         _meta: { tier: t.tier },
       },
       (args: any) => t.run(env, args, fetchFn),

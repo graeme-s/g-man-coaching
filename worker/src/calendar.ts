@@ -79,14 +79,41 @@ export function mapEvent(e: any): CalendarEvent | undefined {
   };
 }
 
+// FORGETTING THE CACHE after a calendar write (add_calendar_event and its undo). Cached answers sit under many
+// different addresses (one per date range), and the cache API cannot delete "all of them". So every address carries a
+// "generation" word; a write stores a NEW word, and old answers are simply never looked up again (they expire on their
+// own within 15 minutes). The word is kept for an hour, longer than any answer lives, so an old answer can't come back.
+const generationKey = (env: IntervalsEnv) =>
+  new Request(`https://calendar.cache.invalid/generation?athlete=${encodeURIComponent(env.INTERVALS_ATHLETE_ID)}`);
+
+async function currentGeneration(env: IntervalsEnv, cache: CacheLike): Promise<string> {
+  try {
+    const hit = await cache?.match(generationKey(env));
+    if (hit) return (await hit.text()) || "0";
+  } catch { /* no cache: generation 0 */ }
+  return "0";
+}
+
+// Never throws. Called by the calendar write tools after a real write.
+export async function clearCalendarCache(
+  env: IntervalsEnv, cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
+): Promise<void> {
+  try {
+    await cache?.put(generationKey(env), new Response(Math.random().toString(36).slice(2, 10), {
+      headers: { "Cache-Control": "public, max-age=3600" },
+    }));
+  } catch { /* nothing cached, or no cache here: fine */ }
+}
+
 // Fetch + map + cache (success only). THROWS on an HTTP error or an odd answer: callers turn that into the flag.
 async function fetchEvents(
   env: IntervalsEnv, oldest: string, newest: string, categories: readonly string[],
   fetchFn?: FetchFn, cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<CalendarEvent[]> {
   const cats = categories.join(",");
+  const gen = await currentGeneration(env, cache);
   const key = new Request(
-    `https://calendar.cache.invalid/?athlete=${encodeURIComponent(env.INTERVALS_ATHLETE_ID)}&oldest=${oldest}&newest=${newest}&category=${cats}`,
+    `https://calendar.cache.invalid/?athlete=${encodeURIComponent(env.INTERVALS_ATHLETE_ID)}&oldest=${oldest}&newest=${newest}&category=${cats}&gen=${gen}`,
   );
   try {
     const hit = await cache?.match(key);

@@ -15,6 +15,7 @@
 // To add a write in a later release: add ONE entry to ALLOWED_WRITES (with its own field list) and a tool
 // that calls guardedWrite(). Nothing else opens up. Entries for later groups are NOT added in this release.
 import { BASE, IntervalsError, authHeaders, type FetchFn, type IntervalsEnv } from "./intervals";
+import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG } from "./calendar";
 
 // ---------------------------------------------------------------------------------------------
 // GROUPS (per-group switches). WRITE_GROUPS in wrangler.toml is a comma list of these. It ships EMPTY.
@@ -97,9 +98,42 @@ export interface AllowedWrite {
   fields: readonly string[];
   // Query parameters that may be sent. Any other throws.
   query: readonly string[];
-  // Optional extra check of the body values; returns a problem text or undefined.
-  checkBody?: (body: Record<string, unknown>) => string | undefined;
+  // True for a request that must carry NO body (a single-event DELETE).
+  noBody?: boolean;
+  // Optional extra check of the body values (and the query); returns a problem text or undefined.
+  checkBody?: (body: Record<string, unknown>, query: Record<string, string | boolean | number>) => string | undefined;
 }
+
+// ---------------------------------------------------------------------------------------------
+// CALENDAR EVENTS (issue #55, group "calendar"). Only these categories may ever be written. WORKOUT and PLAN are not
+// here on purpose: planned sessions belong to the weekly-plan group, which is a separate switch.
+// ---------------------------------------------------------------------------------------------
+export const CALENDAR_WRITE_CATEGORIES = CALENDAR_CATEGORIES; // SICK, INJURED, HOLIDAY, NOTE, RACE_A/B/C (+ nothing else)
+export const CALENDAR_WRITE_FIELDS = ["category", "start_date_local", "end_date_local", "name", "description", "uid", "external_id", "tags"] as const;
+const LOCAL_MIDNIGHT = /^\d{4}-\d{2}-\d{2}T00:00:00$/;
+const GMAN_UID = /^gman-[a-z0-9][a-z0-9-]{0,78}$/;
+
+// The Worker owns an event only if its uid starts with "gman-" AND it carries the tag "g-man" (two checks, agreed 1 Dec).
+export function isGmanOwned(e: any): boolean {
+  return typeof e?.uid === "string" && e.uid.startsWith(GMAN_PREFIX) && Array.isArray(e?.tags) && e.tags.includes(GMAN_TAG);
+}
+
+const calendarEventCheck = (body: Record<string, unknown>, query: Record<string, string | boolean | number>) => {
+  if (query.upsertOnUid !== true) return "upsertOnUid must be true";
+  if (!(CALENDAR_WRITE_CATEGORIES as readonly string[]).includes(body.category as string)) {
+    return `category must be one of ${CALENDAR_WRITE_CATEGORIES.join(", ")} (WORKOUT and PLAN are never written)`;
+  }
+  if (typeof body.start_date_local !== "string" || !LOCAL_MIDNIGHT.test(body.start_date_local)) return "start_date_local must look like 2026-12-05T00:00:00";
+  if (body.end_date_local !== undefined && (typeof body.end_date_local !== "string" || !LOCAL_MIDNIGHT.test(body.end_date_local) || body.end_date_local < body.start_date_local)) {
+    return "end_date_local must look like 2026-12-07T00:00:00 and not be before the start";
+  }
+  if (typeof body.name !== "string" || body.name.trim() === "" || body.name.length > 100) return "name must be 1 to 100 characters";
+  if (body.description !== undefined && (typeof body.description !== "string" || body.description.length > 1000)) return "description must be text of at most 1000 characters";
+  if (typeof body.uid !== "string" || !GMAN_UID.test(body.uid)) return `uid must start with "${GMAN_PREFIX}" (lower-case letters, digits, dashes)`;
+  if (body.external_id !== body.uid) return "external_id must equal uid";
+  if (!Array.isArray(body.tags) || !body.tags.every((t) => typeof t === "string") || !body.tags.includes(GMAN_TAG)) return `tags must include "${GMAN_TAG}"`;
+  return undefined;
+};
 
 // Threshold values must be whole, positive numbers (watts or bpm).
 const wholePositive = (body: Record<string, unknown>) => {
@@ -113,6 +147,27 @@ export const SPORT_SETTINGS_WRITE_FIELDS = ["ftp", "indoor_ftp", "lthr", "max_hr
 export const THRESHOLD_SPORTS = ["Ride", "VirtualRide", "Run"] as const;
 
 export const ALLOWED_WRITES: AllowedWrite[] = [
+  {
+    // Create one calendar event, or update the one that has the same uid (upsert). Never a list, never a range.
+    name: "calendar event (create / upsert on uid)",
+    group: "calendar",
+    method: "POST",
+    path: /^athlete\/([^/]+)\/events$/,
+    fields: CALENDAR_WRITE_FIELDS,
+    query: ["upsertOnUid"],
+    checkBody: calendarEventCheck,
+  },
+  {
+    // Delete exactly ONE event by its numeric id (used only by undo). `others` and `notBefore` (which would delete
+    // neighbouring events) are not on the query list. The tool also checks the uid prefix and tag BEFORE calling this.
+    name: "calendar event (delete one)",
+    group: "calendar",
+    method: "DELETE",
+    path: /^athlete\/([^/]+)\/events\/(\d+)$/,
+    fields: [],
+    query: [],
+    noBody: true,
+  },
   {
     name: "sport-settings (one sport)",
     group: "thresholds",
@@ -159,14 +214,16 @@ export function checkWrite(env: WriteEnv, req: WriteRequest): { entry: AllowedWr
   // 4. fields
   const body = req.body ?? {};
   const keys = Object.keys(body);
-  if (keys.length === 0) throw new WriteRefused("refused: empty body");
+  if (entry.noBody) {
+    if (keys.length > 0) throw new WriteRefused(`refused: ${entry.name} takes no body`);
+  } else if (keys.length === 0) throw new WriteRefused("refused: empty body");
   const extra = keys.filter((k) => !entry!.fields.includes(k));
   if (extra.length > 0) throw new WriteRefused(`refused: field(s) not allowed for ${entry.name}: ${extra.join(", ")}`);
-  const bad = entry.checkBody?.(body);
-  if (bad) throw new WriteRefused(`refused: ${bad}`);
-  // 5. query
+  // 5. query (checked before the value rules, which may look at it)
   const extraQ = Object.keys(req.query ?? {}).filter((k) => !entry!.query.includes(k));
   if (extraQ.length > 0) throw new WriteRefused(`refused: query parameter(s) not allowed: ${extraQ.join(", ")}`);
+  const bad = entry.checkBody?.(body, req.query ?? {});
+  if (bad) throw new WriteRefused(`refused: ${bad}`);
   return { entry, path };
 }
 
@@ -175,6 +232,12 @@ export function describeRequest(req: WriteRequest, path: string) {
   const q = new URLSearchParams(Object.entries(req.query ?? {}).map(([k, v]) => [k, String(v)])).toString();
   return { method: req.method, path: `/api/v1/${path}${q ? "?" + q : ""}`, body: req.body };
 }
+
+// A shared way to return a tool result: structured data plus the same data as text.
+export const asResult = (data: Record<string, unknown>) => ({
+  structuredContent: data,
+  content: [{ type: "text" as const, text: JSON.stringify(data) }],
+});
 
 // THE gate. Checks everything, then sends. Throws WriteRefused (rule broken) or IntervalsError (intervals.icu said no).
 export async function guardedWrite(
@@ -187,7 +250,7 @@ export async function guardedWrite(
   const res = await fetchFn(`${BASE}/${path}${q ? "?" + q : ""}`, {
     method: req.method,
     headers: authHeaders(env),
-    body: JSON.stringify(req.body),
+    body: req.body === undefined ? undefined : JSON.stringify(req.body),
   });
   if (!res.ok) throw new IntervalsError(res.status);
   try { return await res.json(); } catch { return undefined; }
