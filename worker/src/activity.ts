@@ -4,7 +4,7 @@
 import {
   type FetchFn, type IntervalsEnv, getActivities, intervalsGetRoot, localDate, shiftDate, todayFor, DEFAULT_TIMEZONE,
 } from "./intervals";
-import { findDuplicates, sourceOf } from "./duplicates";
+import { canEditFeedback, findDuplicates, sourceOf } from "./duplicates";
 import { sortNewestFirst } from "./snapshot";
 import { type Streams, STREAMS, parseStreams, sliceByIndex, statsForSlice } from "./window";
 import { type IntervalDetail, getIntervalDetail } from "./intervalstats";
@@ -91,6 +91,7 @@ export function summariseActivity(raw: any, dup: DuplicateInfo) {
   }
   out.hr_zone_times_secs = raw?.icu_hr_zone_times;
   out.source = sourceOf(raw);
+  out.can_edit_feedback = canEditFeedback(raw); // false for Strava imports: set_activity_feedback would be refused
   out.is_duplicate = dup.isDuplicate;
   out.duplicate_of = dup.isDuplicate ? dup.duplicateOf : undefined;
   out.is_race = isRaceName(raw?.name);

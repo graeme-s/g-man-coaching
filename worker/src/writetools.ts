@@ -1,4 +1,4 @@
-// WRITE TOOLS (issue #54): update_threshold_settings (#15), add_calendar_event (#55, calendarwrite.ts) and undo_last_write.
+// WRITE TOOLS (issue #54): update_threshold_settings (#15), add_calendar_event (#55, calendarwrite.ts), add_activity_note and set_activity_feedback (#63, notewrite.ts), and undo_last_write.
 // Everything that changes intervals.icu goes through guardedWrite() in writes.ts. Nothing here talks to
 // intervals.icu with a non-GET request directly.
 //
@@ -21,6 +21,7 @@
 import { z } from "zod";
 import { IntervalsError, type FetchFn } from "./intervals";
 import { addCalendarEventTool, calendarEventInput, undoCalendarEvent } from "./calendarwrite";
+import { addActivityNoteTool, feedbackInput, noteInput, setActivityFeedbackTool, undoActivityFeedback } from "./notewrite";
 import { clearSportSettingsCache, getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
   ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
@@ -215,6 +216,14 @@ export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean
   if (!logged) return asResult({ dry_run: dryRun, nothing_to_undo: true, summary: "No recent write to undo (the log keeps 30 days)." });
   const { key, entry } = logged;
   if (!entry.undoable) throw new WriteRefused(`The last write (${entry.tool}, ${entry.time}) cannot be undone.`);
+  // Activity feedback (#63): put RPE / feel back and remove only the tags that write added. (Notes are never undoable.)
+  if (entry.tool === "set_activity_feedback") {
+    const r = await undoActivityFeedback(env, entry, dryRun, fetchFn, now);
+    if (r.markUndone) {
+      try { await env.OAUTH_KV.put(key, JSON.stringify({ ...entry, undone_at: now.toISOString() }), { expirationTtl: UNDO_TTL_SECONDS }); } catch { /* log only */ }
+    }
+    return asResult(r.data);
+  }
   // Calendar entries (#55) have their own undo: delete the entry the Worker made, or restore its previous version.
   if (entry.tool === "add_calendar_event") {
     const r = await undoCalendarEvent(env, entry, dryRun, fetchFn, now);
@@ -305,6 +314,36 @@ export const WRITE_TOOLS: WriteToolDef[] = [
       "Undo with undo_last_write (it removes the entry, or restores the previous version if this updated an existing one). get_calendar shows the new entry straight away.",
     inputSchema: calendarEventInput,
     run: (env, args, f) => addCalendarEventTool(env, args, f),
+  },
+  {
+    name: "add_activity_note",
+    groups: ["notes"],
+    tier: "tell",
+    idempotent: false, // every call posts another comment
+    description:
+      "POSTS one comment (note) on one of the athlete's activities in intervals.icu, e.g. a short debrief after a race or key session. " +
+      "TIER: tell. Call it ONCE with dry_run: false when the athlete has asked for a note or agreed the wording, then TELL them what you wrote. " +
+      "dry_run defaults to TRUE (shows the note and writes nothing). " +
+      "A NOTE CANNOT BE UNDONE: intervals.icu has no way to delete an activity comment, and undo_last_write cannot remove it. " +
+      "After writing one, ALWAYS tell the athlete it can't be undone; if it has a mistake, correct it with a follow-up note. Never post the same note twice. " +
+      "TRAINING CONTENT ONLY: tactics, numbers, lessons. NO health, family or work details, because anyone who can see the activity may see its comments. " +
+      "Anything personal belongs in the private wellness comments, not here. Needs the activity id (from get_activity or list_activities), not \"latest\".",
+    inputSchema: noteInput,
+    run: (env, args, f) => addActivityNoteTool(env, args, f),
+  },
+  {
+    name: "set_activity_feedback",
+    groups: ["notes"],
+    tier: "tell",
+    description:
+      "SETS the athlete's own feedback on one activity: rpe (rate of perceived exertion, whole number 1 to 10), feel (whole number 1 to 5) and/or add_tags (tags to ADD). " +
+      "SCALES ARE UNCONFIRMED: RPE is assumed 1 to 10 and feel 1 to 5, and which end of feel is good is NOT known (scale to be confirmed before this group is enabled). Do not interpret the numbers, and use the athlete's own words about how it felt. " +
+      "TIER: tell. Only write what the athlete has told you. dry_run defaults to TRUE (shows the change and writes nothing); call with dry_run: false, then TELL the athlete in one line what you set and that it can be undone. " +
+      "Tags are read, the new ones added and the merged list written back: existing tags are never removed or replaced. Only icu_rpe, feel and tags can be written, nothing else. " +
+      "The result gives the previous RPE, feel and tags. Undo with undo_last_write: it restores RPE and feel and removes only the tags this write added. " +
+      "NOT POSSIBLE on Strava-imported activities (the API refuses them): check can_edit_feedback in get_activity / list_activities first; if it is false do not try, and say so. If intervals.icu still refuses, report it and do not retry.",
+    inputSchema: feedbackInput,
+    run: (env, args, f) => setActivityFeedbackTool(env, args, f),
   },
   {
     name: "undo_last_write",

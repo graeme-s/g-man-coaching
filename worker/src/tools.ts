@@ -4,7 +4,7 @@ import { z } from "zod";
 import { type FetchFn, type IntervalsEnv, getActivities, shiftDate, todayFor } from "./intervals";
 import { buildSnapshot, mapActivity, sortNewestFirst, wellnessFieldsAvailable, wellnessWithFallback } from "./snapshot";
 import { stripEmpty } from "./clean";
-import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
+import { canEditFeedback, loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
 import { getBestEfforts } from "./besteffort";
 import { getActivityData, getIntervals, getSegments, summariseActivity } from "./activity";
@@ -30,7 +30,8 @@ const GLOSSARY =
   "hrZoneTimes = seconds spent in each heart-rate zone, Zone 1 first. " +
   "trainingLoad = the activity's training load (icu_training_load) that feeds CTL/ATL: power-based when the activity has power, otherwise heart-rate based. " +
   "hrLoad = heart-rate load only (can differ a lot from trainingLoad on a power ride). " +
-  "avgPower and normalisedPower in W (watts), only on activities with power.";
+  "avgPower and normalisedPower in W (watts), only on activities with power. " +
+  "source = where the activity came from (e.g. ZWIFT, STRAVA); can_edit_feedback = false for Strava-imported activities, which RPE / feel / tags cannot be written to.";
 
 // Fields may be missing in intervals.icu data. Tool output leaves empty fields out entirely
 // (see stripEmpty in clean.ts), so they are optional here, never null.
@@ -53,6 +54,8 @@ const activitySchema = z.object({
   calories: num.describe("kcal"),
   elevationGain: num.describe("metres"),
   hrZoneTimes: z.array(z.number()).optional().describe("seconds per HR zone, Zone 1 first"),
+  source: z.string().optional().describe("Where the activity came from, e.g. ZWIFT, STRAVA, GARMIN_CONNECT, OAUTH_CLIENT (first of source / oauth_client_name / device_name)"),
+  can_edit_feedback: z.boolean().optional().describe("false for Strava-imported activities: RPE, feel and tags cannot be written to them through the API"),
 });
 
 const flag = z.boolean().optional();
@@ -500,7 +503,7 @@ export const toolDescriptions = {
     "best_efforts_unavailable is true if the best efforts could not be read at all (the rest of the answer is still fine). " +
     "FOR AN FTP TEST OR A RACE: ask best_efforts [1200] and use 95% of the 20-minute power as a guide to FTP; compare it with Intervals' own eFTP (eftp_w) and say which you trust and why. " +
     "source (ZWIFT, Garmin, HealthFit...), is_duplicate and duplicate_of (probable duplicate, e.g. a HealthFit copy); " +
-    'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged. Missing fields are left out. ' +
+    'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged; can_edit_feedback (false for Strava-imported activities, which the API cannot update: do not try set_activity_feedback on those). Missing fields are left out. ' +
     GLOSSARY,
   list_activities:
     `List activities for the last N days (default ${DEFAULT_DAYS}, max ${MAX_DAYS}), newest first. ` +
@@ -627,7 +630,7 @@ export async function activityTool(
     const found = await getActivityData(env, args.id, now, fetchFn);
     if (!found) return ok(env, now, { detail });
     // Full: the raw record as it is (segment numbers are only worked out for the summary).
-    if (detail === "full") return ok(env, now, { detail, activity: localiseRawActivity(found.raw, env) });
+    if (detail === "full") return ok(env, now, { detail, activity: { ...localiseRawActivity(found.raw, env), can_edit_feedback: canEditFeedback(found.raw) } });
     const summary = summariseActivity(found.raw, found.dup);
     return ok(env, now, { detail, activity: {
       ...summary,

@@ -67,6 +67,7 @@ describe("groups and registration", () => {
   it("another group alone registers only its own tools plus undo (no threshold tool)", () => {
     expect(names("calendar")).toEqual(["add_calendar_event", "undo_last_write"]);
     expect(names("plan")).toEqual(["undo_last_write"]);
+    expect(names("notes")).toEqual(["add_activity_note", "set_activity_feedback", "undo_last_write"]);
   });
   it("registered tools are not read-only and the threshold tool says confirm, dry run and Zwift", () => {
     const cfgs: Record<string, any> = {};
@@ -129,8 +130,8 @@ describe("the ban list and allowlist (every one throws)", () => {
   it("a wellness write with only allowed fields is still not on the allowlist this release", () => {
     expect(() => checkWrite(env, { method: "PUT", path: "athlete/i0/wellness/2026-12-01", body: { mood: 3 } })).toThrow(/not on the write allowlist/);
   });
-  it("only sport-settings and the calendar event create / single delete are on the allowlist", () => {
-    expect(ALLOWED_WRITES.map((a) => `${a.group} ${a.method}`).sort()).toEqual(["calendar DELETE", "calendar POST", "thresholds PUT"]);
+  it("only sport-settings, the calendar event create / single delete and the notes endpoints are on the allowlist", () => {
+    expect(ALLOWED_WRITES.map((a) => `${a.group} ${a.method}`).sort()).toEqual(["calendar DELETE", "calendar POST", "notes POST", "notes PUT", "thresholds PUT"]);
   });
   it("refuses other sports, another athlete, odd paths", () => {
     const ok = { method: "PUT" as const, body: { ftp: 250 }, query: { recalcHrZones: false } };

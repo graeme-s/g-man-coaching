@@ -56,6 +56,16 @@ export function sourceOf(a: any): string | undefined {
   return undefined;
 }
 
+// Can feedback (RPE, feel, tags) be written to this activity through the API? NO for Strava-imported activities:
+// the OpenAPI spec says of updateActivity "Strava activities cannot be updated". Strava is recognised by the activity's
+// `source` field, the same field sourceOf() reads first (enum value "STRAVA" in the spec; compared ignoring case).
+// UNCONFIRMED: that real Strava imports carry source "STRAVA" (to check in the live data, issue #65). A record with no
+// `source` at all counts as editable; the write tool still refuses cleanly if intervals.icu says no.
+export function isStravaSource(a: any): boolean {
+  return typeof a?.source === "string" && a.source.trim().toLowerCase() === "strava";
+}
+export const canEditFeedback = (a: any): boolean => !isStravaSource(a);
+
 const text = (v: unknown): v is string => typeof v === "string" && v !== "";
 
 export function isHealthFit(a: any): boolean {

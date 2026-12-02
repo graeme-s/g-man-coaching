@@ -60,6 +60,7 @@ describe("getSnapshot", () => {
     expect(s.recentActivities[0]).toEqual({
       date: "2026-06-14", name: "Morning Run", type: "Run", movingTimeSecs: 1800, distanceMetres: 5000,
       avgHR: 150, trainingLoad: null, hrLoad: 40, avgPower: null, normalisedPower: null, eftp: 250, calories: 400, elevationGain: 30, hrZoneTimes: [100, 200, 300],
+      source: null, can_edit_feedback: true, // added by #63 (additive)
     });
     expect(s.recentActivities).toHaveLength(2);
   });

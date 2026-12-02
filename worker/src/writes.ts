@@ -98,6 +98,9 @@ export interface AllowedWrite {
   fields: readonly string[];
   // Query parameters that may be sent. Any other throws.
   query: readonly string[];
+  // False when capture group 1 is NOT the athlete id (activity endpoints: it is the activity id). The tool then
+  // checks the activity belongs to the athlete (icu_athlete_id) before writing. Default true.
+  athleteInPath?: boolean;
   // True for a request that must carry NO body (a single-event DELETE).
   noBody?: boolean;
   // Optional extra check of the body values (and the query); returns a problem text or undefined.
@@ -146,7 +149,51 @@ const wholePositive = (body: Record<string, unknown>) => {
 export const SPORT_SETTINGS_WRITE_FIELDS = ["ftp", "indoor_ftp", "lthr", "max_hr"] as const;
 export const THRESHOLD_SPORTS = ["Ride", "VirtualRide", "Run"] as const;
 
+// ---------------------------------------------------------------------------------------------
+// ACTIVITY NOTES AND FEEDBACK (issue #63, group "notes"). Activity ids are letters and digits (e.g. "i12345678").
+// SCALES ARE UNCONFIRMED (to be read back from real data before the group is switched on): RPE is assumed 1 to 10,
+// feel 1 to 5 (the Intervals.icu screen), and which end of feel is "good" is NOT known. `null` is allowed only so undo
+// can put back "not set".
+// ---------------------------------------------------------------------------------------------
+export const ACTIVITY_FEEDBACK_FIELDS = ["icu_rpe", "feel", "tags"] as const;
+export const RPE_RANGE = { min: 1, max: 10 } as const;
+export const FEEL_RANGE = { min: 1, max: 5 } as const;
+export const MAX_NOTE_CHARS = 2000;
+const inRange = (v: unknown, r: { min: number; max: number }) => v === null || (typeof v === "number" && Number.isInteger(v) && v >= r.min && v <= r.max);
+
+const activityFeedbackCheck = (body: Record<string, unknown>) => {
+  if ("icu_rpe" in body && !inRange(body.icu_rpe, RPE_RANGE)) return `icu_rpe must be a whole number from ${RPE_RANGE.min} to ${RPE_RANGE.max}`;
+  if ("feel" in body && !inRange(body.feel, FEEL_RANGE)) return `feel must be a whole number from ${FEEL_RANGE.min} to ${FEEL_RANGE.max}`;
+  if ("tags" in body) {
+    const t = body.tags;
+    if (!Array.isArray(t) || t.length > 50 || !t.every((x) => typeof x === "string" && x.trim() !== "" && x.length <= 50)) return "tags must be a list of up to 50 short text tags";
+  }
+  return undefined;
+};
+
 export const ALLOWED_WRITES: AllowedWrite[] = [
+  {
+    // Post one comment on an activity. The API has NO delete for activity messages, so this can never be undone.
+    name: "activity message (post)",
+    group: "notes",
+    method: "POST",
+    path: /^activity\/([A-Za-z0-9]+)\/messages$/,
+    athleteInPath: false,
+    fields: ["content"],
+    query: [],
+    checkBody: (body) => (typeof body.content === "string" && body.content.trim() !== "" && body.content.length <= MAX_NOTE_CHARS ? undefined : `content must be text of 1 to ${MAX_NOTE_CHARS} characters`),
+  },
+  {
+    // Update ONE activity's RPE, feel and tags. Nothing else on the activity can ever be sent.
+    name: "activity feedback (rpe, feel, tags)",
+    group: "notes",
+    method: "PUT",
+    path: /^activity\/([A-Za-z0-9]+)$/,
+    athleteInPath: false,
+    fields: ACTIVITY_FEEDBACK_FIELDS,
+    query: [],
+    checkBody: activityFeedbackCheck,
+  },
   {
     // Create one calendar event, or update the one that has the same uid (upsert). Never a list, never a range.
     name: "calendar event (create / upsert on uid)",
@@ -208,7 +255,7 @@ export function checkWrite(env: WriteEnv, req: WriteRequest): { entry: AllowedWr
   }
   if (!entry || !match) throw new WriteRefused(`refused: ${req.method} ${path} is not on the write allowlist`);
   // Only the configured athlete.
-  if (match[1] !== env.INTERVALS_ATHLETE_ID) throw new WriteRefused("refused: wrong athlete id in the path");
+  if (entry.athleteInPath !== false && match[1] !== env.INTERVALS_ATHLETE_ID) throw new WriteRefused("refused: wrong athlete id in the path");
   // 3. group switch (checked again here even though the tool is not registered when the group is off)
   if (!enabledGroups(env).has(entry.group)) throw new WriteRefused(`refused: write group "${entry.group}" is not enabled`);
   // 4. fields

@@ -23,6 +23,7 @@ const ACTIVITY_ROW = [ // one activity in recentActivities (get_snapshot) and ac
   "date: string", "name: string", "type: string", "movingTimeSecs: number", "distanceMetres: number", "avgHR: number",
   "hrLoad: number", "trainingLoad: number", "avgPower: number", "normalisedPower: number", "eftp: number", "calories: number",
   "elevationGain: number", "hrZoneTimes: array", "startLocal: string",
+  "can_edit_feedback: boolean", // added by #63 (source is a string only when the record has one, so it is not pinned here)
 ];
 
 const TRENDS_METRIC = ["series: array", "current: number", "avg7: number", "change7d: number", "change28d: number", "direction: string"];
@@ -90,7 +91,7 @@ const PINNED: Record<string, string[]> = {
 
   get_activity: [ // detail "summary" (the default)
     "as_of: string", "detail: string", "activity: object",
-    "activity.id: string", "activity.name: string", "activity.type: string", "activity.start_local: string", "activity.source: string",
+    "activity.id: string", "activity.name: string", "activity.type: string", "activity.start_local: string", "activity.source: string", "activity.can_edit_feedback: boolean",
     "activity.moving_time_secs: number", "activity.distance_metres: number", "activity.elevation_metres: number",
     "activity.avg_power_w: number", "activity.normalised_power_w: number", "activity.intensity_factor_pct: number", "activity.variability_index: number",
     "activity.training_load: number", "activity.power_load: number", "activity.hr_load: number", "activity.eftp_w: number",

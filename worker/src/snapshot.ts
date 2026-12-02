@@ -11,6 +11,7 @@ import {
   shiftDate,
   todayFor,
 } from "./intervals";
+import { canEditFeedback, sourceOf } from "./duplicates";
 import { localHour, toLocalTimestamp } from "./time";
 
 // Steps headline cut-off: before this local hour (Europe/London unless TIMEZONE says otherwise) today's step
@@ -58,6 +59,10 @@ export function mapActivity(a: any) {
     calories: a.calories ?? null,
     elevationGain: a.total_elevation_gain ?? null,
     hrZoneTimes: a.icu_hr_zone_times ?? null,
+    // Where the activity came from (source / oauth_client_name / device_name, first present) and whether
+    // set_activity_feedback can write RPE, feel and tags to it. False for Strava imports (the API refuses them).
+    source: sourceOf(a) ?? null,
+    can_edit_feedback: canEditFeedback(a),
   };
 }
 
