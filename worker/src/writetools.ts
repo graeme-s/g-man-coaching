@@ -401,10 +401,10 @@ export const WRITE_TOOLS: WriteToolDef[] = [
     description:
       "LOGS how the athlete says they feel on one day in their PRIVATE intervals.icu wellness record: soreness, fatigue, stress, mood, motivation, injury (each as a WORD) and/or a comment, for `date` (today or up to 7 days back, never the future). " +
       "Only these seven fields can be written. Device data (weight, resting HR, HRV, sleep, steps, SpO2 and so on) belongs to the athlete's devices and is refused. " +
-      "WORDS, not numbers: soreness, fatigue, stress and injury take none / low / moderate / high / extreme; mood and motivation take very_low / low / moderate / high / very_high. Use the athlete's own wording to pick the nearest word. " +
-      "THE SCALE IS UNCONFIRMED: the number each word becomes, the range, and which direction is good are NOT known yet (to be calibrated before this group is enabled: set each field once by hand in Intervals and read it back). Never quote or interpret the stored numbers; talk in the athlete's words. " +
+      "WORDS, not numbers, exactly as the Intervals.icu wellness screen shows them (best first): soreness, fatigue and stress take low / avg / high / extreme; mood takes great / good / ok / grumpy; motivation takes extreme / high / avg / low; injury takes none / niggle / poor / injured. Use the athlete's own wording to pick the nearest word. " +
+      "The words are stored as 1 to 4 and 1 is ALWAYS the best option (calibrated 2 Dec 2026), so a LOW stored number is GOOD, including motivation (1 = extreme motivation). Talk in the words, not the numbers. " +
       "TIER: tell. Only write what the athlete has told you. dry_run defaults to TRUE (shows the change and writes nothing; it also returns raw_today, today's raw stored numbers, for calibration). " +
-      "Call with dry_run: false, then TELL the athlete in ONE line what you logged and that it can be undone, using `summary`, e.g. \"Logged soreness: moderate, comment added (can be undone).\" " +
+      "Call with dry_run: false, then TELL the athlete in ONE line what you logged and that it can be undone, using `summary`, e.g. \"Logged soreness: avg, comment added (can be undone).\" " +
       "COMMENTS ARE PRIVATE, so this is where personal context belongs (illness, family, work stress, sleep worries), NOT in activity notes, which other people may see. " +
       "A comment is APPENDED as a new line prefixed [Claude <d Mon>] (e.g. [Claude 2 Dec]); existing comments are never replaced. Keep it short and factual. " +
       "The result gives previous and new values (with words). Undo with undo_last_write: it restores the previous values and the exact previous comment text, and refuses if the day was changed again since.",
