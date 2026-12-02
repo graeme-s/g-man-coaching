@@ -15,6 +15,7 @@ import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./we
 import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
 import { DEFAULT_DURATIONS as HR_DEFAULT_DURATIONS, DEFAULT_WINDOWS as HR_DEFAULT_WINDOWS, HR_TYPES, MAX_DURATIONS as HR_MAX_DURATIONS, MAX_DURATION_SECS as HR_MAX_DURATION_SECS, MAX_WINDOWS as HR_MAX_WINDOWS, MAX_WINDOW_DAYS as HR_MAX_WINDOW_DAYS, getHrCurve } from "./hrcurve";
 import { DEFAULT_LIMIT as SIM_DEFAULT_LIMIT, DEFAULT_MAX_MINUTES, DEFAULT_MAX_PCT_FTP, DEFAULT_MIN_MINUTES, DEFAULT_MIN_PCT_FTP, MAX_LIMIT as SIM_MAX_LIMIT, MAX_MINUTES, MAX_PCT_FTP, MIN_MINUTES as SIM_MIN_MINUTES, MIN_PCT_FTP, SEARCH_TYPES, findSimilarEfforts } from "./intervalsearch";
+import { DEFAULT_DAYS_FOR_5K, DEFAULT_WINDOWS as PACE_DEFAULT_WINDOWS, MAX_DAYS_FOR_5K, MAX_WINDOWS as PACE_MAX_WINDOWS, MAX_WINDOW_DAYS as PACE_MAX_WINDOW_DAYS, getRunPace } from "./pace";
 import { getActivityWindow } from "./window";
 import { BUCKET_WATTS, DEFAULT_WINDOW_DAYS, FLAT_BPM, MAX_WINDOW_DAYS as MAX_AEROBIC_DAYS, MIN_MINUTES, getAerobicEfficiency } from "./aerobic";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
@@ -473,6 +474,45 @@ export const similarEffortsOutput = {
   interval_search_unavailable: z.boolean().optional().describe("true = intervals.icu could not be searched; say so, do not guess"),
 };
 
+export const runPaceInput = {
+  windows: z.array(z.number().int().min(1).max(PACE_MAX_WINDOW_DAYS)).max(PACE_MAX_WINDOWS).optional()
+    .describe(`Windows in days, each ending today (default ${PACE_DEFAULT_WINDOWS.join(", ")}; max ${PACE_MAX_WINDOW_DAYS} days)`),
+  days_for_5k: z.number().int().min(1).max(MAX_DAYS_FOR_5K).optional()
+    .describe(`How many days back to look for best 5 km efforts (default ${DEFAULT_DAYS_FOR_5K}, max ${MAX_DAYS_FOR_5K})`),
+};
+export const runPaceOutput = {
+  as_of: AS_OF,
+  type: z.string().describe("Always Run"),
+  windows: z.array(z.object({
+    days: z.number(), from: z.string().describe("YYYY-MM-DD, local"), to: z.string().describe("YYYY-MM-DD, local"),
+    bests: z.array(z.object({
+      distance_m: z.number(), label: z.string().describe("1 km, 5 km or 10 km"),
+      time_secs: z.number(), time: z.string().describe("Best time, m:ss (or h:mm:ss)"),
+      pace: z.string().describe("Pace of that best, min/km as m:ss"), pace_secs_per_km: z.number(),
+      date: z.string().optional().describe("Local date, YYYY-MM-DD (left out if intervals.icu did not say)"),
+      activity_id: z.string().optional(),
+    })).optional().describe("A distance with no data is left out; omitted when there are no runs in the window (see note)"),
+    note: z.string().optional().describe("'no runs in this window' when bests is omitted"),
+  })).optional().describe("Omitted when pace_curve_unavailable"),
+  efforts_5k: z.array(z.object({
+    date: z.string().optional(), activity_id: z.string().optional(),
+    time_secs: z.number(), time: z.string().describe("Best 5 km time inside that run, m:ss"),
+    pace: z.string().describe("min/km as m:ss"), pace_secs_per_km: z.number(),
+  })).optional().describe("Best 5 km per run, newest first, up to 10 (parkrun progress). Omitted when efforts_5k_unavailable"),
+  efforts_5k_note: z.string().optional().describe("Set when efforts_5k is empty: no 5 km runs in the period"),
+  threshold_pace: z.object({
+    raw: z.number().describe("The number stored in intervals.icu (assumed metres per second)"),
+    pace_units: z.string().optional().describe("The unit intervals.icu displays, e.g. MINS_KM"),
+    pace: z.string().optional().describe("Threshold pace as min/km m:ss; left out when the unit is unclear"),
+    pace_secs_per_km: z.number().optional(), note: z.string(),
+  }).optional().describe("From the Run sport settings; omitted if none is set"),
+  attempts: z.array(z.object({ query: z.string(), status: z.union([z.number(), z.string()]) })).optional()
+    .describe("Only when a request failed: each request and its HTTP status, for diagnosing"),
+  pace_curve_unavailable: z.boolean().optional().describe("true = the pace curve could not be read; say so, do not guess"),
+  efforts_5k_unavailable: z.boolean().optional().describe("true = best 5 km efforts could not be read; say so, do not guess"),
+  threshold_pace_unavailable: z.boolean().optional().describe("true = sport settings could not be read, so threshold pace is unknown"),
+};
+
 export const aerobicInput = {
   window_days: z.number().int().min(1).max(MAX_AEROBIC_DAYS).optional()
     .describe(`Length of each window in days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}). The last N days are compared with the N days before them`),
@@ -574,6 +614,12 @@ export const toolDescriptions = {
     "`intervals_not_returned: true` means only the activities came back: use get_activity with include_intervals or best_efforts on the one you want. " +
     "`probable_duplicate_of` marks a row that probably copies another row (HealthFit etc.); it is only checked among the rows returned, so a copy may go unmarked. " +
     "`interval_search_unavailable: true` means intervals.icu could not be searched: say so rather than guessing. Read-only, one request, cached for 1 hour. " + GLOSSARY,
+  get_run_pace:
+    `RUNNING pace, read-only. Use it for running and parkrun (5 km) progress and for race-pace guidance from threshold pace. Returns: (1) the best time and pace (min/km, m:ss) for 1 km, 5 km and 10 km in each window in days (default ${PACE_DEFAULT_WINDOWS.join(" and ")}, each ending today), with the date and activity id; a distance with no data is left out; ` +
+    `(2) efforts_5k: the best 5 km inside each run, newest first, up to 10, over the last days_for_5k days (default ${DEFAULT_DAYS_FOR_5K}, max ${MAX_DAYS_FOR_5K}); (3) threshold_pace from the Run sport settings, as min/km (pace_units is the unit intervals.icu displays). ` +
+    "The athlete only runs occasionally, so empty results are normal: a window with no runs has no bests and note 'no runs in this window'; empty efforts_5k has efforts_5k_note. Say so plainly, do not invent times. " +
+    "pace_curve_unavailable / efforts_5k_unavailable / threshold_pace_unavailable mean that part could not be read: say so rather than guessing, the other parts still stand. Race pace guidance is a rough guide from threshold pace and recent bests, not a rule. " +
+    "Read-only, cached for 1 hour. For cycling use get_power_curve. " + GLOSSARY,
   get_aerobic_efficiency:
     `Is the athlete's aerobic fitness improving? Compares HEART RATE at the same POWER over the last window_days days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}, Europe/London dates) with the window_days days before that, for the power buckets ${BUCKET_WATTS.join(", ")} W. ` +
     "A LOWER heart rate at the same power means fitter. Each bucket has `current` and `previous` ({bpm, minutes of data behind it}); a bucket with under " + MIN_MINUTES + " minutes in a window is ignored (that side is left out, so there is no change). " +
@@ -665,7 +711,7 @@ export const toolDescriptions = {
 };
 
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.
-const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks", "events", "efforts"]);
+const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks", "events", "efforts", "efforts_5k"]);
 
 // Wrap a result as an MCP tool response: structured data plus the same JSON as text.
 // Adds as_of (local time) and strips empty fields with the one shared helper (clean.ts).
@@ -837,6 +883,20 @@ export async function hrCurveTool(
 ) {
   try {
     return ok(env, now, await getHrCurve(env, args, now, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function runPaceTool(
+  env: IntervalsEnv,
+  args: { windows?: number[]; days_for_5k?: number },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof getRunPace>[4],
+) {
+  try {
+    return ok(env, now, await getRunPace(env, args, now, fetchFn, cache));
   } catch (err) {
     return fail(err);
   }

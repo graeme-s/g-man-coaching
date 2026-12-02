@@ -10,7 +10,7 @@
 // Types: number, string, boolean, array, object.
 import { describe, expect, it } from "vitest";
 import {
-  activityTool, aerobicTool, hrCurveTool, similarEffortsTool, calendarTool, listActivitiesTool, powerCurveTool, snapshotTool, toolDescriptions, trendsTool, weeklyTool, windowTool,
+  activityTool, aerobicTool, hrCurveTool, runPaceTool, similarEffortsTool, calendarTool, listActivitiesTool, powerCurveTool, snapshotTool, toolDescriptions, trendsTool, weeklyTool, windowTool,
 } from "../src/tools";
 
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
@@ -94,6 +94,14 @@ const PINNED: Record<string, string[]> = {
     "as_of: string", "type: string", "durations_secs: array", "windows[].days: number", "windows[].from: string", "windows[].to: string",
     "windows[].bests: array", "windows[].bests[].secs: number", "windows[].bests[].bpm: number",
     "windows[].bests[].date: string", "windows[].bests[].activity_id: string",
+  ],
+
+  get_run_pace: [ // new in #60
+    "as_of: string", "type: string", "windows[].days: number", "windows[].from: string", "windows[].to: string", "windows[].bests: array",
+    "windows[].bests[].distance_m: number", "windows[].bests[].label: string", "windows[].bests[].time_secs: number", "windows[].bests[].time: string",
+    "windows[].bests[].pace: string", "windows[].bests[].pace_secs_per_km: number", "windows[].bests[].date: string", "windows[].bests[].activity_id: string",
+    "efforts_5k: array", "efforts_5k[].time_secs: number", "efforts_5k[].time: string", "efforts_5k[].pace: string", "efforts_5k[].date: string", "efforts_5k[].activity_id: string",
+    "threshold_pace.raw: number", "threshold_pace.pace: string", "threshold_pace.pace_units: string", "threshold_pace.note: string",
   ],
 
   find_similar_efforts: [ // new in #59
@@ -189,6 +197,9 @@ const fakeFetch = async (url: string) => {
   if (url.includes("/wellness")) return json(wellnessDays);
   if (url.includes("interval-search")) return json([{ id: "i100", start_date_local: "2026-11-23T07:00:00", name: "FTP test", type: "VirtualRide", icu_ftp: 250, icu_intervals: [{ moving_time: 1200, average_watts: 250, intensity: 100, average_heartrate: 165 }] }]);
   if (url.includes("hr-curves")) return json({ list: [{ secs: [300, 1200, 3600], values: [170, 165, 155], activity_id: ["i100", "i100", "i100"] }, { secs: [300, 1200, 3600], values: [172, 166, 156], activity_id: ["i100", "i100", "i100"] }], activities: { i100: { id: "i100", start_date_local: "2026-11-23T07:00:00" } } });
+  if (url.includes("activity-pace-curves")) return json({ distances: [5000], curves: [{ id: "i100", start_date_local: "2026-11-23T07:00:00", secs: [1500] }] });
+  if (url.includes("pace-curves")) return json({ list: [{ distance: [1000, 5000, 10000], values: [270, 1500, 3100], activity_id: ["i100", "i100", "i100"] }, { distance: [1000, 5000, 10000], values: [265, 1480, 3050], activity_id: ["i100", "i100", "i100"] }], activities: { i100: { id: "i100", start_date_local: "2026-11-23T07:00:00" } } });
+  if (url.includes("sport-settings")) return json([{ types: ["Run"], threshold_pace: 3.4, pace_units: "MINS_KM" }]);
   if (url.includes("power-curves")) return json({ list: [] });
   if (url.includes("power-hr-curve")) return json({ minWatts: 0, maxWatts: 300, bucketSize: 25, bpm: Array(12).fill(140), cadence: Array(12).fill(85), minutes: Array(12).fill(20), lthr: 165, max_hr: 190, ftp: 250 });
   if (url.includes("/activity/")) return json(ride);
@@ -274,6 +285,10 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
 
   it("get_hr_curve", async () => {
     expectContract(content(await hrCurveTool(env, {}, fakeFetch, NOW, null)), PINNED.get_hr_curve);
+  });
+
+  it("get_run_pace", async () => {
+    expectContract(content(await runPaceTool(env, {}, fakeFetch, NOW, null)), PINNED.get_run_pace);
   });
 
   it("find_similar_efforts", async () => {
