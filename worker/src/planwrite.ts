@@ -1,44 +1,57 @@
 // WEEKLY TRAINING PLAN WRITES (issue #56, group "plan"): write_week_plan, update_planned_session, remove_planned_session
 // and their undo. Every request goes through guardedWrite() in writes.ts, which enforces the endpoint list, the field list,
-// the uid shape and the ownership fields. Nothing in this file talks to intervals.icu with a non-GET request directly.
+// the key shape and the ownership fields. Nothing in this file talks to intervals.icu with a non-GET request directly.
+//
+// IDENTITY (corrected 2 Dec 2026 after the first live calendar write): a planned session is identified by its KEY, sent as
+// external_id (gman-<ISO week>-<day>-<slug>, e.g. gman-2026W49-thu-ftp-test), plus the tag "g-man". Intervals REPLACES any uid we
+// send with its own UUID, so uid is opaque: never sent, never relied on. Because upsertOnUid therefore never matches, we do our
+// OWN upsert: look the sessions up by external_id, create the new ones in one bulk POST (upsertOnUid=false) and change existing
+// ones with a PUT by id.
 //
 // WHAT THE TOOLS DO
-//   write_week_plan     (tier "confirm")  Writes the sessions of the CURRENT ISO week (Monday to Sunday, Europe/London) in ONE call:
-//                       POST /api/v1/athlete/{id}/events/bulk?upsertOnUid=true&updatePlanApplied=false. The spec says the bulk endpoint
-//                       supports upsertOnUid for a whole week (`upsert` matches external_id for OAuth apps only, so we do not use it).
-//                       The first write of a week is shown as a dry run and the athlete says yes. If the week already has gman-
-//                       sessions the same call is an update: sessions with a matching uid are changed, new ones are created, and
-//                       sessions that are not in the request are LEFT ALONE (use remove_planned_session to drop one).
-//   update_planned_session (tier "tell")  Changes ONE gman- session (move it to another day of this week, rename, change the text,
-//                       length, indoor flag or sport): PUT /api/v1/athlete/{id}/events/{eventId}.
-//   remove_planned_session (tier "tell")  Deletes ONE gman- session: DELETE /api/v1/athlete/{id}/events/{eventId} (never the range delete).
+//   write_week_plan     (tier "confirm")  Writes the sessions of the CURRENT ISO week (Monday to Sunday, Europe/London):
+//                       NEW sessions in ONE call: POST /api/v1/athlete/{id}/events/bulk?upsertOnUid=false&updatePlanApplied=false (no uid in
+//                       any body; both query values are REQUIRED by the spec), CHANGED sessions one PUT /api/v1/athlete/{id}/events/{eventId}
+//                       each. Sessions are matched on external_id. The first write of a week is shown as a dry run and the athlete says
+//                       yes. If the week already has gman- sessions the same call is an update; sessions that are not in the request
+//                       are LEFT ALONE (use remove_planned_session to drop one).
+//   update_planned_session (tier "tell")  Changes ONE gman- session, named by its `key` (move it to another day of this week, rename,
+//                       change the text, length, indoor flag or sport): PUT /api/v1/athlete/{id}/events/{eventId}. A move changes the day
+//                       in the key: the PUT carries the new external_id and the answer is checked to have kept it.
+//   remove_planned_session (tier "tell")  Deletes ONE gman- session by `key`: DELETE /api/v1/athlete/{id}/events/{eventId} (never the range delete).
 //   All three need the group "plan" to be switched on. It ships OFF.
+//   The undo log is written BEFORE the write, so it cannot hold the ids Intervals hands back. After a successful write the same log entry
+//   is updated with `result_ids` (the event id of every session written). Undo uses those ids (GET events/{eventId}); an entry without them
+//   is found again by external_id on the session's day.
 //
 // RULES
 //   - Dates outside the current week are refused. The week is worked out from the clock, never from the request.
-//   - uid = gman-<ISO week>-<day>-<slug> (e.g. gman-2026W49-thu-ftp-test), the same value in external_id, tag "g-man".
+//   - key = gman-<ISO week>-<day>-<slug> (e.g. gman-2026W49-thu-ftp-test), sent as external_id, plus tag "g-man". A body with a `uid` is refused.
 //   - Anchor session = category WORKOUT. Bonus or optional session = category NOTE. Descriptions are plain text: no Intervals
 //     workout syntax and no structured workout_doc are written (those fields are not on the allowlist).
-//   - Edit and delete only events whose uid starts "gman-" AND that carry the tag "g-man". Anything else is refused.
+//   - Edit and delete only events whose external_id starts "gman-" AND that carry the tag "g-man". Anything else is refused.
 //   - Undo (undo_last_write) restores or deletes exactly what the last write changed, and refuses if it was changed again since.
 //
-// ASSUMPTIONS TABLE (names from the OpenAPI Event / EventEx schemas; none seen in a live response yet)
+// ASSUMPTIONS TABLE (names from the OpenAPI Event / EventEx schemas)
+//   - CONFIRMED (live, 2 Dec 2026, on a calendar NOTE; the plan group is not live yet): Intervals replaces a non-UUID uid with its own
+//     UUID; external_id and tags are kept; a single-day event gets end_date_local = start + 1 day.
 //   - POST events/bulk takes a list of EventEx and returns a list of Event (in the same order, with numeric `id`). The query
-//     parameters `upsertOnUid` and `updatePlanApplied` are both REQUIRED by the spec; we send true and false.
-//   - Body fields we send: category, start_date_local, name, description, type, moving_time (seconds), indoor, uid, external_id, tags.
-//   - UNCONFIRMED: whether an upsert or a PUT replaces the whole event or only the fields we send. A PUT sends the full allowed
-//     record every time (so uid and the g-man tag can never be lost) and the answer is compared with the event before: any other
+//     parameters `upsertOnUid` and `updatePlanApplied` are both REQUIRED by the spec; we send false and false.
+//   - Body fields we send: category, start_date_local, name, description, type, moving_time (seconds), indoor, external_id, tags. NEVER uid.
+//   - GET events/{eventId} returns one event; 404 means gone, any other error is an error (never read as "gone").
+//   - UNCONFIRMED: whether a PUT replaces the whole event or only the fields we send. A PUT sends the full allowed
+//     record every time (so external_id and the g-man tag can never be lost) and the answer is compared with the event before: any other
 //     field that moved comes back as `unexpected_changes`. The full before-record is kept in the undo log.
-//   - UNCONFIRMED: whether a PUT may change `uid` (a move to another day changes the day in the uid). If not, the answer shows an old
-//     uid and `warnings` says so.
+//   - UNCONFIRMED: whether a PUT may change `external_id` (a move to another day changes the day in the key). If not, the answer shows an
+//     old key and `warnings` says so.
 //   - UNCONFIRMED: whether a plain-text description on a WORKOUT is accepted without `push_errors`. The result lists push_errors
 //     when the answer carries any. THE ONE-WORKOUT DEVICE-SYNC TEST (Zwift and Garmin) IS STILL TO DO before the group is switched on.
 //   - A WORKOUT with no workout structure may not sync to Zwift or Garmin at all; that is what the test is for.
 import { z } from "zod";
-import { type FetchFn, intervalsGet, shiftDate } from "./intervals";
+import { type FetchFn, IntervalsError, intervalsGet, shiftDate } from "./intervals";
 import { GMAN_PREFIX, GMAN_TAG, clearCalendarCache, isGmanOwned, slugify } from "./calendar";
-import { findByUid, keepFields } from "./calendarwrite";
-import { MAX_SESSIONS, currentWeek, dayOf, listWeekPlanEvents, ownedPlanEvents, parsePlanUid, planUid, weekMonday, type PlanWeek } from "./planweek";
+import { findByKey, getEventById, keepFields } from "./calendarwrite";
+import { MAX_SESSIONS, currentWeek, dayOf, listWeekPlanEvents, ownedPlanEvents, parsePlanKey, planKey, weekMonday, type PlanWeek } from "./planweek";
 import {
   PLAN_MAX_SECS, PLAN_MIN_SECS, PLAN_TYPES, PLAN_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, logThenWrite,
   type UndoEntry, type WriteEnv, type WriteRequest,
@@ -50,8 +63,12 @@ const MAX_DESCRIPTION = 1000;
 const validDate = (d: string) => DATE.test(d) && shiftDate(d, 0) === d;
 const keep = (e: any) => keepFields(e, PLAN_WRITE_FIELDS);
 const dayLabel = (date: string) => `${dayOf(date)} ${date}`;
-const BULK_QUERY = { upsertOnUid: true, updatePlanApplied: false } as const;
+const BULK_QUERY = { upsertOnUid: false, updatePlanApplied: false } as const;
 const eventPath = (env: WriteEnv, id: unknown) => `athlete/${env.INTERVALS_ATHLETE_ID}/events/${id}`;
+const bulkPath = (env: WriteEnv) => `athlete/${env.INTERVALS_ATHLETE_ID}/events/bulk`;
+const asId = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) ? v : undefined);
+const keyOf = (e: any): string => String(e?.external_id ?? e?.uid ?? ""); // older log records hold the key under uid too
+const READ_FAILED = "Could not read the calendar from intervals.icu, so nothing was changed.";
 
 // ---------------------------------------------------------------------------------------------
 // Inputs
@@ -75,9 +92,9 @@ export const weekPlanInput = {
 };
 
 export const updatePlannedInput = {
-  uid: z.string().describe("The planned session's uid, e.g. gman-2026W49-thu-ftp-test (from get_weekly_summary planned.sessions or get_calendar). Must start gman-"),
+  key: z.string().describe("The planned session's key, e.g. gman-2026W49-thu-ftp-test: the `gman-...` text shown as `key` (also `external_id`) in get_weekly_summary planned.sessions or get_calendar. Not the uid. Must start gman-"),
   changes: z.object({
-    date: z.string().optional().describe("Move it to this day (YYYY-MM-DD, inside the current week). The day in the uid changes with it"),
+    date: z.string().optional().describe("Move it to this day (YYYY-MM-DD, inside the current week). The day in the key changes with it"),
     name: z.string().optional(),
     description: z.string().optional().describe("Plain text, max 1000 characters"),
     type: z.enum(PLAN_TYPES).optional(),
@@ -88,7 +105,7 @@ export const updatePlannedInput = {
 };
 
 export const removePlannedInput = {
-  uid: z.string().describe("The planned session's uid (must start gman-, current week)"),
+  key: z.string().describe("The planned session's key (the `gman-...` text shown as `key` / `external_id`, not the uid; current week)"),
   dry_run: z.boolean().optional().describe("Default TRUE: only show what would be removed, write nothing. Pass false to really remove"),
 };
 
@@ -116,7 +133,7 @@ export function buildSession(s: SessionIn, week: PlanWeek): Record<string, unkno
   const name = textField(s.name, "name", MAX_NAME, true)!;
   const description = textField(s.description, "description", MAX_DESCRIPTION);
   const day = dayOf(s.date);
-  const uid = planUid(week.label, day, slugify(s.slug?.trim() || name));
+  const key = planKey(week.label, day, slugify(s.slug?.trim() || name));
   const anchor = s.kind === "anchor";
   if (anchor && !s.type) throw new WriteRefused(`Refused: the anchor session "${name}" needs a type (Ride, VirtualRide, Run or WeightTraining).`);
   if (!anchor && (s.duration_minutes !== undefined || s.indoor !== undefined)) {
@@ -130,8 +147,7 @@ export function buildSession(s: SessionIn, week: PlanWeek): Record<string, unkno
     ...(s.type ? { type: s.type } : {}),
     ...(anchor && s.duration_minutes !== undefined ? { moving_time: s.duration_minutes * 60 } : {}),
     ...(anchor && s.indoor !== undefined ? { indoor: s.indoor } : {}),
-    uid,
-    external_id: uid,
+    external_id: key, // the key: identity is external_id + tag (never a uid, Intervals assigns its own)
     tags: [GMAN_TAG],
   };
 }
@@ -152,7 +168,7 @@ function diffFields(have: any, want: Record<string, unknown>): { field: string; 
 }
 
 // After a real PUT: any field we did NOT send that moved (the spec does not say whether a PUT is partial or full).
-const SERVER_OWN = /^(icu_|ss_|updated$|push_errors$|carbs_|joules)/;
+const SERVER_OWN = /^(icu_|ss_|updated$|push_errors$|carbs_|joules|uid$|end_date_local$)/;
 function unexpectedMoves(before: any, after: any, sent: Record<string, unknown>) {
   if (!after || typeof after !== "object") return [];
   const out: { field: string; before: unknown; after: unknown }[] = [];
@@ -164,22 +180,20 @@ function unexpectedMoves(before: any, after: any, sent: Record<string, unknown>)
 }
 
 const pushErrorsOf = (events: any[]) =>
-  events.filter((e) => Array.isArray(e?.push_errors) && e.push_errors.length > 0).map((e) => ({ uid: e.uid, push_errors: e.push_errors }));
+  events.filter((e) => Array.isArray(e?.push_errors) && e.push_errors.length > 0).map((e) => ({ key: e.external_id, push_errors: e.push_errors }));
 
-// Find ONE planned session by uid: refuses a uid that is not ours, not in this week, or not found. Returns the stored event.
-async function findOwnedPlanned(env: WriteEnv, uid: string, week: PlanWeek, fetchFn?: FetchFn) {
-  if (!uid.startsWith(GMAN_PREFIX)) throw new WriteRefused(`Refused: ${uid || "(empty)"} does not start with ${GMAN_PREFIX}, so it is not ours to change.`);
-  const parsed = parsePlanUid(uid);
-  if (!parsed) throw new WriteRefused(`Refused: ${uid} is not a planned-session uid (expected gman-<ISO week>-<day>-<slug>).`);
-  if (parsed.week !== week.label) throw new WriteRefused(`Refused: ${uid} belongs to ${parsed.week}, not the current week ${week.label}.`);
+// Find ONE planned session by key: refuses a key that is not ours, not in this week, or not found. Returns the stored event.
+async function findOwnedPlanned(env: WriteEnv, key: string, week: PlanWeek, fetchFn?: FetchFn) {
+  if (!key.startsWith(GMAN_PREFIX)) throw new WriteRefused(`Refused: ${key || "(empty)"} does not start with ${GMAN_PREFIX}, so it is not ours to change.`);
+  const parsed = parsePlanKey(key);
+  if (!parsed) throw new WriteRefused(`Refused: ${key} is not a planned-session key (expected gman-<ISO week>-<day>-<slug>).`);
+  if (parsed.week !== week.label) throw new WriteRefused(`Refused: ${key} belongs to ${parsed.week}, not the current week ${week.label}.`);
   let event: any;
-  try { event = await findByUid(env, uid, parsed.date, fetchFn); } catch {
-    throw new Error("Could not read the calendar from intervals.icu, so nothing was changed.");
-  }
-  if (!event) throw new WriteRefused(`Refused: no planned session with uid ${uid} on ${parsed.date}. Check get_weekly_summary for the current uids.`);
-  if (!isGmanOwned(event)) throw new WriteRefused(`Refused: the event ${uid} is not tagged ${GMAN_TAG}, so it is not ours to change.`);
-  if (event.category !== "WORKOUT" && event.category !== "NOTE") throw new WriteRefused(`Refused: ${uid} is not a planned session (category ${event.category}).`);
-  if (!Number.isInteger(event.id)) throw new WriteRefused("Refused: the event has no numeric id, so it cannot be changed.");
+  try { event = await findByKey(env, key, parsed.date, fetchFn); } catch { throw new Error(READ_FAILED); }
+  if (!event) throw new WriteRefused(`Refused: no planned session with key ${key} on ${parsed.date}. Check get_weekly_summary for the current keys.`);
+  if (!isGmanOwned(event)) throw new WriteRefused(`Refused: the event ${key} is not tagged ${GMAN_TAG}, so it is not ours to change.`);
+  if (event.category !== "WORKOUT" && event.category !== "NOTE") throw new WriteRefused(`Refused: ${key} is not a planned session (category ${event.category}).`);
+  if (asId(event.id) === undefined) throw new WriteRefused("Refused: the event has no numeric id, so it cannot be changed.");
   return event;
 }
 
@@ -201,69 +215,102 @@ export async function writeWeekPlanTool(
     throw new WriteRefused(`Refused: give 1 to ${MAX_SESSIONS} sessions. Nothing was written.`);
   }
   const wanted = args.sessions.map((s) => buildSession(s, week));
-  const uids = wanted.map((b) => b.uid as string);
-  if (new Set(uids).size !== uids.length) throw new WriteRefused("Refused: two sessions have the same uid (same day and slug). Give one a different slug.");
+  const keys = wanted.map((b) => b.external_id as string);
+  if (new Set(keys).size !== keys.length) throw new WriteRefused("Refused: two sessions have the same key (same day and slug). Give one a different slug.");
 
   // What is already on the calendar this week? (If this read fails nothing is written: no undo copy could be kept.)
   let events: any[];
   try { events = await listWeekPlanEvents(env, week, fetchFn); } catch {
     throw new Error("Could not read this week's calendar from intervals.icu, so nothing was written (no undo copy could be kept).");
   }
-  const byUid = new Map(events.map((e) => [e.uid as string, e]));
-  for (const uid of uids) {
-    const e = byUid.get(uid);
-    if (e && !isGmanOwned(e)) throw new WriteRefused(`Refused: an event with uid ${uid} exists but is not tagged ${GMAN_TAG}, so it is not ours to change.`);
+  const byKey = new Map(events.map((e) => [e.external_id as string, e]));
+  for (const key of keys) {
+    const e = byKey.get(key);
+    if (e && !isGmanOwned(e)) throw new WriteRefused(`Refused: an event with key ${key} exists but is not tagged ${GMAN_TAG}, so it is not ours to change.`);
+    if (e && asId(e.id) === undefined) throw new WriteRefused(`Refused: the existing event ${key} has no numeric id, so it cannot be changed.`);
   }
   const owned = ownedPlanEvents(events);
 
-  const toSend: Record<string, unknown>[] = [];
   const creates: Record<string, unknown>[] = [];
-  const updates: { uid: string; changes: ReturnType<typeof diffFields>; previous_version: Record<string, unknown> }[] = [];
+  const updates: { key: string; id: number; body: Record<string, unknown>; changes: ReturnType<typeof diffFields>; previous_version: Record<string, unknown> }[] = [];
   const unchanged: string[] = [];
-  const previousList: { uid: string; existed: boolean; version: Record<string, unknown> | null }[] = [];
+  const previousList: { key: string; existed: boolean; id?: number; version: Record<string, unknown> | null }[] = [];
   for (const body of wanted) {
-    const have = byUid.get(body.uid as string);
-    if (!have) { toSend.push(body); creates.push(body); previousList.push({ uid: body.uid as string, existed: false, version: null }); continue; }
+    const key = body.external_id as string;
+    const have = byKey.get(key);
+    if (!have) { creates.push(body); previousList.push({ key, existed: false, version: null }); continue; }
     const changes = diffFields(have, body);
-    if (changes.length === 0) { unchanged.push(body.uid as string); continue; }
+    if (changes.length === 0) { unchanged.push(key); continue; }
     // keep tags the athlete added by hand, and make sure ours is there
     const merged = { ...body, tags: [...new Set([...(Array.isArray(have.tags) ? have.tags : []), GMAN_TAG])] };
-    toSend.push(merged);
-    updates.push({ uid: body.uid as string, changes, previous_version: keep(have) });
-    previousList.push({ uid: body.uid as string, existed: true, version: keep(have) });
+    updates.push({ key, id: have.id as number, body: merged, changes, previous_version: keep(have) });
+    previousList.push({ key, existed: true, id: have.id as number, version: keep(have) });
   }
-  const left = owned.filter((e) => !uids.includes(e.uid)).map((e) => ({ uid: e.uid, name: e.name, date: String(e.start_date_local).slice(0, 10) }));
+  const left = owned.filter((e) => !keys.includes(e.external_id)).map((e) => ({ key: e.external_id, name: e.name, date: String(e.start_date_local).slice(0, 10) }));
   const isUpdate = owned.length > 0;
   const base = {
     week: week.label, week_start: week.monday, week_end: week.sunday,
     tier: "confirm", first_write_of_week: !isUpdate, is_update: isUpdate,
-    will_create: creates.map((b) => ({ uid: b.uid, date: String(b.start_date_local).slice(0, 10), category: b.category, name: b.name, type: b.type, moving_time: b.moving_time, indoor: b.indoor, description: b.description })),
-    will_update: updates, unchanged, left_untouched: left,
+    will_create: creates.map((b) => ({ key: b.external_id, date: String(b.start_date_local).slice(0, 10), category: b.category, name: b.name, type: b.type, moving_time: b.moving_time, indoor: b.indoor, description: b.description })),
+    will_update: updates.map(({ key, changes, previous_version }) => ({ key, changes, previous_version })), unchanged, left_untouched: left,
     ...(left.length ? { note: "Sessions already planned this week but not in this request are left as they are. Use remove_planned_session to drop one." } : {}),
   };
-  if (toSend.length === 0) {
+  if (creates.length === 0 && updates.length === 0) {
     return asResult({ ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `Week ${week.label}: every session is already on the calendar as asked (nothing to write)` });
   }
-  const req: WriteRequest = { method: "POST", path: `athlete/${env.INTERVALS_ATHLETE_ID}/events/bulk`, query: BULK_QUERY, body: toSend };
-  const { path } = checkWrite(env, req); // the same checks a real write must pass (also proves the group is on)
+  // New sessions: ONE bulk POST. Changed sessions: one PUT by id each. (We never rely on Intervals matching a uid.)
+  const requests: WriteRequest[] = [];
+  if (creates.length) requests.push({ method: "POST", path: bulkPath(env), query: BULK_QUERY, body: creates });
+  for (const u of updates) requests.push({ method: "PUT", path: eventPath(env, u.id), body: u.body, group: "plan" });
+  const described = requests.map((r) => describeRequest(r, checkWrite(env, r).path)); // the same checks a real write must pass (also proves the group is on)
   const line = `Week ${week.label}: ${isUpdate ? "update" : "plan"}, ${creates.length} to add, ${updates.length} to change${unchanged.length ? `, ${unchanged.length} already as asked` : ""}`;
 
   if (dryRun) {
-    return asResult({ ...base, dry_run: true, undoable: true, request: describeRequest(req, path), summary: `${line} (dry run, nothing written)` });
+    return asResult({ ...base, dry_run: true, undoable: true, request: described[0], requests: described, summary: `${line} (dry run, nothing written)` });
   }
   if (!env.OAUTH_KV) throw new WriteRefused("refused: the undo log (KV) is not available, so nothing was written");
   const entry: UndoEntry = {
     tool: "write_week_plan", time: now.toISOString(), group: "plan",
-    endpoint: { method: "POST", path, query: { ...BULK_QUERY } },
-    previous: { week: week.label, sessions: previousList }, new: { week: week.label, sessions: toSend }, before_record: null, undoable: true,
+    endpoint: { method: requests[0].method, path: checkWrite(env, requests[0]).path, ...(requests[0].query ? { query: { ...BULK_QUERY } } : {}) },
+    previous: { week: week.label, sessions: previousList }, new: { week: week.label, sessions: [...creates, ...updates.map((u) => u.body)] }, before_record: null, undoable: true,
   };
-  const saved = await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the weekly plan");
+  // Several requests, one after the other. If a later one fails the earlier ones stay done and the undo log stays: the answer says so.
+  const send = async () => {
+    const out: { created: any[]; updated: any[]; failed?: string } = { created: [], updated: [] };
+    let done = 0;
+    if (creates.length) { const r = await guardedWrite(env, requests[0], fetchFn); out.created = Array.isArray(r) ? r : []; done++; }
+    for (const [i, u] of updates.entries()) {
+      try { out.updated.push(await guardedWrite(env, requests[(creates.length ? 1 : 0) + i], fetchFn)); done++; } catch (err) {
+        if (done === 0) throw err;
+        out.failed = `${u.key}${err instanceof IntervalsError ? ` (status ${err.status})` : ""}`;
+        break;
+      }
+    }
+    return out;
+  };
+  const afterWrite = (r: Awaited<ReturnType<typeof send>>) => {
+    const ids: Record<string, number> = {};
+    r.created.forEach((e, i) => {
+      const id = asId(e?.id), k = typeof e?.external_id === "string" ? e.external_id : (creates[i]?.external_id as string | undefined);
+      if (id !== undefined && k) ids[k] = id;
+    });
+    updates.slice(0, r.updated.length).forEach((u) => { ids[u.key] = u.id; });
+    return { keys: ids };
+  };
+  const result = await logThenWrite(env, now, entry, send, "the weekly plan", afterWrite);
   await clearCalendarCache(env); // so get_calendar shows the new notes at once
-  const list: any[] = Array.isArray(saved) ? saved : [];
-  const warnings = list.length === toSend.length ? [] : [`intervals.icu answered with ${list.length} event(s) for ${toSend.length} sent: check the calendar.`];
+  const list = [...result.created, ...result.updated];
+  const warnings: string[] = [];
+  if (result.created.length !== creates.length) warnings.push(`intervals.icu answered with ${result.created.length} new event(s) for ${creates.length} sent: check the calendar.`);
+  if (result.failed) warnings.push(`intervals.icu refused the change to ${result.failed}; the sessions before it were written. undo_last_write puts everything back.`);
+  for (const [i, e] of result.created.entries()) {
+    const sent = creates[i]?.external_id;
+    if (typeof e?.external_id === "string" && sent && e.external_id !== sent) warnings.push(`intervals.icu kept the key ${e.external_id} (asked for ${String(sent)}).`);
+  }
   const push_errors = pushErrorsOf(list);
+  const ids = afterWrite(result).keys;
   return asResult({
-    ...base, dry_run: false, undoable: true, event_ids: list.map((e) => ({ uid: e?.uid, id: e?.id })),
+    ...base, dry_run: false, undoable: true, event_ids: Object.entries(ids).map(([key, id]) => ({ key, id })),
     ...(push_errors.length ? { push_errors } : {}), ...(warnings.length ? { warnings } : {}),
     summary: `${line} (written, can be undone)`,
   });
@@ -274,14 +321,14 @@ export async function writeWeekPlanTool(
 // ---------------------------------------------------------------------------------------------
 export async function updatePlannedSessionTool(
   env: WriteEnv,
-  args: { uid: string; changes: { date?: string; name?: string; description?: string; type?: (typeof PLAN_TYPES)[number]; duration_minutes?: number; indoor?: boolean }; dry_run?: boolean },
+  args: { key: string; changes: { date?: string; name?: string; description?: string; type?: (typeof PLAN_TYPES)[number]; duration_minutes?: number; indoor?: boolean }; dry_run?: boolean },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
   const dryRun = args.dry_run !== false;
   const week = currentWeek(env, now);
-  const uid = String(args.uid ?? "").trim();
-  const existing = await findOwnedPlanned(env, uid, week, fetchFn);
+  const key = String(args.key ?? "").trim();
+  const existing = await findOwnedPlanned(env, key, week, fetchFn);
   const c = args.changes ?? {};
   const isNote = existing.category === "NOTE";
   if (isNote && (c.duration_minutes !== undefined || c.indoor !== undefined)) throw new WriteRefused("Refused: a bonus session is a note and carries no duration or indoor flag.");
@@ -293,31 +340,31 @@ export async function updatePlannedSessionTool(
   if (c.duration_minutes !== undefined) want.moving_time = c.duration_minutes * 60;
   if (c.indoor !== undefined) want.indoor = c.indoor;
   const oldDate = String(existing.start_date_local).slice(0, 10);
-  let newUid = uid;
+  let newKey = key;
   if (c.date !== undefined) {
     requireInWeek(c.date, week, "the new date");
     if (c.date !== oldDate) {
-      const slug = parsePlanUid(uid)!.slug;
-      newUid = planUid(week.label, dayOf(c.date), slug);
+      const slug = parsePlanKey(key)!.slug;
+      newKey = planKey(week.label, dayOf(c.date), slug);
       let clash: any;
-      try { clash = await findByUid(env, newUid, c.date, fetchFn); } catch { throw new Error("Could not read the calendar from intervals.icu, so nothing was changed."); }
-      if (clash) throw new WriteRefused(`Refused: ${newUid} already exists on ${c.date}. Give the session a different day or remove the other one first.`);
+      try { clash = await findByKey(env, newKey, c.date, fetchFn); } catch { throw new Error(READ_FAILED); }
+      if (clash) throw new WriteRefused(`Refused: ${newKey} already exists on ${c.date}. Give the session a different day or remove the other one first.`);
       want.start_date_local = `${c.date}T${String(existing.start_date_local).slice(11, 19) || "00:00:00"}`;
-      want.uid = newUid;
-      want.external_id = newUid;
+      want.external_id = newKey;
     }
   }
   const changes = diffFields(existing, want);
   const before = keep(existing);
-  const base = { uid, new_uid: newUid, tier: "tell", before };
-  if (changes.length === 0) return asResult({ ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `${uid}: no change needed (nothing written)` });
+  const base = { key, new_key: newKey, event_id: existing.id, tier: "tell", before };
+  if (changes.length === 0) return asResult({ ...base, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `${key}: no change needed (nothing written)` });
 
-  // The whole allowed record goes in every time, so uid and the g-man tag can never be lost, whatever a PUT does with missing fields.
+  // The whole allowed record goes in every time, so external_id and the g-man tag can never be lost, whatever a PUT does with missing fields.
   const body: Record<string, unknown> = { ...before, ...want, tags: [...new Set([...(Array.isArray(existing.tags) ? existing.tags : []), GMAN_TAG])] };
-  const req: WriteRequest = { method: "PUT", path: eventPath(env, existing.id), body };
+  const req: WriteRequest = { method: "PUT", path: eventPath(env, existing.id), body, group: "plan" };
   const { path } = checkWrite(env, req);
   const moved = c.date !== undefined && c.date !== oldDate;
-  const line = `${moved ? `Moved ${uid} to ${dayLabel(c.date!)}` : `Changed ${uid}`}${changes.filter((x) => x.field !== "start_date_local" && x.field !== "uid" && x.field !== "external_id").length ? `: ${changes.filter((x) => !["start_date_local", "uid", "external_id"].includes(x.field)).map((x) => x.field).join(", ")}` : ""}`;
+  const shown = changes.filter((x) => !["start_date_local", "external_id"].includes(x.field)).map((x) => x.field);
+  const line = `${moved ? `Moved ${key} to ${dayLabel(c.date!)}` : `Changed ${key}`}${shown.length ? `: ${shown.join(", ")}` : ""}`;
   const answer = { ...base, after: keep(body), changes };
   if (dryRun) return asResult({ ...answer, dry_run: true, undoable: true, request: describeRequest(req, path), summary: `${line} (dry run, nothing written)` });
 
@@ -325,10 +372,12 @@ export async function updatePlannedSessionTool(
     tool: "update_planned_session", time: now.toISOString(), group: "plan",
     endpoint: { method: "PUT", path }, previous: before, new: body, before_record: existing, undoable: true,
   };
-  const saved: any = await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the change");
+  const saved: any = await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the change", (r: any) => ({ event_id: asId(r?.id) ?? (existing.id as number) }));
   await clearCalendarCache(env);
   const warnings: string[] = [];
-  if (saved && typeof saved === "object" && typeof saved.uid === "string" && saved.uid !== body.uid) warnings.push(`intervals.icu kept the uid ${saved.uid} (asked for ${String(body.uid)}): the day in the uid no longer matches the date.`);
+  if (saved && typeof saved === "object" && typeof saved.external_id === "string" && saved.external_id !== body.external_id) {
+    warnings.push(`intervals.icu kept the key ${saved.external_id} (asked for ${String(body.external_id)}): the day in the key no longer matches the date.`);
+  }
   const unexpected = unexpectedMoves(existing, saved, body);
   const push_errors = pushErrorsOf(saved ? [saved] : []);
   return asResult({
@@ -341,31 +390,34 @@ export async function updatePlannedSessionTool(
 // ---------------------------------------------------------------------------------------------
 // remove_planned_session
 // ---------------------------------------------------------------------------------------------
-export async function removePlannedSessionTool(env: WriteEnv, args: { uid: string; dry_run?: boolean }, fetchFn?: FetchFn, now: Date = new Date()) {
+export async function removePlannedSessionTool(env: WriteEnv, args: { key: string; dry_run?: boolean }, fetchFn?: FetchFn, now: Date = new Date()) {
   const dryRun = args.dry_run !== false;
   const week = currentWeek(env, now);
-  const uid = String(args.uid ?? "").trim();
-  const existing = await findOwnedPlanned(env, uid, week, fetchFn);
+  const key = String(args.key ?? "").trim();
+  const existing = await findOwnedPlanned(env, key, week, fetchFn);
   const req: WriteRequest = { method: "DELETE", path: eventPath(env, existing.id), group: "plan" };
   const { path } = checkWrite(env, req);
-  const line = `Removed ${uid} (${existing.name ?? "unnamed"}, ${dayLabel(String(existing.start_date_local).slice(0, 10))})`;
-  const base = { uid, tier: "tell", removing: keep(existing) };
+  const line = `Removed ${key} (${existing.name ?? "unnamed"}, ${dayLabel(String(existing.start_date_local).slice(0, 10))})`;
+  const base = { key, event_id: existing.id, tier: "tell", removing: keep(existing) };
   if (dryRun) return asResult({ ...base, dry_run: true, undoable: true, request: describeRequest(req, path), summary: `${line} (dry run, nothing written)` });
   const entry: UndoEntry = {
     tool: "remove_planned_session", time: now.toISOString(), group: "plan",
-    endpoint: { method: "DELETE", path }, previous: keep(existing), new: { uid, removed: true }, before_record: existing, undoable: true,
+    endpoint: { method: "DELETE", path }, previous: keep(existing), new: { external_id: key, removed: true }, before_record: existing, undoable: true,
   };
-  await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the removal");
+  await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the removal", () => ({ event_id: existing.id as number }));
   await clearCalendarCache(env);
   return asResult({ ...base, dry_run: false, undoable: true, summary: `${line} (written, can be undone)` });
 }
 
 // ---------------------------------------------------------------------------------------------
 // UNDO of the three plan tools (called by undo_last_write in writetools.ts). Restores or deletes exactly what the write changed:
-//   write_week_plan        new sessions are deleted (one DELETE each); changed ones are put back with ONE bulk upsert
-//   update_planned_session the previous record is put back with a PUT
-//   remove_planned_session the session is created again with a bulk upsert of one
-// Every event is re-read first: it must carry uid gman- AND tag g-man, and must still look as the write left it.
+//   write_week_plan        new sessions are deleted (one DELETE by id each); changed ones are put back (one PUT by id each)
+//   update_planned_session the previous record is put back with a PUT by id
+//   remove_planned_session the session is created again with a bulk POST (upsertOnUid=false) of one
+// FINDING EACH EVENT: by the id kept in the log (GET events/{eventId}); an entry without ids is found by its key on its day.
+// "Gone" is reported only for a 404 (or a key not on that day). Every event must carry external_id gman- AND tag g-man, and must still
+// look as the write left it (name, description, category, type, length, indoor, day; Intervals' own extras are ignored).
+// The DRY RUN follows the same path and lists the requests it would send.
 // ---------------------------------------------------------------------------------------------
 const DRIFT_FIELDS = ["name", "description", "category", "type", "moving_time", "indoor"] as const;
 
@@ -375,19 +427,25 @@ function drifted(current: any, written: Record<string, unknown>): string[] {
   return out;
 }
 
-// All plan events (any owner) between two dates, to look sessions up by uid.
-async function readRange(env: WriteEnv, oldest: string, newest: string, fetchFn?: FetchFn): Promise<Map<string, any>> {
-  let list: any;
-  try { list = await intervalsGet(env, `events?oldest=${oldest}&newest=${newest}&category=WORKOUT,NOTE`, fetchFn); } catch {
-    throw new Error("Could not read the calendar from intervals.icu, so nothing was changed.");
-  }
-  if (!Array.isArray(list)) throw new Error("Could not read the calendar from intervals.icu, so nothing was changed.");
-  return new Map(list.filter((e: any) => typeof e?.uid === "string").map((e: any) => [e.uid as string, e]));
+// Looks events up for undo: by logged id when there is one, else by key from ONE read of the day range (made on first need).
+function eventFinder(env: WriteEnv, entry: UndoEntry, oldest: string, newest: string, fetchFn?: FetchFn) {
+  let range: Map<string, any> | undefined;
+  return async (key: string, id: number | undefined): Promise<any | undefined> => {
+    try {
+      if (id !== undefined) return await getEventById(env, id, fetchFn);
+      if (!range) {
+        const list = await intervalsGet(env, `events?oldest=${oldest}&newest=${newest}&category=WORKOUT,NOTE`, fetchFn);
+        if (!Array.isArray(list)) throw new Error("bad answer");
+        range = new Map(list.filter((e: any) => typeof e?.external_id === "string").map((e: any) => [e.external_id as string, e]));
+      }
+      return range.get(key);
+    } catch { throw new Error(READ_FAILED); }
+  };
 }
 
-function requireOwned(current: any, uid: string) {
-  if (!isGmanOwned(current)) throw new WriteRefused(`Refused: the event ${uid} is not tagged ${GMAN_TAG}, so it is not ours to change.`);
-  if (!Number.isInteger(current.id)) throw new WriteRefused("Refused: the event has no numeric id, so it cannot be changed.");
+function requireOwned(current: any, key: string) {
+  if (!isGmanOwned(current)) throw new WriteRefused(`Refused: the event ${key} is not tagged ${GMAN_TAG} (or has no ${GMAN_PREFIX} external_id), so it is not ours to change.`);
+  if (asId(current.id) === undefined) throw new WriteRefused("Refused: the event has no numeric id, so it cannot be changed.");
 }
 
 export async function undoPlan(env: WriteEnv, entry: UndoEntry, dryRun: boolean, fetchFn?: FetchFn, now: Date = new Date()) {
@@ -400,45 +458,52 @@ export async function undoPlan(env: WriteEnv, entry: UndoEntry, dryRun: boolean,
 
   if (entry.tool === "write_week_plan") {
     const written = (entry.new as any).sessions as Record<string, unknown>[] | undefined;
-    const prev = (entry.previous as any).sessions as { uid: string; existed: boolean; version: Record<string, unknown> | null }[] | undefined;
+    const prev = (entry.previous as any).sessions as { key?: string; uid?: string; existed: boolean; version: Record<string, unknown> | null }[] | undefined;
     if (!Array.isArray(written) || !Array.isArray(prev) || written.length === 0) throw incomplete();
     const dates = written.map((b) => String(b.start_date_local).slice(0, 10)).sort();
-    const current = await readRange(env, dates[0], dates[dates.length - 1], fetchFn);
-    const restore: Record<string, unknown>[] = [];
+    const find = eventFinder(env, entry, dates[0], dates[dates.length - 1], fetchFn);
+    const puts: WriteRequest[] = [], deletes: WriteRequest[] = [];
     for (const w of written) {
-      const uid = String(w.uid), p = prev.find((x) => x.uid === uid);
-      if (!parsePlanUid(uid) || !p) throw incomplete();
-      const cur = current.get(uid);
-      if (!cur) { gone.push(uid); continue; }
-      requireOwned(cur, uid);
+      const key = keyOf(w), p = prev.find((x) => String(x.key ?? x.uid) === key);
+      if (!parsePlanKey(key) || !p) throw incomplete();
+      const cur = await find(key, asId(entry.result_ids?.keys?.[key]));
+      if (!cur) { gone.push(key); continue; }
+      requireOwned(cur, key);
       const d = drifted(cur, w);
-      if (d.length) throw new WriteRefused(`Refused: ${uid} was changed again since (${d.join(", ")}), so undo would overwrite that. Fix it by hand in intervals.icu.`);
-      if (p.existed && p.version) restore.push(p.version);
-      else requests.push({ method: "DELETE", path: eventPath(env, cur.id), group: "plan" });
+      if (d.length) {
+        // A change that was never sent (a later step failed): the event still looks as it did before, so there is nothing to put back.
+        if (p.existed && p.version && drifted(cur, p.version).length === 0) continue;
+        throw new WriteRefused(`Refused: ${key} was changed again since (${d.join(", ")}), so undo would overwrite that. Fix it by hand in intervals.icu.`);
+      }
+      if (p.existed && p.version) puts.push({ method: "PUT", path: eventPath(env, cur.id), body: keep(p.version), group: "plan" }); // restores first, deletes after
+      else deletes.push({ method: "DELETE", path: eventPath(env, cur.id), group: "plan" });
     }
-    if (restore.length) requests.unshift({ method: "POST", path: entry.endpoint.path, query: { ...BULK_QUERY }, body: restore }); // restores first, deletes after
-    line = `Undo: ${requests.filter((r) => r.method === "DELETE").length} planned session(s) removed, ${restore.length} put back as before`;
+    requests.push(...puts, ...deletes);
+    line = `Undo: ${deletes.length} planned session(s) removed, ${puts.length} put back as before`;
   } else if (entry.tool === "update_planned_session") {
     const written = entry.new as Record<string, unknown>;
-    const uid = String(written.uid ?? "");
+    const key = keyOf(written);
     const date = String(written.start_date_local ?? "").slice(0, 10);
-    if (!parsePlanUid(uid) || !DATE.test(date)) throw incomplete();
-    const cur = (await readRange(env, date, date, fetchFn)).get(uid);
-    if (!cur) return { markUndone: false, data: { ...base, uid, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `The session ${uid} is not on the calendar any more (nothing to undo).` } };
-    requireOwned(cur, uid);
+    if (!parsePlanKey(key) || !DATE.test(date)) throw incomplete();
+    const cur = await eventFinder(env, entry, date, date, fetchFn)(key, asId(entry.result_ids?.event_id));
+    if (!cur) return { markUndone: !dryRun, data: { ...base, key, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `The session ${key} is not on the calendar any more (nothing to undo).` } };
+    requireOwned(cur, key);
     const d = drifted(cur, written);
-    if (d.length) throw new WriteRefused(`Refused: ${uid} was changed again since (${d.join(", ")}), so undo would overwrite that. Fix it by hand in intervals.icu.`);
-    requests.push({ method: "PUT", path: eventPath(env, cur.id), body: entry.previous });
-    line = `Undo: put ${String(entry.previous.uid ?? uid)} back as it was`;
+    if (d.length) throw new WriteRefused(`Refused: ${key} was changed again since (${d.join(", ")}), so undo would overwrite that. Fix it by hand in intervals.icu.`);
+    requests.push({ method: "PUT", path: eventPath(env, cur.id), body: keep(entry.previous), group: "plan" });
+    line = `Undo: put ${keyOf(entry.previous) || key} back as it was`;
   } else {
     const prev = entry.previous;
-    const uid = String(prev.uid ?? ""), date = String(prev.start_date_local ?? "").slice(0, 10);
-    if (!parsePlanUid(uid) || !DATE.test(date)) throw incomplete();
-    if ((await readRange(env, date, date, fetchFn)).has(uid)) {
-      return { markUndone: !dryRun, data: { ...base, uid, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `The session ${uid} is already back on the calendar (nothing to restore).` } };
+    const key = keyOf(prev), date = String(prev.start_date_local ?? "").slice(0, 10);
+    if (!parsePlanKey(key) || !DATE.test(date)) throw incomplete();
+    // The removed event's id no longer exists, so look for the key on its day: is the session already back?
+    const back = await eventFinder(env, entry, date, date, fetchFn)(key, undefined);
+    if (back) {
+      if (!isGmanOwned(back)) throw new WriteRefused(`Refused: an event with key ${key} is on ${date} but is not tagged ${GMAN_TAG}, so it is not ours to touch.`);
+      return { markUndone: !dryRun, data: { ...base, key, dry_run: dryRun, undoable: false, nothing_to_change: true, summary: `The session ${key} is already back on the calendar (nothing to restore).` } };
     }
-    requests.push({ method: "POST", path: `athlete/${env.INTERVALS_ATHLETE_ID}/events/bulk`, query: { ...BULK_QUERY }, body: [prev] });
-    line = `Undo: put the removed session ${uid} back`;
+    requests.push({ method: "POST", path: bulkPath(env), query: { ...BULK_QUERY }, body: [keep(prev)] });
+    line = `Undo: put the removed session ${key} back`;
   }
 
   const described = requests.map((r) => describeRequest(r, checkWrite(env, r).path)); // every request passes the guard before anything is sent

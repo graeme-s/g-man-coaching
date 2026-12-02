@@ -1,18 +1,20 @@
-// WEEKLY PLAN: shared week and uid helpers, and the read of the planned sessions (issue #56, group "plan").
+// WEEKLY PLAN: shared week and key helpers, and the read of the planned sessions (issue #56, group "plan").
 // Used by the write tools (planwrite.ts), by the write guard (writes.ts) and by get_weekly_summary (weekly.ts).
 // Pure date maths plus ONE read-only GET; nothing here writes.
 //
 // THE WEEK: the current ISO week, Monday to Sunday, in the athlete's timezone (Europe/London). The label is
 // "<year>W<week>", e.g. 2026W49 (the ISO year, so the first days of January can belong to the old year's week 52/53).
 //
-// THE UID of a planned session: gman-<ISO week>-<day>-<slug>, e.g. gman-2026W49-thu-ftp-test. The same text goes in
-// external_id. The tag "g-man" is added too. The uid says which week and day the session belongs to, so a uid from
-// another week can be recognised and refused without any lookup.
+// THE KEY of a planned session: gman-<ISO week>-<day>-<slug>, e.g. gman-2026W49-thu-ftp-test. It is sent as external_id
+// (never as uid: Intervals replaces a uid with its own UUID, CONFIRMED live 2 Dec 2026). The tag "g-man" is added too.
+// The key says which week and day the session belongs to, so a key from another week can be recognised and refused
+// without any lookup.
 //
 // ASSUMPTIONS TABLE (names from the OpenAPI Event schema; none seen in a live response yet)
 //   - listEvents `category=WORKOUT,NOTE` filters by category (the calendar read uses the same parameter).
-//   - Each event in the list has `uid`, `tags`, `category`, `type`, `start_date_local`, `name`, `description`, `moving_time`, `indoor`, `id`.
-//     If a list answer left out `uid` or `tags`, planned sessions would not be recognised: they would simply not show as planned.
+//   - Each event in the list has `external_id`, `tags`, `category`, `type`, `start_date_local`, `name`, `description`, `moving_time`, `indoor`, `id`.
+//     CONFIRMED live (2 Dec 2026, calendar events): external_id and tags are kept as sent; uid is replaced by Intervals' own UUID.
+//     If a list answer left out `external_id` or `tags`, planned sessions would not be recognised: they would simply not show as planned.
 import { type FetchFn, type IntervalsEnv, intervalsGet, shiftDate, todayFor, weekStartOf } from "./intervals";
 import { GMAN_PREFIX, isGmanOwned } from "./calendar";
 
@@ -52,26 +54,26 @@ export function currentWeek(env: IntervalsEnv, now: Date): PlanWeek {
 export const dayOf = (date: string): Day => DAYS[(new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7];
 export const dateOfDay = (monday: string, day: Day) => shiftDate(monday, DAYS.indexOf(day));
 
-export const planUid = (label: string, day: Day, slug: string) => `${GMAN_PREFIX}${label}-${day}-${slug}`;
+export const planKey = (label: string, day: Day, slug: string) => `${GMAN_PREFIX}${label}-${day}-${slug}`;
 
-// The exact shape of a plan uid (the week label keeps its capital W, as in gman-2026W49-thu-ftp-test).
-export const PLAN_UID = /^gman-(\d{4}W\d{2})-(mon|tue|wed|thu|fri|sat|sun)-([a-z0-9][a-z0-9-]{0,39})$/;
+// The exact shape of a plan key (the week label keeps its capital W, as in gman-2026W49-thu-ftp-test).
+export const PLAN_KEY = /^gman-(\d{4}W\d{2})-(mon|tue|wed|thu|fri|sat|sun)-([a-z0-9][a-z0-9-]{0,39})$/;
 
-export function parsePlanUid(uid: unknown): { week: string; day: Day; slug: string; date: string } | undefined {
-  const m = typeof uid === "string" ? PLAN_UID.exec(uid) : null;
+export function parsePlanKey(key: unknown): { week: string; day: Day; slug: string; date: string } | undefined {
+  const m = typeof key === "string" ? PLAN_KEY.exec(key) : null;
   const monday = m ? weekMonday(m[1]) : undefined;
   if (!m || !monday) return undefined;
   return { week: m[1], day: m[2] as Day, slug: m[3], date: dateOfDay(monday, m[2] as Day) };
 }
 
-// All WORKOUT and NOTE events of one week whose uid has the plan shape (owned or not: the caller checks ownership).
+// All WORKOUT and NOTE events of one week whose external_id has the plan shape (owned or not: the caller checks ownership).
 // THROWS if the read fails; callers turn that into a refusal (writes) or a `planned_unavailable` flag (the summary).
 export async function listWeekPlanEvents(env: IntervalsEnv, week: PlanWeek, fetchFn?: FetchFn): Promise<any[]> {
   const data = await intervalsGet(env, `events?oldest=${week.monday}&newest=${week.sunday}&category=${PLAN_CATEGORIES.join(",")}`, fetchFn);
   if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
-  return data.filter((e: any) => parsePlanUid(e?.uid)?.week === week.label);
+  return data.filter((e: any) => parsePlanKey(e?.external_id)?.week === week.label);
 }
 
-// Only the sessions the Worker owns (uid prefix AND tag), oldest first.
+// Only the sessions the Worker owns (external_id prefix AND tag), oldest first.
 export const ownedPlanEvents = (events: any[]) =>
-  events.filter(isGmanOwned).sort((a, b) => String(a.start_date_local).localeCompare(String(b.start_date_local)) || String(a.uid).localeCompare(String(b.uid)));
+  events.filter(isGmanOwned).sort((a, b) => String(a.start_date_local).localeCompare(String(b.start_date_local)) || String(a.external_id).localeCompare(String(b.external_id)));

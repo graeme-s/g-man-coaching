@@ -152,13 +152,13 @@ export function streakOf(weeks: { in_progress: boolean; hit: boolean }[]): numbe
 
 // ---------------------------------------------------------------------------------------------
 // PLANNED VS DONE (issue #56), current week only. The planned sessions are the calendar events this connector wrote
-// (uid starts "gman-<this ISO week>-" AND tag "g-man"; WORKOUT = anchor, NOTE = bonus). One extra read of the calendar.
+// (external_id starts "gman-<this ISO week>-" AND tag "g-man"; Intervals' own uid is ignored; WORKOUT = anchor, NOTE = bonus). One extra read of the calendar.
 // MATCHING RULE (deliberately simple): a planned session is DONE when an activity (duplicates left out) happened on the SAME
 // DAY in the SAME SPORT FAMILY: any ride type (Ride, VirtualRide...) matches a planned Ride or VirtualRide; Run matches Run;
 // WeightTraining matches WeightTraining (15 minutes or more, as for the session count). One activity satisfies one planned
 // session only, anchors first. A planned session with no sport (a bonus note without a type) has done: null (cannot tell).
 // Not compared: duration, intensity, whether the workout was followed.
-// FIELDS (OpenAPI Event, not yet seen live): uid, tags, category, type, start_date_local, name, id.
+// FIELDS (OpenAPI Event; external_id and tags CONFIRMED live 2 Dec 2026 on calendar events): external_id, uid, tags, category, type, start_date_local, name, id.
 // ---------------------------------------------------------------------------------------------
 const familyOf = (type: unknown): string | undefined => (typeof type === "string" && type ? sportOf(type) ?? type.toLowerCase() : undefined);
 
@@ -181,10 +181,10 @@ export function buildPlanned(events: any[], activities: any[], week: PlanWeek, t
       if (at >= 0) matched = free.splice(at, 1)[0].a;
     }
     return {
-      uid: e.uid as string, date, day: dayOf(date), kind: anchor ? "anchor" : "bonus", name: e.name as string | undefined, type: e.type as string | undefined, done,
+      key: e.external_id as string, uid: e.uid as string | undefined, date, day: dayOf(date), kind: anchor ? "anchor" : "bonus", name: e.name as string | undefined, type: e.type as string | undefined, done,
       ...(matched ? { matched_activity: { id: matched.id, name: matched.name, type: matched.type } } : {}),
     };
-  }).sort((x, y) => x.date.localeCompare(y.date) || x.uid.localeCompare(y.uid));
+  }).sort((x, y) => x.date.localeCompare(y.date) || x.key.localeCompare(y.key));
   const anchors = sessions.filter((x) => x.kind === "anchor");
   return {
     week: week.label, anchors_planned: anchors.length, anchors_done: anchors.filter((x) => x.done === true).length,

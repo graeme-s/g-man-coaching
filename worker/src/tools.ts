@@ -355,11 +355,13 @@ export const weeklyOutput = {
     week: z.string().describe("The current ISO week, e.g. 2026W49"),
     anchors_planned: z.number(), anchors_done: z.number(), bonus_planned: z.number(), bonus_done: z.number(),
     sessions: z.array(z.object({
-      uid: z.string(), date: z.string(), day: z.string(), kind: z.enum(["anchor", "bonus"]), name: z.string().optional(), type: z.string().optional(),
+      key: z.string().optional().describe("The session's `gman-<week>-<day>-<slug>` key (its external_id): use it with update_planned_session / remove_planned_session"),
+      uid: z.string().optional().describe("Intervals' own opaque id; do not use it"),
+      date: z.string(), day: z.string(), kind: z.enum(["anchor", "bonus"]), name: z.string().optional(), type: z.string().optional(),
       done: z.boolean().optional().describe("true = an activity of the same sport family happened that day; false = none yet; left out = cannot tell (no sport on the planned session)"),
       matched_activity: z.object({ id: z.union([z.string(), z.number()]).optional(), name: z.string().optional(), type: z.string().optional() }).optional(),
     })).optional().describe("Left out when nothing is planned"),
-  }).optional().describe("Planned vs done for the CURRENT week, from the sessions this connector wrote to the calendar (uid gman-<week>-..., tag g-man)"),
+  }).optional().describe("Planned vs done for the CURRENT week, from the sessions this connector wrote to the calendar (external_id gman-<week>-..., tag g-man)"),
   anchors_planned: z.number().optional().describe("Same as planned.anchors_planned"),
   anchors_done: z.number().optional().describe("Same as planned.anchors_done"),
   planned_unavailable: z.boolean().optional().describe("true when the calendar could not be read: the rest of the summary is unaffected"),
@@ -377,8 +379,9 @@ export const calendarOutput = {
   count: z.number().optional(),
   events: z.array(z.object({
     id: z.union([z.string(), z.number()]).optional(),
-    uid: z.string().optional().describe("intervals.icu uid. Starts with `gman-` for entries this connector created"),
-    external_id: z.string().optional().describe("Also starts with `gman-` for entries this connector created"),
+    uid: z.string().optional().describe("intervals.icu's own opaque id (a UUID it assigns itself). Never use it to recognise our entries"),
+    external_id: z.string().optional().describe("Starts with `gman-` for entries this connector created"),
+    key: z.string().optional().describe("Same as external_id: the identity of an entry this connector created (`gman-...`)"),
     category: z.enum(["RACE_A", "RACE_B", "RACE_C", "SICK", "INJURED", "HOLIDAY", "NOTE"]),
     start_date_local: z.string().describe("Local date-time; the date is the first 10 characters"),
     end_date_local: z.string().optional().describe("Only on multi-day entries"),
@@ -386,7 +389,7 @@ export const calendarOutput = {
     description: z.string().optional().describe("Cut at 1000 characters"),
     type: z.string().optional().describe("Sport, for races"),
     tags: z.array(z.string()).describe("Tags on the entry; `g-man` marks entries this connector created"),
-    gman_owned: z.boolean().describe("true when uid or external_id starts with `gman-` or the tag `g-man` is present: the connector may change these; every other entry belongs to the athlete"),
+    gman_owned: z.boolean().describe("true when external_id starts with `gman-` AND the tag `g-man` is present (the uid is ignored): the connector may change these; every other entry belongs to the athlete"),
   })).optional().describe("Oldest first; [] means the calendar is empty for these dates. Omitted when calendar_unavailable"),
   calendar_unavailable: z.boolean().optional().describe("true = intervals.icu could not be read; an absent `events` does NOT mean an empty calendar"),
 };
@@ -493,7 +496,7 @@ export const toolDescriptions = {
   get_calendar:
     `The athlete's intervals.icu calendar context: races (RACE_A = main goal, RACE_B, RACE_C), illness (SICK), injury (INJURED), holidays (HOLIDAY) and notes (NOTE), from days_back days ago (default ${DEFAULT_DAYS_BACK}) to days_ahead days ahead (default ${DEFAULT_DAYS_AHEAD}), Europe/London dates. ` +
     "Use it before planning or judging load: a holiday, illness or injury explains a gap or a low week, and a race sets the target date (get_snapshot also gives next_race and days_to_next_race). " +
-    "Each event has id, uid, external_id, start_date_local, end_date_local (multi-day only), category, name, description, type, tags and gman_owned (true for entries created by this connector: uid or external_id starting `gman-`, tag `g-man`; everything else is the athlete's own and must not be changed). " +
+    "Each event has id, uid (intervals.icu's own opaque id, never relied on), external_id and its copy `key`, start_date_local, end_date_local (multi-day entries; intervals.icu also adds it to single-day ones), category, name, description, type, tags and gman_owned (true for entries created by this connector: key / external_id starting `gman-` AND tag `g-man`; everything else is the athlete's own and must not be changed). " +
     "Planned workouts and training-plan entries are never included. `events: []` means nothing is on the calendar for those dates; `calendar_unavailable: true` means it could not be read (say so, do not assume it is empty). Cached for 15 minutes. " + GLOSSARY,
   get_power_curve:
     `Best power (watts) for each window in days (default ${DEFAULT_WINDOWS.join(" and ")}, each ending today, Europe/London dates) at each duration ` +
@@ -563,7 +566,7 @@ export const toolDescriptions = {
     "Indoor or outdoor is decided from the recording's streams only: a ride with a power (watts) stream is indoor, because the athlete has no outdoor power meter (Zwift rides also carry a virtual latlng stream, so GPS can't be used); the type name and trainer flag are never used. " +
     "Empty weeks are present with zeros. current_streak = completed weeks in a row (most recent first) that hit the target; the in-progress week adds 1 only once it has hit, and a week still short of target does not break the streak. " +
     "this_week = {sessions, target, remaining}. The streak can only look back as far as the weeks requested, so ask for more weeks for a long streak. " +
-    "PLANNED VS DONE (current week only): `planned` lists the sessions this connector wrote to the calendar with write_week_plan (uid gman-<ISO week>-<day>-<slug>): per session uid, date, day, kind (anchor = WORKOUT, bonus = NOTE), name, type, done and matched_activity, plus anchors_planned, anchors_done, bonus_planned, bonus_done (also top-level anchors_planned and anchors_done). " +
+    "PLANNED VS DONE (current week only): `planned` lists the sessions this connector wrote to the calendar with write_week_plan (external_id gman-<ISO week>-<day>-<slug>, tag g-man): per session key (that external_id; pass it to update_planned_session / remove_planned_session), uid (intervals.icu's own opaque id, ignore it), date, day, kind (anchor = WORKOUT, bonus = NOTE), name, type, done and matched_activity, plus anchors_planned, anchors_done, bonus_planned, bonus_done (also top-level anchors_planned and anchors_done). " +
     "done is true when an activity happened the SAME DAY in the SAME SPORT FAMILY (any ride type for Ride or VirtualRide, Run, WeightTraining of 15+ minutes); it does not judge whether the workout was followed. done left out = cannot tell (no sport on the planned session, e.g. a bonus note). " +
     "planned is empty when nothing is planned; planned_unavailable true means the calendar could not be read (the rest is unaffected). " + GLOSSARY,
   get_trends:
