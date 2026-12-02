@@ -10,7 +10,7 @@ import {
   shiftDate,
   todayFor,
 } from "./intervals";
-import { splitDuplicates } from "./duplicates";
+import { hasPower, splitDuplicates } from "./duplicates";
 import { type FormMode, type FormZone, formPercent, parseFormMode, zoneFor } from "./form";
 
 export const DEFAULT_TREND_DAYS = 90;
@@ -30,6 +30,11 @@ const CACHE_SECONDS = 60 * 60; // responses are cached for 1 hour
 //         intervals.icu). Source = the latest non-duplicate cycling activity (type Ride or VirtualRide) of each day.
 //         FALLBACK only when no activity in the window has it: the wellness `sportInfo` array (entries like
 //         { type, eftp }; ASSUMPTION, never seen in real data). We prefer type "Ride", else the first numeric eftp.
+//   z2_efficiency: CONFIRMED field names from the OpenAPI spec (docs/intervals-openapi.json, Activity schema):
+//         `icu_power_hr_z2` (number, watts per bpm in Z2) and `icu_power_hr_z2_mins` (integer, minutes spent in Z2).
+//         Reference values from the coach: 23 Nov 1.34 (8 min, excluded), 29 Nov 1.38 (26 min, included).
+//         Same activities as eFTP (one fetch is shared). Rule (ticket #50): non-duplicate, real power (hasPower from
+//         duplicates.ts, never `type` or `trainer`) and at least Z2_MIN_MINUTES minutes in Z2.
 // ---------------------------------------------------------------------------------------------
 export const FIELDS = {
   weight: ["weight"],
@@ -47,7 +52,11 @@ export const EFTP_ACTIVITY = { field: "icu_rolling_ftp", types: ["Ride", "Virtua
 export const EFTP_SOURCE_ACTIVITIES = "activities.icu_rolling_ftp";
 export const EFTP_SOURCE_FALLBACK = "FALLBACK wellness.sportInfo (no activity had icu_rolling_ftp)";
 
-export const METRICS = ["weight", "hrv", "restingHR", "sleepSecs", "eftp", "ctl", "atl", "form", "form_pct", "ramp", "steps"] as const;
+// Z2 power:HR (aerobic efficiency) of indoor rides. Field names are in the table at the top of this file.
+export const Z2_ACTIVITY = { value: "icu_power_hr_z2", minutes: "icu_power_hr_z2_mins", date: "start_date_local" } as const;
+export const Z2_MIN_MINUTES = 20; // a ride with less time in Z2 says little about aerobic efficiency, so it is left out
+
+export const METRICS = ["weight", "hrv", "restingHR", "sleepSecs", "eftp", "ctl", "atl", "form", "form_pct", "ramp", "steps", "z2_efficiency"] as const;
 export type Metric = (typeof METRICS)[number];
 
 // Metrics that are noisy day to day, so they also get a 7-day rolling average.
@@ -68,7 +77,12 @@ export const FLAT_THRESHOLDS: Record<Metric, { amount: number; relative?: boolea
   form_pct: { amount: 5 }, // percentage points
   ramp: { amount: 1 }, // CTL points per week (confirmed by the coach)
   steps: { amount: 1000 }, // steps per day, compared on the 7-day average (confirmed by the coach)
+  z2_efficiency: { amount: 0.03 }, // W per bpm (confirmed by the coach in ticket #50)
 };
+
+// Metrics whose 28-day change uses the "available days" method (averages of the days that have data, see NOISY_CHANGE).
+// These are the rolling metrics plus z2_efficiency, which only has a value on days with a long enough Z2 ride.
+export const AVAILABLE_DAYS_METRICS: readonly Metric[] = [...ROLLING_METRICS, "z2_efficiency"];
 
 // Days of history fetched before the returned window. The 28-day change may look back as far as 42 days
 // from today (see NOISY_CHANGE below), so this must be at least that. It also warms up the rolling average.
@@ -208,6 +222,26 @@ export function thenLevel(values: (number | null)[], dates: string[], windows: r
   return null;
 }
 
+// Z2 power:HR per day from activities (W/bpm). Keeps only non-duplicate rides with real power and at least
+// Z2_MIN_MINUTES in Z2; if two rides qualify on one day their values are averaged. Null where the day has none.
+export function z2FromActivities(activities: any[], dates: string[]): (number | null)[] {
+  const { kept } = splitDuplicates(activities);
+  const perDay = new Map<string, number[]>();
+  for (const a of kept) {
+    const value = asNum(a?.[Z2_ACTIVITY.value]);
+    const mins = asNum(a?.[Z2_ACTIVITY.minutes]);
+    const start = a?.[Z2_ACTIVITY.date];
+    if (value === null || value <= 0 || mins === null || mins < Z2_MIN_MINUTES || typeof start !== "string") continue;
+    if (!hasPower(a)) continue; // indoor = has power; type and trainer are never used
+    const day = start.slice(0, 10);
+    perDay.set(day, [...(perDay.get(day) ?? []), value]);
+  }
+  return dates.map((d) => {
+    const v = perDay.get(d);
+    return v ? round2(v.reduce((x, y) => x + y, 0) / v.length) : null;
+  });
+}
+
 // Form = fitness minus fatigue; null if either is missing.
 export const computeForm = (ctl: number | null, atl: number | null) => (ctl === null || atl === null ? null : round2(ctl - atl));
 
@@ -251,7 +285,8 @@ export function eftpFromActivities(activities: any[], dates: string[]): { values
 // `excludeToday` (used for steps): today's value is a partial running count, so it is left out of rolling7, avg7 and
 // the change windows. It stays in `series` and `current`. Today is the last entry of `raw`.
 export function buildMetric(metric: Metric, dates: string[], raw: (number | null)[], padding: number, excludeToday = false): MetricTrend {
-  const smoothed = (ROLLING_METRICS as readonly string[]).includes(metric);
+  const smoothed = (AVAILABLE_DAYS_METRICS as readonly string[]).includes(metric);
+  const hasRolling = (ROLLING_METRICS as readonly string[]).includes(metric);
   const base = metric === "eftp" ? stepSeries(raw) : raw;
   // What the averages and changes are worked out from: the same values, but without today when asked.
   const calc = excludeToday ? [...base.slice(0, -1), null] : base;
@@ -287,7 +322,13 @@ export function buildMetric(metric: Metric, dates: string[], raw: (number | null
   }
   // "current" is the latest real (or carried-forward, for eftp) value, not the average.
   const cur = latestAndEarlier(base.slice(padding), 0).current;
-  const avg7 = rolling.slice(padding).reduceRight<number | null>((acc, v) => acc ?? v, null);
+  let avg7 = rolling.slice(padding).reduceRight<number | null>((acc, v) => acc ?? v, null);
+  // z2_efficiency has a value only on days with a qualifying ride, so the "4 of 7 days" rule would almost always give
+  // nothing. Its 7-day average is simply the mean of the rides in the last 7 days (null if there are none).
+  if (metric === "z2_efficiency") {
+    const w7 = windowMean(calc, dates, -6, 0);
+    avg7 = w7.mean === null ? null : round2(w7.mean);
+  }
 
   const out: MetricTrend = {
     series: toPoints(base),
@@ -299,7 +340,7 @@ export function buildMetric(metric: Metric, dates: string[], raw: (number | null
   };
   if (changeBasis) out.change28d_basis = changeBasis;
   if (lowData) out.low_data = true;
-  if (smoothed) out.rolling7 = toPoints(rolling);
+  if (hasRolling) out.rolling7 = toPoints(rolling);
   return out;
 }
 
@@ -341,6 +382,7 @@ export function computeTrends(records: any[], days: number, metrics: Metric[], n
     eftp: daily((r) => extractEftp(r.sportInfo)),
     ramp: daily((r) => firstNumber(r, FIELDS.ramp)),
     steps: daily((r) => firstNumber(r, FIELDS.steps)),
+    z2_efficiency: Array.isArray(activities) ? z2FromActivities(activities, dates) : dates.map(() => null),
     form: [],
     form_pct: [],
   };
@@ -370,7 +412,7 @@ export function computeTrends(records: any[], days: number, metrics: Metric[], n
 // Where cached responses live. null (tests) switches caching off.
 type CacheLike = Pick<Cache, "match" | "put"> | null;
 
-// Fetch wellness for the window (one call; plus one activities call when eftp is asked for, in parallel) and compute the trends. Cached for 1 hour in the
+// Fetch wellness for the window (one call; plus one activities call when eftp or z2_efficiency is asked for, in parallel) and compute the trends. Cached for 1 hour in the
 // Workers Cache API (not KV: KV has a tight free daily write limit).
 export async function getTrends(
   env: IntervalsEnv,
@@ -391,7 +433,7 @@ export async function getTrends(
   const oldest = shiftDate(today, -(days - 1 + HISTORY_PAD));
   const [records, activities] = await Promise.all([
     getWellnessRange(env, oldest, today, fetchFn),
-    metrics.includes("eftp") ? getActivities(env, oldest, today, fetchFn) : Promise.resolve(null),
+    metrics.includes("eftp") || metrics.includes("z2_efficiency") ? getActivities(env, oldest, today, fetchFn) : Promise.resolve(null),
   ]);
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
   if (activities !== null && !Array.isArray(activities)) throw new Error("Unexpected response from intervals.icu");

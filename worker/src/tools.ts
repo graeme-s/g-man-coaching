@@ -524,17 +524,18 @@ export const toolDescriptions = {
   get_trends:
     `Direction of travel over the last N days (default ${DEFAULT_TREND_DAYS}, max ${MAX_TREND_DAYS}) for the chosen metrics (default: all). ` +
     "Metrics: weight (kg), hrv (ms), restingHR (bpm), sleepSecs (seconds), eftp (W, estimated FTP), " +
-    "ctl (fitness), atl (fatigue), ramp (rampRate: CTL points per week), steps (per day), form (CTL - ATL in points, so negative = tired, positive = fresh), form_pct ((CTL - ATL) / CTL * 100; form as a percentage of fitness). " +
+    "ctl (fitness), atl (fatigue), ramp (rampRate: CTL points per week), steps (per day), z2_efficiency (aerobic efficiency, W per bpm), form (CTL - ATL in points, so negative = tired, positive = fresh), form_pct ((CTL - ATL) / CTL * 100; form as a percentage of fitness). " +
     "form and form_pct also carry zone for the latest day (transition, fresh, grey, optimal, high_risk), read as percent of CTL or points per the worker's FORM_BAND_MODE (default percent). " +
     "weight, hrv, restingHR, sleepSecs and steps are noisy, so they also include rolling7 (a 7-day rolling average; needs at least 4 days of data) next to the raw daily series. " +
     "ctl and atl are already smoothed by intervals.icu (42-day and 7-day weighting), so they are raw daily values with no extra smoothing. " +
     "eftp is a step series: it only changes occasionally, so days without a new value repeat the last known one. " +
     "eftp comes from the activities' icu_rolling_ftp (latest non-duplicate Ride or VirtualRide of each day); `source` says so, or flags the wellness sportInfo fallback. " +
+    "z2_efficiency is each indoor ride's Z2 power:HR (icu_power_hr_z2, watts per heart-beat: HIGHER = fitter aerobically). Only non-duplicate rides with real power (a watts stream; type and trainer are never used) and at least 20 minutes in Z2 count, so a short ride is left out (a day with two qualifying rides is averaged). It has no rolling7: avg7 is the mean of the qualifying rides in the last 7 days (null if none), and change7d / change28d use the same available-days method as the noisy metrics (change28d_basis and low_data apply, and with few rides low_data will often be true). direction up = more efficient; flat band is 0.03 W/bpm. " +
     "A day with no data has no value (never 0). " +
     "Per metric: current (latest value), avg7 (latest 7-day average), change7d and change28d (current vs 7 / 28 days earlier; ctl, atl, form, form_pct, ramp and eftp compare the exact days), " +
     "and direction: up, down or flat, based on change28d. flat means the change is inside a small per-metric threshold " +
-    "(weight 0.5 kg, hrv 3 ms, restingHR 2 bpm, sleepSecs 20 minutes, eftp 2%, ctl 3, atl 5, form 5 points, form_pct 5 percentage points, ramp 1 CTL point/week, steps 1,000/day on the 7-day average), so it is not a real trend. " +
-    "For the noisy metrics (weight, hrv, restingHR, sleepSecs, steps) change7d and change28d are the difference between averages of the available days around each point, not single days: " +
+    "(weight 0.5 kg, hrv 3 ms, restingHR 2 bpm, sleepSecs 20 minutes, eftp 2%, ctl 3, atl 5, form 5 points, form_pct 5 percentage points, ramp 1 CTL point/week, steps 1,000/day on the 7-day average, z2_efficiency 0.03 W/bpm), so it is not a real trend. " +
+    "For the noisy metrics (weight, hrv, restingHR, sleepSecs, steps, and z2_efficiency) change7d and change28d are the difference between averages of the available days around each point, not single days: " +
     "now = mean of the days with data in the last 7 days (last 14 if none); then = mean of the days with data in a 7-day window centred 28 days ago (widened to +-7 days, then up to 42 days back if empty; for change7d a window of 4 to 6 days just before the last 7 days). " +
     "change28d_basis gives the dates and the number of values behind each side (now_from, now_to, now_n, then_from, then_to, then_n); low_data: true means either side has fewer than 3 values, so say the change is only indicative. " +
     "If either side has no data within those limits, the change and direction are omitted. avg7 and rolling7 are unchanged (need 4 of 7 days). " +
