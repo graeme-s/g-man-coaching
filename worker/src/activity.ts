@@ -1,6 +1,7 @@
 // get_activity (issue #22): one activity in detail. Read-only GETs; no KV; nothing stored.
 // summariseActivity is a pure mapper (raw intervals.icu record in, tidy summary out).
 // getActivityData does the fetching (the activity, the duplicate check, optionally segments).
+import { feelWord } from "./writes";
 import {
   type FetchFn, type IntervalsEnv, getActivities, intervalsGetRoot, localDate, shiftDate, todayFor, DEFAULT_TIMEZONE,
 } from "./intervals";
@@ -37,7 +38,7 @@ const SIMPLE_FIELDS: Array<[out: string, raw: string]> = [
   ["wbal_max_depletion_joules", "icu_max_wbal_depletion"],
   ["joules_above_ftp", "icu_joules_above_ftp"],
   ["interval_summary", "interval_summary"], // array of strings, e.g. "2x 7m16s 251w"
-  // ASSUMPTION: names for rider-logged fields (not seen in a real record yet): icu_rpe, feel, description.
+  // Rider-logged fields. CONFIRMED live (2 Dec 2026): icu_rpe (1 to 10) and feel (1 = strong ... 5 = weak); description assumed.
   ["rpe", "icu_rpe"],
   ["feel", "feel"],
   ["notes", "description"],
@@ -92,6 +93,7 @@ export function summariseActivity(raw: any, dup: DuplicateInfo) {
   out.hr_zone_times_secs = raw?.icu_hr_zone_times;
   out.source = sourceOf(raw);
   out.can_edit_feedback = canEditFeedback(raw); // false for Strava imports: set_activity_feedback would be refused
+  const fw = feelWord(raw.feel); if (fw) out.feel_word = fw; // the same scale as the Intervals.icu screen (1 = strong)
   out.is_duplicate = dup.isDuplicate;
   out.duplicate_of = dup.isDuplicate ? dup.duplicateOf : undefined;
   out.is_race = isRaceName(raw?.name);

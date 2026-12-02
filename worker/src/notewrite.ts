@@ -7,9 +7,10 @@
 //   - PUT /api/v1/activity/{id}   body: ONLY icu_rpe, feel, tags   (operation updateActivity). The spec says
 //     "Strava activities cannot be updated", so a Strava activity is refused up front (source "STRAVA", see
 //     isStravaSource in duplicates.ts). If intervals.icu still refuses, we report it once and NEVER retry.
-//   - icu_rpe  (whole number). SCALE UNCONFIRMED: assumed 1 to 10 (1 easy, 10 maximal). To be read back from a real activity.
-//   - feel     (whole number). SCALE UNCONFIRMED: the Intervals.icu screen shows 1 to 5; which end is "good" is NOT known.
-//     Both scales must be confirmed from real data before the notes group is switched on (issue #63 acceptance).
+//   - icu_rpe  (whole number). CONFIRMED live 2 Dec 2026: 1 to 10, whole numbers only (set 9 by hand, stored 9).
+//   - feel     (whole number). CONFIRMED live 2 Dec 2026: set "Good" by hand, stored 2. The screen's five words, best first:
+//     1 Strong, 2 Good, 3 Normal, 4 Poor, 5 Weak (LOW = GOOD). The tool takes the WORD and converts it (FEEL_WORDS in
+//     writes.ts), so Claude can never pick the wrong end of the scale.
 //   - tags     (list of text). Read first, new ones added, the merged list written back. A tag is never removed, except
 //     by undo, and then only the tags this write added.
 //   - UNCONFIRMED: that the PUT changes only the fields sent (the wellness PUT is documented to do so, this one is not),
@@ -20,7 +21,7 @@ import { z } from "zod";
 import { IntervalsError, intervalsGetRoot, type FetchFn } from "./intervals";
 import { isStravaSource } from "./duplicates";
 import {
-  FEEL_RANGE, MAX_NOTE_CHARS, RPE_RANGE, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, dropUndo, newUndoKey, putUndo, undoLogOf,
+  FEEL_RANGE, FEEL_WORDS, MAX_NOTE_CHARS, feelNumber, feelWord, type FeelWord, RPE_RANGE, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, dropUndo, newUndoKey, putUndo, undoLogOf,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
 
@@ -38,8 +39,8 @@ export const noteInput = {
 };
 export const feedbackInput = {
   activity_id: idField,
-  rpe: z.number().int().min(RPE_RANGE.min).max(RPE_RANGE.max).optional().describe(`Rate of perceived exertion, a whole number ${RPE_RANGE.min} to ${RPE_RANGE.max} (scale to be confirmed before this group is enabled)`),
-  feel: z.number().int().min(FEEL_RANGE.min).max(FEEL_RANGE.max).optional().describe(`How the athlete felt, a whole number ${FEEL_RANGE.min} to ${FEEL_RANGE.max} (scale and direction to be confirmed before this group is enabled)`),
+  rpe: z.number().int().min(RPE_RANGE.min).max(RPE_RANGE.max).optional().describe(`Rate of perceived exertion, a whole number ${RPE_RANGE.min} (very easy) to ${RPE_RANGE.max} (maximal)`),
+  feel: z.enum(FEEL_WORDS).optional().describe("How the athlete felt, as the word Intervals.icu shows: strong, good, normal, poor or weak (converted to the stored number for you)"),
   add_tags: z.array(z.string()).max(MAX_NEW_TAGS).optional().describe("Tags to ADD to the activity (existing tags are kept; nothing is ever removed)"),
   dry_run: dryRunField,
 };
@@ -109,7 +110,7 @@ export async function addActivityNoteTool(
 // ---------------------------------------------------------------------------------------------
 export async function setActivityFeedbackTool(
   env: WriteEnv,
-  args: { activity_id: string; rpe?: number; feel?: number; add_tags?: string[]; dry_run?: boolean },
+  args: { activity_id: string; rpe?: number; feel?: number | FeelWord; add_tags?: string[]; dry_run?: boolean },
   fetchFn?: FetchFn, now: Date = new Date(),
 ) {
   const dryRun = args.dry_run !== false;
@@ -120,7 +121,12 @@ export async function setActivityFeedbackTool(
   if (args.rpe !== undefined && !(Number.isInteger(args.rpe) && args.rpe >= RPE_RANGE.min && args.rpe <= RPE_RANGE.max)) {
     throw new WriteRefused(`Refused: rpe must be a whole number from ${RPE_RANGE.min} to ${RPE_RANGE.max}.`);
   }
-  if (args.feel !== undefined && !(Number.isInteger(args.feel) && args.feel >= FEEL_RANGE.min && args.feel <= FEEL_RANGE.max)) {
+  // feel arrives as a word (strong ... weak) from Claude; a number is still accepted for direct calls.
+  if (typeof args.feel === "string") {
+    if (!(FEEL_WORDS as readonly string[]).includes(args.feel)) throw new WriteRefused(`Refused: feel must be one of ${FEEL_WORDS.join(", ")}.`);
+    args = { ...args, feel: feelNumber(args.feel as FeelWord) };
+  }
+  if (args.feel !== undefined && !(Number.isInteger(args.feel) && (args.feel as number) >= FEEL_RANGE.min && (args.feel as number) <= FEEL_RANGE.max)) {
     throw new WriteRefused(`Refused: feel must be a whole number from ${FEEL_RANGE.min} to ${FEEL_RANGE.max}.`);
   }
   const wantTags = (args.add_tags ?? []).map((t) => String(t).trim());
@@ -152,7 +158,7 @@ export async function setActivityFeedbackTool(
   const { path } = checkWrite(env, req);
   const parts: string[] = [];
   if ("icu_rpe" in body) parts.push(`RPE ${previous.icu_rpe ?? "unset"}→${body.icu_rpe}`);
-  if ("feel" in body) parts.push(`feel ${previous.feel ?? "unset"}→${body.feel}`);
+  if ("feel" in body) parts.push(`feel ${feelWord(previous.feel) ?? "unset"}→${feelWord(body.feel)}`);
   if (addedTags.length) parts.push(`tags +${addedTags.join(", +")}`);
   const line = `Activity ${args.activity_id}: ${parts.join(", ")}`;
   if (dryRun) return asResult({ ...base, sent: body, dry_run: true, request: describeRequest(req, path), summary: `${line} (dry run, nothing written)` });

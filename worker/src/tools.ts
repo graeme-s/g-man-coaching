@@ -548,7 +548,7 @@ export const toolDescriptions = {
     "best_efforts_unavailable is true if the best efforts could not be read at all (the rest of the answer is still fine). " +
     "FOR AN FTP TEST OR A RACE: ask best_efforts [1200] and use 95% of the 20-minute power as a guide to FTP; compare it with Intervals' own eFTP (eftp_w) and say which you trust and why. " +
     "source (ZWIFT, Garmin, HealthFit...), is_duplicate and duplicate_of (probable duplicate, e.g. a HealthFit copy); " +
-    'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged; can_edit_feedback (false for Strava-imported activities, which the API cannot update: do not try set_activity_feedback on those). Missing fields are left out. ' +
+    'is_race (the name contains "Race:" or "Zwift Racing League"); rpe (1 = very easy to 10 = maximal), feel (stored 1 = strong, 2 = good, 3 = normal, 4 = poor, 5 = weak; LOW is GOOD) with feel_word giving the word, and notes, when logged; can_edit_feedback (false for Strava-imported activities, which the API cannot update: do not try set_activity_feedback on those). Missing fields are left out. ' +
     GLOSSARY,
   list_activities:
     `List activities for the last N days (default ${DEFAULT_DAYS}, max ${MAX_DAYS}), newest first. ` +
