@@ -1,4 +1,5 @@
-// WRITE TOOLS (issue #54): update_threshold_settings (#15) and undo_last_write.
+// WRITE TOOLS (issue #54): update_threshold_settings (#15), add_calendar_event (#55, calendarwrite.ts), add_activity_note and set_activity_feedback (#63, notewrite.ts),
+// write_week_plan, update_planned_session and remove_planned_session (#56, planwrite.ts), set_wellness_notes (#64, wellnesswrite.ts) and undo_last_write.
 // Everything that changes intervals.icu goes through guardedWrite() in writes.ts. Nothing here talks to
 // intervals.icu with a non-GET request directly.
 //
@@ -20,10 +21,16 @@
 // ---------------------------------------------------------------------------------------------
 import { z } from "zod";
 import { IntervalsError, type FetchFn } from "./intervals";
+import { addCalendarEventTool, calendarEventInput, undoCalendarEvent } from "./calendarwrite";
+import {
+  removePlannedInput, removePlannedSessionTool, undoPlan, updatePlannedInput, updatePlannedSessionTool, weekPlanInput, writeWeekPlanTool,
+} from "./planwrite";
+import { addActivityNoteTool, feedbackInput, noteInput, setActivityFeedbackTool, undoActivityFeedback } from "./notewrite";
+import { setWellnessNotesTool, undoWellness, wellnessInput } from "./wellnesswrite";
 import { clearSportSettingsCache, getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
   ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
-  checkWrite, describeRequest, enabledGroups, guardedWrite, listUndo, newUndoKey, putUndo,
+  asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, listUndo, newUndoKey, putUndo, UNDO_TTL_SECONDS,
   type Tier, type UndoEntry, type WriteEnv, type WriteGroup, type WriteRequest,
 } from "./writes";
 
@@ -120,11 +127,6 @@ async function writeSportSettings(
   return { afterRec, unexpected, verification_failed: false, key };
 }
 
-const asResult = (data: Record<string, unknown>) => ({
-  structuredContent: data,
-  content: [{ type: "text" as const, text: JSON.stringify(data) }],
-});
-
 // ---------------------------------------------------------------------------------------------
 // update_threshold_settings (#15)
 // ---------------------------------------------------------------------------------------------
@@ -211,6 +213,16 @@ export const undoInput = {
   dry_run: z.boolean().optional().describe("Default TRUE: only show what would be restored. Pass false only after the athlete has agreed."),
 };
 
+type Undoer = (env: WriteEnv, entry: UndoEntry, dryRun: boolean, fetchFn?: FetchFn, now?: Date) => Promise<{ markUndone: boolean; data: Record<string, unknown> }>;
+const UNDOERS: Record<string, Undoer> = {
+  set_activity_feedback: undoActivityFeedback,
+  set_wellness_notes: undoWellness,
+  add_calendar_event: undoCalendarEvent,
+  write_week_plan: undoPlan,
+  update_planned_session: undoPlan,
+  remove_planned_session: undoPlan,
+};
+
 export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean }, fetchFn?: FetchFn, now: Date = new Date()) {
   const dryRun = args.dry_run !== false;
   if (!env.OAUTH_KV) throw new WriteRefused("The undo log (KV) is not available.");
@@ -219,6 +231,15 @@ export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean
   if (!logged) return asResult({ dry_run: dryRun, nothing_to_undo: true, summary: "No recent write to undo (the log keeps 30 days)." });
   const { key, entry } = logged;
   if (!entry.undoable) throw new WriteRefused(`The last write (${entry.tool}, ${entry.time}) cannot be undone.`);
+  // Each of these kinds of write has its own undo (activity feedback #63, calendar entries #55, weekly plan #56). A note is never undoable.
+  const undoer = UNDOERS[entry.tool];
+  if (undoer) {
+    const r = await undoer(env, entry, dryRun, fetchFn, now);
+    if (r.markUndone) {
+      try { await env.OAUTH_KV.put(key, JSON.stringify({ ...entry, undone_at: now.toISOString() }), { expirationTtl: UNDO_TTL_SECONDS }); } catch { /* log only */ }
+    }
+    return asResult(r.data);
+  }
   const m = ALLOWED_WRITES.find((a) => a.name.startsWith("sport-settings"))!.path.exec(entry.endpoint.path);
   if (!m) throw new WriteRefused("Undo of this kind of write is not supported yet.");
   const sport = m[2];
@@ -266,6 +287,8 @@ interface WriteToolDef {
   tier: Tier;
   description: string;
   inputSchema: Record<string, z.ZodTypeAny>;
+  // false for a tool that repeats its effect when called twice (e.g. posting a note). Default true.
+  idempotent?: boolean;
   run: (env: WriteEnv, args: any, fetchFn?: FetchFn) => Promise<ReturnType<typeof asResult>>;
 }
 
@@ -284,6 +307,108 @@ export const WRITE_TOOLS: WriteToolDef[] = [
       "It can be undone with undo_last_write. After a real write, remind the athlete that Zwift, Garmin and Strava FTP must be updated by hand: this tool only changes intervals.icu.",
     inputSchema: thresholdInput,
     run: (env, args, f) => updateThresholdTool(env, args, f),
+  },
+  {
+    name: "add_calendar_event",
+    groups: ["calendar"],
+    tier: "tell",
+    description:
+      "ADDS one entry to the athlete's intervals.icu calendar: SICK, INJURED, HOLIDAY, NOTE, or a race (RACE_A, RACE_B, RACE_C), with a start_date, an optional end_date (YYYY-MM-DD) and a name. " +
+      "Nothing else is accepted: never WORKOUT or PLAN, and this tool cannot edit or delete anything. " +
+      "TIER: tell. Use it when the athlete tells you about an illness, injury, holiday or race, or asks you to note something on the calendar. " +
+      "dry_run defaults to TRUE (shows the entry and writes nothing): when the athlete's intent is clear, call it once with dry_run: false and then TELL them in ONE line what you added and that it can be undone, " +
+      "e.g. \"Added SICK 2 to 6 Nov (can be undone).\" Check get_calendar first so you do not add something that is already there. " +
+      "The entry is stamped as ours (uid starting gman-, same external_id, tag g-man), so asking for the same entry twice updates it instead of duplicating it. " +
+      "Undo with undo_last_write (it removes the entry, or restores the previous version if this updated an existing one). get_calendar shows the new entry straight away.",
+    inputSchema: calendarEventInput,
+    run: (env, args, f) => addCalendarEventTool(env, args, f),
+  },
+  {
+    name: "add_activity_note",
+    groups: ["notes"],
+    tier: "tell",
+    idempotent: false, // every call posts another comment
+    description:
+      "POSTS one comment (note) on one of the athlete's activities in intervals.icu, e.g. a short debrief after a race or key session. " +
+      "TIER: tell. Call it ONCE with dry_run: false when the athlete has asked for a note or agreed the wording, then TELL them what you wrote. " +
+      "dry_run defaults to TRUE (shows the note and writes nothing). " +
+      "A NOTE CANNOT BE UNDONE: intervals.icu has no way to delete an activity comment, and undo_last_write cannot remove it. " +
+      "After writing one, ALWAYS tell the athlete it can't be undone; if it has a mistake, correct it with a follow-up note. Never post the same note twice. " +
+      "TRAINING CONTENT ONLY: tactics, numbers, lessons. NO health, family or work details, because anyone who can see the activity may see its comments. " +
+      "Anything personal belongs in the private wellness comments, not here. Needs the activity id (from get_activity or list_activities), not \"latest\".",
+    inputSchema: noteInput,
+    run: (env, args, f) => addActivityNoteTool(env, args, f),
+  },
+  {
+    name: "set_activity_feedback",
+    groups: ["notes"],
+    tier: "tell",
+    description:
+      "SETS the athlete's own feedback on one activity: rpe (rate of perceived exertion, whole number 1 to 10), feel (whole number 1 to 5) and/or add_tags (tags to ADD). " +
+      "SCALES ARE UNCONFIRMED: RPE is assumed 1 to 10 and feel 1 to 5, and which end of feel is good is NOT known (scale to be confirmed before this group is enabled). Do not interpret the numbers, and use the athlete's own words about how it felt. " +
+      "TIER: tell. Only write what the athlete has told you. dry_run defaults to TRUE (shows the change and writes nothing); call with dry_run: false, then TELL the athlete in one line what you set and that it can be undone. " +
+      "Tags are read, the new ones added and the merged list written back: existing tags are never removed or replaced. Only icu_rpe, feel and tags can be written, nothing else. " +
+      "The result gives the previous RPE, feel and tags. Undo with undo_last_write: it restores RPE and feel and removes only the tags this write added. " +
+      "NOT POSSIBLE on Strava-imported activities (the API refuses them): check can_edit_feedback in get_activity / list_activities first; if it is false do not try, and say so. If intervals.icu still refuses, report it and do not retry.",
+    inputSchema: feedbackInput,
+    run: (env, args, f) => setActivityFeedbackTool(env, args, f),
+  },
+  {
+    name: "write_week_plan",
+    groups: ["plan"],
+    tier: "confirm",
+    description:
+      "WRITES the athlete's training plan for the CURRENT week (Monday to Sunday, Europe/London) onto their intervals.icu calendar in one call. Any date outside the current week is refused, and no other week can be planned. " +
+      "Each session has a date, a kind, a name, and for anchors a type (Ride, VirtualRide, Run or WeightTraining) with optional duration_minutes and indoor, plus an optional plain-text description (NOT Intervals workout syntax). " +
+      "kind anchor = a session that must happen (written as a WORKOUT, which syncs to devices); kind bonus = optional (written as a NOTE, which does not). " +
+      "TIER: confirm. The FIRST write of each week's plan: call with dry_run: true (the default), show the athlete the sessions from `will_create` and `summary`, and call with dry_run: false ONLY after they say yes. Never skip the dry run. " +
+      "If the week already has sessions from this connector the result says is_update: true and lists will_update with the exact changes: treat it as an update, show those changes and get a yes before writing. Sessions already planned but missing from the request are LEFT ALONE (see left_untouched); remove one with remove_planned_session. " +
+      "Check get_calendar and get_weekly_summary (planned) first so you do not plan what is already there. Every session gets a uid gman-<ISO week>-<day>-<slug> (e.g. gman-2026W49-thu-ftp-test, also its external_id) and the tag g-man, so writing the same plan again updates it instead of duplicating it. " +
+      "Undo with undo_last_write (it removes the sessions this write added and restores the ones it changed). If the result has push_errors, tell the athlete: that session may not sync to Zwift or Garmin. Events the athlete made or that Zwift synced are never touched.",
+    inputSchema: weekPlanInput,
+    run: (env, args, f) => writeWeekPlanTool(env, args, f),
+  },
+  {
+    name: "update_planned_session",
+    groups: ["plan"],
+    tier: "tell",
+    description:
+      "CHANGES ONE planned session of the current week that this connector wrote (uid starts gman- and it has the g-man tag): move it to another day of this week, rename it, or change its description, type, duration_minutes or indoor flag. " +
+      "Anything else on the calendar (the athlete's own entries, Zwift-synced events) is refused, and so is a date outside the current week. " +
+      "TIER: tell. When the athlete asks to move or change a session (for example they are skipping a day), call once with dry_run: false and then TELL them in ONE line what changed and that it can be undone, " +
+      "e.g. \"Moved Thursday's FTP test to Friday (can be undone).\" dry_run defaults to TRUE (shows the change and writes nothing). Get the uid from get_weekly_summary (planned.sessions) or get_calendar. " +
+      "A move changes the day in the uid. Undo with undo_last_write.",
+    inputSchema: updatePlannedInput,
+    run: (env, args, f) => updatePlannedSessionTool(env, args, f),
+  },
+  {
+    name: "remove_planned_session",
+    groups: ["plan"],
+    tier: "tell",
+    description:
+      "REMOVES ONE planned session of the current week that this connector wrote (uid starts gman- and it has the g-man tag), for example one the athlete says they are skipping. " +
+      "Never removes anything else, and there is no way to remove a range. " +
+      "TIER: tell. Call once with dry_run: false when the athlete has said the session is off, then TELL them in ONE line what you removed and that it can be undone. dry_run defaults to TRUE (shows what would be removed and writes nothing). " +
+      "Undo with undo_last_write (it puts the session back).",
+    inputSchema: removePlannedInput,
+    run: (env, args, f) => removePlannedSessionTool(env, args, f),
+  },
+  {
+    name: "set_wellness_notes",
+    groups: ["wellness"],
+    tier: "tell",
+    description:
+      "LOGS how the athlete says they feel on one day in their PRIVATE intervals.icu wellness record: soreness, fatigue, stress, mood, motivation, injury (each as a WORD) and/or a comment, for `date` (today or up to 7 days back, never the future). " +
+      "Only these seven fields can be written. Device data (weight, resting HR, HRV, sleep, steps, SpO2 and so on) belongs to the athlete's devices and is refused. " +
+      "WORDS, not numbers: soreness, fatigue, stress and injury take none / low / moderate / high / extreme; mood and motivation take very_low / low / moderate / high / very_high. Use the athlete's own wording to pick the nearest word. " +
+      "THE SCALE IS UNCONFIRMED: the number each word becomes, the range, and which direction is good are NOT known yet (to be calibrated before this group is enabled: set each field once by hand in Intervals and read it back). Never quote or interpret the stored numbers; talk in the athlete's words. " +
+      "TIER: tell. Only write what the athlete has told you. dry_run defaults to TRUE (shows the change and writes nothing; it also returns raw_today, today's raw stored numbers, for calibration). " +
+      "Call with dry_run: false, then TELL the athlete in ONE line what you logged and that it can be undone, using `summary`, e.g. \"Logged soreness: moderate, comment added (can be undone).\" " +
+      "COMMENTS ARE PRIVATE, so this is where personal context belongs (illness, family, work stress, sleep worries), NOT in activity notes, which other people may see. " +
+      "A comment is APPENDED as a new line prefixed [Claude <d Mon>] (e.g. [Claude 2 Dec]); existing comments are never replaced. Keep it short and factual. " +
+      "The result gives previous and new values (with words). Undo with undo_last_write: it restores the previous values and the exact previous comment text, and refuses if the day was changed again since.",
+    inputSchema: wellnessInput,
+    run: (env, args, f) => setWellnessNotesTool(env, args, f),
   },
   {
     name: "undo_last_write",
@@ -313,7 +438,7 @@ export function registerWriteTools(server: ToolRegistrar, env: WriteEnv, fetchFn
         description: t.description,
         inputSchema: t.inputSchema,
         // Not read-only. destructiveHint: these overwrite existing values. idempotentHint: same call, same result.
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: t.idempotent !== false, openWorldHint: true },
         _meta: { tier: t.tier },
       },
       (args: any) => t.run(env, args, fetchFn),

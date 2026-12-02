@@ -87,6 +87,12 @@ export function shiftDate(date: string, days: number): string {
   return isoDate(d);
 }
 
+// Monday of the ISO week that holds a YYYY-MM-DD date (shared by the weekly summary and the weekly plan).
+export function weekStartOf(date: string): string {
+  const dow = new Date(`${date}T00:00:00Z`).getUTCDay(); // 0 = Sunday
+  return shiftDate(date, -((dow + 6) % 7));
+}
+
 // Wellness record for one day.
 // If there is no record yet for that day (e.g. early morning), intervals.icu may answer 404:
 // treat that as an empty day, not an error, so the page still loads.

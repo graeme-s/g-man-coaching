@@ -215,7 +215,7 @@ describe("empty fields are stripped from tool output", () => {
   });
   it("strips raw-record nulls in get_activity full", async () => {
     const res: any = await activityTool(fakeEnv, { id: "latest", detail: "full" }, fake({ acts: [{ name: "x", start_date_local: "2026-06-14T07:00:00", foo: null, bar: [] }] }).fn, NOW);
-    expect(res.structuredContent.activity).toEqual({ name: "x", start_date_local: "2026-06-14T07:00:00" });
+    expect(res.structuredContent.activity).toEqual({ name: "x", start_date_local: "2026-06-14T07:00:00", can_edit_feedback: true });
   });
 });
 

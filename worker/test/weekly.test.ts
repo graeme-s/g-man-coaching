@@ -27,9 +27,10 @@ const ZWIFT = ["time", "watts", "heartrate", "latlng"]; // Zwift: power plus a v
 const IN = ["time", "watts", "heartrate"];
 
 describe("weeks and boundaries", () => {
-  it("makes one fetch and lists every week, empty ones with zeros, current week in progress", async () => {
+  it("makes one activities fetch (plus one read of this week's planned sessions) and lists every week, empty ones with zeros, current week in progress", async () => {
     const { sc, urls } = await run([], { weeks: 4 });
-    expect(urls.length).toBe(1);
+    expect(urls.filter((u) => u.includes("/activities?")).length).toBe(1);
+    expect(urls.length).toBe(2);
     expect(sc.weeks.map((w: any) => w.week_start)).toEqual(["2026-11-09", "2026-11-16", "2026-11-23", "2026-11-30"]);
     expect(sc.weeks.map((w: any) => w.in_progress)).toEqual([false, false, false, true]);
     expect(sc.weeks[0].sessions).toBe(0);

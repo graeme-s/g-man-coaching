@@ -10,7 +10,7 @@
 // Types: number, string, boolean, array, object.
 import { describe, expect, it } from "vitest";
 import {
-  activityTool, listActivitiesTool, powerCurveTool, snapshotTool, toolDescriptions, trendsTool, weeklyTool, windowTool,
+  activityTool, aerobicTool, calendarTool, listActivitiesTool, powerCurveTool, snapshotTool, toolDescriptions, trendsTool, weeklyTool, windowTool,
 } from "../src/tools";
 
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
@@ -23,6 +23,7 @@ const ACTIVITY_ROW = [ // one activity in recentActivities (get_snapshot) and ac
   "date: string", "name: string", "type: string", "movingTimeSecs: number", "distanceMetres: number", "avgHR: number",
   "hrLoad: number", "trainingLoad: number", "avgPower: number", "normalisedPower: number", "eftp: number", "calories: number",
   "elevationGain: number", "hrZoneTimes: array", "startLocal: string",
+  "can_edit_feedback: boolean", // added by #63 (source is a string only when the record has one, so it is not pinned here)
 ];
 
 const TRENDS_METRIC = ["series: array", "current: number", "avg7: number", "change7d: number", "change28d: number", "direction: string"];
@@ -41,12 +42,19 @@ const PINNED: Record<string, string[]> = {
     "wellness.weight: number", "wellness.hrv: number", "wellness.restingHR: number", "wellness.sleepSecs: number", "wellness.steps: number",
     "wellness.steps_yesterday.value: number", "wellness.steps_yesterday.date: string", "wellness.steps_display: string",
     "wellness_dates: object", "wellness_last_known: object",
+    "wellness_fields_available: object", "wellness_fields_available.days_with_data: object", "wellness_fields_available.days_with_data.mood: number",
     ...ACTIVITY_ROW.map((f) => `recentActivities[].${f}`),
     "possible_duplicates: array", "duplicate_load_7d: number",
     "settings: object", "settings.weight: number", "settings.sports: object", "settings.missing_sports: array",
     "settings.sports.VirtualRide.ftp: number", "settings.sports.VirtualRide.max_hr: number", "settings.sports.VirtualRide.hr_zones: array",
     "settings.sports.VirtualRide.power_zones: array", "settings.sports.VirtualRide.source_activity: object",
     "last_activity_sync: string", "last_wellness_sync: string", "sync_source: object", "sync_source.activity: string", "sync_source.wellness: string",
+  ],
+
+  get_calendar: [
+    "as_of: string", "from: string", "to: string", "count: number", "events: array",
+    "events[].category: string", "events[].start_date_local: string", "events[].name: string", "events[].uid: string",
+    "events[].external_id: string", "events[].tags: array", "events[].gman_owned: boolean",
   ],
 
   list_activities: [
@@ -68,6 +76,7 @@ const PINNED: Record<string, string[]> = {
     "this_week.sessions: number", "this_week.target: number", "this_week.remaining: number",
     "weeks[].week_start: string", "weeks[].in_progress: boolean", "weeks[].sessions: number", "weeks[].target: number", "weeks[].hit: boolean",
     "weeks[].strength_sessions: number",
+    "planned: object", "planned.week: string", "planned.anchors_planned: number", "planned.anchors_done: number", "anchors_planned: number", "anchors_done: number", // added by #56
     ...["ride", "run", "strength"].flatMap((s) => ["hours", "distance_km", "load"].map((f) => `weeks[].by_sport.${s}.${f}: number`)),
   ],
   // Only on a week that has a session (checked on the week of the fixture ride, not on every week).
@@ -81,9 +90,16 @@ const PINNED: Record<string, string[]> = {
     "windows[].bests[].secs: number", "windows[].bests[].watts: number", "windows[].bests[].date: string", "windows[].bests[].activity_id: string",
   ],
 
+  get_aerobic_efficiency: [ // new in #51
+    "as_of: string", "window_days: number", "min_minutes: number", "current_window.from: string", "current_window.to: string",
+    "previous_window.from: string", "previous_window.to: string", "buckets: array",
+    "buckets[].watts: number", "buckets[].current.bpm: number", "buckets[].current.minutes: number",
+    "buckets[].previous.bpm: number", "buckets[].change_bpm: number", "buckets[].direction: string",
+  ],
+
   get_activity: [ // detail "summary" (the default)
     "as_of: string", "detail: string", "activity: object",
-    "activity.id: string", "activity.name: string", "activity.type: string", "activity.start_local: string", "activity.source: string",
+    "activity.id: string", "activity.name: string", "activity.type: string", "activity.start_local: string", "activity.source: string", "activity.can_edit_feedback: boolean",
     "activity.moving_time_secs: number", "activity.distance_metres: number", "activity.elevation_metres: number",
     "activity.avg_power_w: number", "activity.normalised_power_w: number", "activity.intensity_factor_pct: number", "activity.variability_index: number",
     "activity.training_load: number", "activity.power_load: number", "activity.hr_load: number", "activity.eftp_w: number",
@@ -96,6 +112,10 @@ const PINNED: Record<string, string[]> = {
   get_activity_intervals: [ // get_activity with include_intervals (only ADDS fields to get_activity)
     "activity.intervals: array", "activity.intervals[].label: string", "activity.intervals[].average_watts: number",
     "activity.intervals[].weighted_average_watts: number", "activity.intervals[].average_heartrate: number",
+  ],
+  get_activity_segment_stats: [ // segment stats via interval-stats (#47, only ADDS fields to get_activity)
+    "activity.segments[].stats_source: string", "activity.segments[].wbal_start: number", "activity.segments[].wbal_end: number",
+    "activity.segments[].max_watts: number", "activity.segments[].intensity: number", "activity.segments[].average_gradient: number",
   ],
   get_activity_best_efforts: [ // get_activity with best_efforts (only ADDS fields to get_activity)
     "activity.best_efforts: array", "activity.best_efforts[].secs: number", "activity.best_efforts[].watts: number",
@@ -113,6 +133,9 @@ const PINNED: Record<string, string[]> = {
     "start_metres: number", "end_metres: number", "distance_metres: number", "ride_distance_metres: number",
     "avg_power_w: number", "normalised_power_w: number", "avg_hr: number", "max_hr: number",
     "power_hr: number", "first_half_power_hr: number", "second_half_power_hr: number", "decoupling_pct: number",
+  ],
+  get_activity_window_interval_stats: [ // only ADDS fields to get_activity_window (#46)
+    "source: string",
   ],
 };
 
@@ -146,11 +169,13 @@ const segments = [{ id: 1, start_index: 10, end_index: 69, name: "The Grade", se
 // Fake intervals.icu: answers by URL shape.
 const fakeFetch = async (url: string) => {
   const json = (body: unknown) => new Response(JSON.stringify(body));
+  if (url.includes("/events?")) return json([{ id: 9, uid: "gman-2026-w49-sat-race", external_id: "gman-2026-w49-sat-race", category: "RACE_A", name: "Big Race", start_date_local: "2026-12-12T00:00:00", tags: ["g-man"] }]);
   if (url.includes("/segments")) return json(segments);
   if (url.includes("/streams")) return json(streams);
   if (url.includes("/wellness/")) return json(wellnessDays[39]);
   if (url.includes("/wellness")) return json(wellnessDays);
   if (url.includes("power-curves")) return json({ list: [] });
+  if (url.includes("power-hr-curve")) return json({ minWatts: 0, maxWatts: 300, bucketSize: 25, bpm: Array(12).fill(140), cadence: Array(12).fill(85), minutes: Array(12).fill(20), lthr: 165, max_hr: 190, ftp: 250 });
   if (url.includes("/activity/")) return json(ride);
   return json([ride]); // the activities list
 };
@@ -196,12 +221,21 @@ const content = (res: any) => {
 // ---------------------------------------------------------------------------------------------
 describe("contract: every MCP tool keeps its pinned fields", () => {
   it("pins every registered tool (a new tool needs a list above)", () => {
-    const pinned = new Set(Object.keys(PINNED).map((k) => k.replace(/_(busy_week|full|intervals|best_efforts)$/, "")));
+    const pinned = new Set(Object.keys(PINNED).map((k) => k.replace(/_(busy_week|full|intervals|best_efforts|interval_stats|segment_stats)$/, "")));
     expect([...pinned].sort()).toEqual(Object.keys(toolDescriptions).sort());
   });
 
   it("get_snapshot", async () => {
     expectContract(content(await snapshotTool(env, fakeFetch, NOW)), PINNED.get_snapshot);
+  });
+
+  it("get_calendar", async () => {
+    expectContract(content(await calendarTool(env, {}, fakeFetch, NOW, null)), PINNED.get_calendar);
+  });
+
+  it("get_snapshot also gains next_race (additive)", async () => {
+    const sc = content(await snapshotTool(env, fakeFetch, NOW));
+    expectContract(sc, ["next_race.name: string", "next_race.date: string", "next_race.category: string", "next_race.days_until: number", "days_to_next_race: number"]);
   });
 
   it("list_activities", async () => {
@@ -221,6 +255,10 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
 
   it("get_power_curve", async () => {
     expectContract(content(await powerCurveTool(env, {}, fakeFetch, NOW, null)), PINNED.get_power_curve);
+  });
+
+  it("get_aerobic_efficiency", async () => {
+    expectContract(content(await aerobicTool(env, {}, fakeFetch, NOW, null)), PINNED.get_aerobic_efficiency);
   });
 
   it("get_activity (summary)", async () => {
@@ -247,12 +285,23 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
     expectContract(sc, PINNED.get_activity_best_efforts);
   });
 
+  it("get_activity segments via interval-stats", async () => {
+    const withStats = async (url: string) => url.includes("/interval-stats")
+      ? new Response(JSON.stringify({ average_watts: 300, max_watts: 500, intensity: 95, average_gradient: 5, wbal_start: 20000, wbal_end: 8000, average_heartrate: 160 }))
+      : fakeFetch(url);
+    const sc = content(await activityTool(env, { id: "i100" }, withStats as any, NOW, null));
+    expectContract(sc, PINNED.get_activity);
+    expectContract(sc, PINNED.get_activity_segment_stats);
+  });
+
   it("get_activity (full)", async () => {
     expectContract(content(await activityTool(env, { id: "i100", detail: "full" }, fakeFetch, NOW)), PINNED.get_activity_full);
   });
 
   it("get_activity_window", async () => {
-    expectContract(content(await windowTool(env, { id: "i100" }, fakeFetch, NOW, null)), PINNED.get_activity_window);
+    const sc = content(await windowTool(env, { id: "i100" }, fakeFetch, NOW, null));
+    expectContract(sc, PINNED.get_activity_window);
+    expectContract(sc, PINNED.get_activity_window_interval_stats);
   });
 });
 

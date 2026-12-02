@@ -2,17 +2,19 @@
 // Handlers are plain functions (env in, result out) so tests can call them without an MCP connection.
 import { z } from "zod";
 import { type FetchFn, type IntervalsEnv, getActivities, shiftDate, todayFor } from "./intervals";
-import { buildSnapshot, mapActivity, sortNewestFirst, wellnessWithFallback } from "./snapshot";
+import { buildSnapshot, mapActivity, sortNewestFirst, wellnessFieldsAvailable, wellnessWithFallback } from "./snapshot";
 import { stripEmpty } from "./clean";
-import { loadOf, sourceOf, splitDuplicates } from "./duplicates";
+import { canEditFeedback, loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
 import { getBestEfforts } from "./besteffort";
 import { getActivityData, getIntervals, getSegments, summariseActivity } from "./activity";
 import { buildSettings, getSportSettings } from "./settings";
-import { getReadiness } from "./readiness";
+import { getReadinessWithRecords } from "./readiness";
+import { DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_BACK, MAX_DAYS_AHEAD, MAX_DAYS_BACK, getCalendar, getNextRace } from "./calendar";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
 import { getActivityWindow } from "./window";
+import { BUCKET_WATTS, DEFAULT_WINDOW_DAYS, FLAT_BPM, MAX_WINDOW_DAYS as MAX_AEROBIC_DAYS, MIN_MINUTES, getAerobicEfficiency } from "./aerobic";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "./trends";
 
 export const DEFAULT_DAYS = 14;
@@ -29,7 +31,8 @@ const GLOSSARY =
   "hrZoneTimes = seconds spent in each heart-rate zone, Zone 1 first. " +
   "trainingLoad = the activity's training load (icu_training_load) that feeds CTL/ATL: power-based when the activity has power, otherwise heart-rate based. " +
   "hrLoad = heart-rate load only (can differ a lot from trainingLoad on a power ride). " +
-  "avgPower and normalisedPower in W (watts), only on activities with power.";
+  "avgPower and normalisedPower in W (watts), only on activities with power. " +
+  "source = where the activity came from (e.g. ZWIFT, STRAVA); can_edit_feedback = false for Strava-imported activities, which RPE / feel / tags cannot be written to.";
 
 // Fields may be missing in intervals.icu data. Tool output leaves empty fields out entirely
 // (see stripEmpty in clean.ts), so they are optional here, never null.
@@ -52,6 +55,8 @@ const activitySchema = z.object({
   calories: num.describe("kcal"),
   elevationGain: num.describe("metres"),
   hrZoneTimes: z.array(z.number()).optional().describe("seconds per HR zone, Zone 1 first"),
+  source: z.string().optional().describe("Where the activity came from, e.g. ZWIFT, STRAVA, GARMIN_CONNECT, OAUTH_CLIENT (first of source / oauth_client_name / device_name)"),
+  can_edit_feedback: z.boolean().optional().describe("false for Strava-imported activities: RPE, feel and tags cannot be written to them through the API"),
 });
 
 const flag = z.boolean().optional();
@@ -176,6 +181,14 @@ export const snapshotOutput = {
       "Which steps figure to headline: 'yesterday' (steps_yesterday) before 12:00 Europe/London, 'today' (steps) from 12:00. Both values are always returned",
     ),
     sleepSecs: num.describe("seconds"),
+    avgSleepingHR: num.describe("bpm; only when recorded"),
+    sleepScore: num, sleepQuality: num,
+    hrvSDNN: num.describe("ms; only when recorded"),
+    respiration: num, spO2: num.describe("%"),
+    readiness: num.describe("The device's own readiness score (not the `readiness` object below)"),
+    soreness: num, fatigue: num, stress: num, mood: num, motivation: num, injury: num,
+    comments: z.string().optional().describe("The athlete's wellness note for today"),
+    vo2max: num,
   }).optional().describe(
     "Omitted if there is no wellness data. restingHR, hrv, sleepSecs and steps are TODAY's record only (sleep, HRV and resting HR on a date belong to the night before that date); `steps` is steps so far today (partial until the day ends): headline `steps_yesterday` while `steps_display` is 'yesterday' (before 12:00 Europe/London), `steps` from midday; `steps_as_of` says when the count was last updated; " +
     "if today has none, the value is missing: nothing was recorded. Weight falls back to the most recent in 14 days (see wellness_dates)",
@@ -187,6 +200,22 @@ export const snapshotOutput = {
     "Context only: the most recent hrv, restingHR, sleepSecs and steps within the last 14 days, each with its record date (sleep, HRV and resting HR on a date belong to the night before it). " +
     "Never use these as last night's values and they never feed readiness",
   ),
+  wellness_fields_available: z.object({
+    window_days: z.number().describe("Days looked at (30, ending today)"),
+    from: z.string(), to: z.string(),
+    days_with_record: z.number().describe("Days in the window that have any wellness record"),
+    days_with_data: z.record(z.string(), z.number()).describe(
+      "For each extra wellness field (avgSleepingHR, sleepScore, sleepQuality, hrvSDNN, respiration, spO2, readiness, soreness, fatigue, stress, mood, motivation, injury, comments, vo2max): on how many of those days it has data. 0 = never recorded in the window",
+    ),
+  }).optional().describe("Which extra wellness fields hold data, last 30 days. Information only: nothing here feeds readiness"),
+  next_race: z.object({
+    name: z.string().optional(),
+    date: z.string().describe("Local date, YYYY-MM-DD"),
+    category: z.enum(["RACE_A", "RACE_B", "RACE_C"]),
+    days_until: z.number().describe("Whole days from today (0 = today)"),
+  }).optional().describe("The next race on the intervals.icu calendar (today counts), within a year; omitted when none is booked"),
+  days_to_next_race: z.number().optional().describe("Same as next_race.days_until"),
+  calendar_unavailable: z.boolean().optional().describe("true = the calendar could not be read, so a missing next_race does NOT mean no race is booked"),
   fitness: z.object({
     ctl: num.describe("fitness"),
     atl: num.describe("fatigue"),
@@ -322,6 +351,44 @@ export const weeklyOutput = {
   current_streak: z.number().describe("Completed weeks in a row that hit the target, plus the in-progress week if it has already hit"),
   this_week: z.object({ sessions: z.number(), target: z.number(), remaining: z.number() }),
   weeks: z.array(weekSchema).describe("Oldest first; every week is present, with zeros when empty"),
+  planned: z.object({
+    week: z.string().describe("The current ISO week, e.g. 2026W49"),
+    anchors_planned: z.number(), anchors_done: z.number(), bonus_planned: z.number(), bonus_done: z.number(),
+    sessions: z.array(z.object({
+      uid: z.string(), date: z.string(), day: z.string(), kind: z.enum(["anchor", "bonus"]), name: z.string().optional(), type: z.string().optional(),
+      done: z.boolean().optional().describe("true = an activity of the same sport family happened that day; false = none yet; left out = cannot tell (no sport on the planned session)"),
+      matched_activity: z.object({ id: z.union([z.string(), z.number()]).optional(), name: z.string().optional(), type: z.string().optional() }).optional(),
+    })).optional().describe("Left out when nothing is planned"),
+  }).optional().describe("Planned vs done for the CURRENT week, from the sessions this connector wrote to the calendar (uid gman-<week>-..., tag g-man)"),
+  anchors_planned: z.number().optional().describe("Same as planned.anchors_planned"),
+  anchors_done: z.number().optional().describe("Same as planned.anchors_done"),
+  planned_unavailable: z.boolean().optional().describe("true when the calendar could not be read: the rest of the summary is unaffected"),
+};
+
+export const calendarInput = {
+  days_back: z.number().int().min(0).max(MAX_DAYS_BACK).optional().describe(`Days before today to include (default ${DEFAULT_DAYS_BACK}, max ${MAX_DAYS_BACK})`),
+  days_ahead: z.number().int().min(0).max(MAX_DAYS_AHEAD).optional().describe(`Days after today to include (default ${DEFAULT_DAYS_AHEAD}, max ${MAX_DAYS_AHEAD})`),
+};
+export const calendarOutput = {
+  as_of: AS_OF,
+  from: z.string().describe("YYYY-MM-DD, Europe/London"),
+  to: z.string().describe("YYYY-MM-DD, Europe/London"),
+  days_back: z.number(), days_ahead: z.number(),
+  count: z.number().optional(),
+  events: z.array(z.object({
+    id: z.union([z.string(), z.number()]).optional(),
+    uid: z.string().optional().describe("intervals.icu uid. Starts with `gman-` for entries this connector created"),
+    external_id: z.string().optional().describe("Also starts with `gman-` for entries this connector created"),
+    category: z.enum(["RACE_A", "RACE_B", "RACE_C", "SICK", "INJURED", "HOLIDAY", "NOTE"]),
+    start_date_local: z.string().describe("Local date-time; the date is the first 10 characters"),
+    end_date_local: z.string().optional().describe("Only on multi-day entries"),
+    name: z.string().optional(),
+    description: z.string().optional().describe("Cut at 1000 characters"),
+    type: z.string().optional().describe("Sport, for races"),
+    tags: z.array(z.string()).describe("Tags on the entry; `g-man` marks entries this connector created"),
+    gman_owned: z.boolean().describe("true when uid or external_id starts with `gman-` or the tag `g-man` is present: the connector may change these; every other entry belongs to the athlete"),
+  })).optional().describe("Oldest first; [] means the calendar is empty for these dates. Omitted when calendar_unavailable"),
+  calendar_unavailable: z.boolean().optional().describe("true = intervals.icu could not be read; an absent `events` does NOT mean an empty calendar"),
 };
 
 export const powerCurveInput = {
@@ -345,6 +412,28 @@ export const powerCurveOutput = {
   excluded_efforts: z.number().optional().describe("Bests set by an activity that is a duplicate or has no power, left out"),
   attempts: z.array(z.object({ query: z.string(), status: z.union([z.number(), z.string()]) })).optional()
     .describe("Every power-curves request made (query string and HTTP status, 200 = worked); for diagnosing"),
+};
+
+export const aerobicInput = {
+  window_days: z.number().int().min(1).max(MAX_AEROBIC_DAYS).optional()
+    .describe(`Length of each window in days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}). The last N days are compared with the N days before them`),
+};
+const aerobicReading = z.object({ bpm: z.number().describe("Heart rate at this power, bpm"), minutes: z.number().describe("Minutes of data behind it") });
+const aerobicRange = z.object({ from: z.string().describe("YYYY-MM-DD, local"), to: z.string().describe("YYYY-MM-DD, local") });
+export const aerobicOutput = {
+  as_of: AS_OF,
+  window_days: z.number(),
+  current_window: aerobicRange.describe("The last N days"),
+  previous_window: aerobicRange.describe("The N days before that"),
+  min_minutes: z.number().describe("A power bucket with less data than this is ignored"),
+  buckets: z.array(z.object({
+    watts: z.number().describe("Power bucket, W"),
+    current: aerobicReading.optional().describe("Left out when the bucket has under min_minutes of data"),
+    previous: aerobicReading.optional().describe("Left out when the bucket has under min_minutes of data"),
+    change_bpm: z.number().optional().describe("current minus previous; negative = heart rate fell = fitter. Only when both windows have data"),
+    direction: z.enum(["down", "up", "flat"]).optional().describe("down = heart rate fell (better), up = rose (worse), flat = within the band"),
+  })).optional().describe("One entry per power bucket; omitted when aerobic_efficiency_unavailable"),
+  aerobic_efficiency_unavailable: z.boolean().optional().describe("true = intervals.icu could not be read; say so, do not guess"),
 };
 
 export const windowInput = {
@@ -374,6 +463,20 @@ export const windowOutput = {
   first_half_power_hr: windowNum("Power:HR of the first half of the window"),
   second_half_power_hr: windowNum("Power:HR of the second half of the window"),
   decoupling_pct: windowNum("(first half - second half) / first half x 100 of Power:HR; positive = drift (HR rising for the same power)"),
+  source: z.string().optional().describe("Where the numbers came from: \"interval-stats\" (intervals.icu's own) or \"streams (fallback)\" (worked out here, the extra fields below are then missing)"),
+  max_watts: windowNum("Highest power (W) in the window (interval-stats only)"),
+  average_watts_kg: windowNum("Average power per kg (interval-stats only)"),
+  intensity: windowNum("Intensity of the window as a percentage of FTP, 82.5 = 0.825 (interval-stats only)"),
+  training_load: windowNum("Training load of the window (interval-stats only)"),
+  joules: windowNum("Work done in the window (J, interval-stats only)"),
+  joules_above_ftp: windowNum("Work above FTP in the window (J, interval-stats only)"),
+  min_heartrate: windowNum("Lowest heart rate (bpm, interval-stats only)"),
+  wbal_start: windowNum("W' balance at the start of the window (J, interval-stats only)"),
+  wbal_end: windowNum("W' balance at the end of the window (J, interval-stats only)"),
+  average_cadence: windowNum("Average cadence (rpm, interval-stats only)"),
+  zone: windowNum("Power zone of the window (number, interval-stats only)"),
+  average_gradient: windowNum("Average gradient (%, interval-stats only)"),
+  total_elevation_gain: windowNum("Climbing in the window (m, interval-stats only)"),
 };
 
 export const toolDescriptions = {
@@ -383,14 +486,28 @@ export const toolDescriptions = {
     "power_hr (average power / average HR) and decoupling_pct for that window only. " +
     "Decoupling compares Power:HR of the first half of the window with the second half: (first - second) / first x 100. Positive = drift (HR rose for the same power, i.e. fatigue or heat); about 0 or negative = steady. " +
     "Use it to (1) read decoupling WITHOUT a post-race cooldown or warm-up: set end (or start) to clip it out, and (2) split out a climb or a hard section for a race debrief, by seconds or by a distance range. " +
+    "The numbers come from intervals.icu's own interval-stats (`source: \"interval-stats\"`), which also adds max_watts, average_watts_kg, intensity (% of FTP), training_load, joules, joules_above_ftp, min_heartrate, wbal_start / wbal_end (W' balance in joules at the start and end: use them to see how much of W' a climb or an effort used), average_cadence, zone, average_gradient and total_elevation_gain. " +
+    "If interval-stats cannot be read the numbers are worked out from the ride's second-by-second data instead (`source: \"streams (fallback)\"`) and those extra fields are missing. " +
     "Power fields are left out if the ride has no power; a window in metres needs a distance stream. " +
     "Errors: window outside the ride, end not after start, or shorter than 60 s. Cached for 1 hour. " + GLOSSARY,
+  get_calendar:
+    `The athlete's intervals.icu calendar context: races (RACE_A = main goal, RACE_B, RACE_C), illness (SICK), injury (INJURED), holidays (HOLIDAY) and notes (NOTE), from days_back days ago (default ${DEFAULT_DAYS_BACK}) to days_ahead days ahead (default ${DEFAULT_DAYS_AHEAD}), Europe/London dates. ` +
+    "Use it before planning or judging load: a holiday, illness or injury explains a gap or a low week, and a race sets the target date (get_snapshot also gives next_race and days_to_next_race). " +
+    "Each event has id, uid, external_id, start_date_local, end_date_local (multi-day only), category, name, description, type, tags and gman_owned (true for entries created by this connector: uid or external_id starting `gman-`, tag `g-man`; everything else is the athlete's own and must not be changed). " +
+    "Planned workouts and training-plan entries are never included. `events: []` means nothing is on the calendar for those dates; `calendar_unavailable: true` means it could not be read (say so, do not assume it is empty). Cached for 15 minutes. " + GLOSSARY,
   get_power_curve:
     `Best power (watts) for each window in days (default ${DEFAULT_WINDOWS.join(" and ")}, each ending today, Europe/London dates) at each duration ` +
     `(default 5 s, 1, 3, 5, 10, 20 and 60 min), with the local date and activity id where each best was set. Use get_activity with that id for detail. ` +
     "INDOOR ONLY by rule: only non-duplicate rides with real power count (a watts stream or device_watts true), because the athlete has no outdoor power meter; " +
     "type and trainer are never used. A duration with no data is left out of bests. `source` says which data path was used; excluded_efforts counts bests set by a duplicate or a ride without power. " +
     "Cached for 1 hour. " + GLOSSARY,
+  get_aerobic_efficiency:
+    `Is the athlete's aerobic fitness improving? Compares HEART RATE at the same POWER over the last window_days days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}, Europe/London dates) with the window_days days before that, for the power buckets ${BUCKET_WATTS.join(", ")} W. ` +
+    "A LOWER heart rate at the same power means fitter. Each bucket has `current` and `previous` ({bpm, minutes of data behind it}); a bucket with under " + MIN_MINUTES + " minutes in a window is ignored (that side is left out, so there is no change). " +
+    `When both sides exist: change_bpm (current minus previous; negative = heart rate fell = better) and direction: down (better), up (worse) or flat (within ${FLAT_BPM} bpm, our own band, not a coach-agreed one: treat flat as noise). ` +
+    "Quote the minutes so the athlete can judge how solid each figure is. Indoor rides only (Zwift: asked as sport type VirtualRide; only rides with a power stream can contribute). " +
+    "Use it for 'is my Z2 getting easier?' questions; get_trends z2_efficiency gives the per-ride view. " +
+    "`aerobic_efficiency_unavailable: true` means intervals.icu could not be read (no buckets): say so rather than guessing. Two requests, cached for 1 hour. " + GLOSSARY,
   get_snapshot:
     "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep). Sleep, HRV and resting HR stored on a date belong to the night BEFORE that date, so `wellness` holds TODAY's record only: if the athlete did not wear the watch, those values are missing and must NOT be reported as last night. Weight falls back to the most recent in 14 days (wellness_dates.weight says which day). `wellness.steps` is steps SO FAR today (not a daily total) with `steps_as_of` (when it was updated); `wellness.steps_yesterday` is yesterday's full total with its date; `wellness.steps_display` is \"yesterday\" before 12:00 Europe/London and \"today\" from 12:00, so quote the figure it names (and say which it is). `wellness_last_known` gives the latest hrv / restingHR / sleepSecs / steps with their dates, as context only (never as last night, never feeding the flags). " +
     "and the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
@@ -417,8 +534,8 @@ export const toolDescriptions = {
     "intensity_factor_pct (IF as a PERCENTAGE, e.g. 82.5 = 0.825), variability_index, training_load, power_load, hr_load, eftp_w; avg_hr, max_hr, avg_cadence; " +
     "decoupling_pct, efficiency_factor / power_hr (power:HR), wbal_max_depletion_joules (W' max depletion), joules_above_ftp; " +
     "power_zone_times ([{zone: 1..7, secs}], indoor rides), sweet_spot_secs and sweet_spot_pct ({min, max} as % of FTP; the sweet spot overlaps the zones, so it is NOT a zone) and hr_zone_times_secs (Zone 1 first); interval_summary (detected intervals, e.g. \"2x 7m16s 251w\"); " +
-    "segments (only when the activity has segments; up to 20, in ride order: [{name, segment_id, start_secs (from the ride start), duration_secs, distance_metres, avg_watts, normalised_power_w, avg_hr, max_hr, decoupling_pct (only for segments of 10 minutes or more)}], worked out from the ride's second-by-second data; " +
-    "segments_total says how many there were if the list was cut at 20; segment_stats_unavailable is true if the second-by-second data could not be read, in which case only name and segment_id are given; segments_unavailable is true if the segment list itself could not be read); " +
+    "segments (only when the activity has segments; up to 20, in ride order: [{name, segment_id, start_secs (from the ride start), duration_secs, distance_metres, avg_watts, normalised_power_w, avg_hr, max_hr, decoupling_pct (only for segments of 10 minutes or more), wbal_start and wbal_end (W' balance in joules at the start and end of the segment: how much of W' a KOM or climb used), max_watts, intensity (% of FTP), average_gradient (%), stats_source}], taken from intervals.icu's own interval-stats (stats_source \"interval-stats\"; the first 15 segments, one request each), or worked out from the ride's second-by-second data (stats_source \"streams (fallback)\", without the W' balance, max_watts, intensity and gradient fields); " +
+    "segments_total says how many there were if the list was cut at 20; segment_stats_unavailable is true if neither source could be read for a segment, in which case only name and segment_id are given; segments_unavailable is true if the segment list itself could not be read); " +
     "ONLY when include_intervals is true (ask for it when analysing an FTP test, a ramp test or any structured / interval session, where interval_summary is too coarse; it costs one extra call, so leave it off otherwise): " +
     "intervals (work intervals only, in order, up to 40: [{label, type, start_time and end_time (seconds from the ride start), moving_time (secs), average_watts, max_watts, weighted_average_watts (normalised power), intensity (% of FTP), average_heartrate, max_heartrate, average_cadence, decoupling (%), wbal_start and wbal_end (W' balance in joules), zone, training_load, joules_above_ftp}]; missing fields are left out; intervals_total says how many there were if cut at 40) " +
     "and interval_groups (runs of identical intervals: [{id, count, and the same averages}]); intervals_unavailable is true if the interval data could not be read (the rest of the answer is still fine); " +
@@ -428,7 +545,7 @@ export const toolDescriptions = {
     "best_efforts_unavailable is true if the best efforts could not be read at all (the rest of the answer is still fine). " +
     "FOR AN FTP TEST OR A RACE: ask best_efforts [1200] and use 95% of the 20-minute power as a guide to FTP; compare it with Intervals' own eFTP (eftp_w) and say which you trust and why. " +
     "source (ZWIFT, Garmin, HealthFit...), is_duplicate and duplicate_of (probable duplicate, e.g. a HealthFit copy); " +
-    'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged. Missing fields are left out. ' +
+    'is_race (the name contains "Race:" or "Zwift Racing League"); rpe, feel and notes when logged; can_edit_feedback (false for Strava-imported activities, which the API cannot update: do not try set_activity_feedback on those). Missing fields are left out. ' +
     GLOSSARY,
   list_activities:
     `List activities for the last N days (default ${DEFAULT_DAYS}, max ${MAX_DAYS}), newest first. ` +
@@ -445,30 +562,37 @@ export const toolDescriptions = {
     "and time_in_zone: power_secs (seconds in power zones 1.., indoor rides) and hr_secs (seconds in HR zones 1.., outdoor rides and runs). " +
     "Indoor or outdoor is decided from the recording's streams only: a ride with a power (watts) stream is indoor, because the athlete has no outdoor power meter (Zwift rides also carry a virtual latlng stream, so GPS can't be used); the type name and trainer flag are never used. " +
     "Empty weeks are present with zeros. current_streak = completed weeks in a row (most recent first) that hit the target; the in-progress week adds 1 only once it has hit, and a week still short of target does not break the streak. " +
-    "this_week = {sessions, target, remaining}. The streak can only look back as far as the weeks requested, so ask for more weeks for a long streak. " + GLOSSARY,
+    "this_week = {sessions, target, remaining}. The streak can only look back as far as the weeks requested, so ask for more weeks for a long streak. " +
+    "PLANNED VS DONE (current week only): `planned` lists the sessions this connector wrote to the calendar with write_week_plan (uid gman-<ISO week>-<day>-<slug>): per session uid, date, day, kind (anchor = WORKOUT, bonus = NOTE), name, type, done and matched_activity, plus anchors_planned, anchors_done, bonus_planned, bonus_done (also top-level anchors_planned and anchors_done). " +
+    "done is true when an activity happened the SAME DAY in the SAME SPORT FAMILY (any ride type for Ride or VirtualRide, Run, WeightTraining of 15+ minutes); it does not judge whether the workout was followed. done left out = cannot tell (no sport on the planned session, e.g. a bonus note). " +
+    "planned is empty when nothing is planned; planned_unavailable true means the calendar could not be read (the rest is unaffected). " + GLOSSARY,
   get_trends:
     `Direction of travel over the last N days (default ${DEFAULT_TREND_DAYS}, max ${MAX_TREND_DAYS}) for the chosen metrics (default: all). ` +
     "Metrics: weight (kg), hrv (ms), restingHR (bpm), sleepSecs (seconds), eftp (W, estimated FTP), " +
-    "ctl (fitness), atl (fatigue), ramp (rampRate: CTL points per week), steps (per day), form (CTL - ATL in points, so negative = tired, positive = fresh), form_pct ((CTL - ATL) / CTL * 100; form as a percentage of fitness). " +
+    "ctl (fitness), atl (fatigue), ramp (rampRate: CTL points per week), steps (per day), z2_efficiency (aerobic efficiency, W per bpm), form (CTL - ATL in points, so negative = tired, positive = fresh), form_pct ((CTL - ATL) / CTL * 100; form as a percentage of fitness). " +
     "form and form_pct also carry zone for the latest day (transition, fresh, grey, optimal, high_risk), read as percent of CTL or points per the worker's FORM_BAND_MODE (default percent). " +
     "weight, hrv, restingHR, sleepSecs and steps are noisy, so they also include rolling7 (a 7-day rolling average; needs at least 4 days of data) next to the raw daily series. " +
     "ctl and atl are already smoothed by intervals.icu (42-day and 7-day weighting), so they are raw daily values with no extra smoothing. " +
     "eftp is a step series: it only changes occasionally, so days without a new value repeat the last known one. " +
     "eftp comes from the activities' icu_rolling_ftp (latest non-duplicate Ride or VirtualRide of each day); `source` says so, or flags the wellness sportInfo fallback. " +
+    "z2_efficiency is each indoor ride's Z2 power:HR (icu_power_hr_z2, watts per heart-beat: HIGHER = fitter aerobically). Only non-duplicate rides with real power (a watts stream; type and trainer are never used) and at least 20 minutes in Z2 count, so a short ride is left out (a day with two qualifying rides is averaged). It has no rolling7: avg7 is the mean of the qualifying rides in the last 7 days (null if none), and change7d / change28d use the same available-days method as the noisy metrics (change28d_basis and low_data apply, and with few rides low_data will often be true). direction up = more efficient; flat band is 0.03 W/bpm. " +
     "A day with no data has no value (never 0). " +
     "Per metric: current (latest value), avg7 (latest 7-day average), change7d and change28d (current vs 7 / 28 days earlier; ctl, atl, form, form_pct, ramp and eftp compare the exact days), " +
     "and direction: up, down or flat, based on change28d. flat means the change is inside a small per-metric threshold " +
-    "(weight 0.5 kg, hrv 3 ms, restingHR 2 bpm, sleepSecs 20 minutes, eftp 2%, ctl 3, atl 5, form 5 points, form_pct 5 percentage points, ramp 1 CTL point/week, steps 1,000/day on the 7-day average), so it is not a real trend. " +
-    "For the noisy metrics (weight, hrv, restingHR, sleepSecs, steps) change7d and change28d are the difference between averages of the available days around each point, not single days: " +
+    "(weight 0.5 kg, hrv 3 ms, restingHR 2 bpm, sleepSecs 20 minutes, eftp 2%, ctl 3, atl 5, form 5 points, form_pct 5 percentage points, ramp 1 CTL point/week, steps 1,000/day on the 7-day average, z2_efficiency 0.03 W/bpm), so it is not a real trend. " +
+    "For the noisy metrics (weight, hrv, restingHR, sleepSecs, steps, and z2_efficiency) change7d and change28d are the difference between averages of the available days around each point, not single days: " +
     "now = mean of the days with data in the last 7 days (last 14 if none); then = mean of the days with data in a 7-day window centred 28 days ago (widened to +-7 days, then up to 42 days back if empty; for change7d a window of 4 to 6 days just before the last 7 days). " +
     "change28d_basis gives the dates and the number of values behind each side (now_from, now_to, now_n, then_from, then_to, then_n); low_data: true means either side has fewer than 3 values, so say the change is only indicative. " +
     "If either side has no data within those limits, the change and direction are omitted. avg7 and rolling7 are unchanged (need 4 of 7 days). " +
     "steps EXCLUDES TODAY from rolling7, avg7, change7d and change28d, because today's count is still partial; today's raw value stays in `series` (and `current`). " +
-    "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " + GLOSSARY,
+    "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " +
+    "`next_race` ({name, date, category, days_until}) and `days_to_next_race` give the next race on the intervals.icu calendar (RACE_A/B/C, today counts, within a year); both are left out when none is booked, and `calendar_unavailable: true` means the calendar could not be read (then say you don't know, not that there is no race). Use get_calendar for illness, injury, holidays and notes. " +
+    "`wellness` also carries, ONLY when today's record has them: avgSleepingHR, sleepScore, sleepQuality, hrvSDNN, respiration, spO2, readiness (the device's own score), soreness, fatigue, stress, mood, motivation, injury, comments and vo2max. Missing means not recorded, never zero. Scales and direction (is a high soreness bad?) are not confirmed yet, so quote the numbers without interpreting them. " +
+    "`wellness_fields_available` reports, for each of those fields, on how many of the last 30 days it has data (`days_with_data`, out of `days_with_record`). It is information only and does not change `readiness`. " + GLOSSARY,
 };
 
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.
-const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks"]);
+const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks", "events"]);
 
 // Wrap a result as an MCP tool response: structured data plus the same JSON as text.
 // Adds as_of (local time) and strips empty fields with the one shared helper (clean.ts).
@@ -501,10 +625,13 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
   try {
     // Readiness is one extra wellness call, fetched alongside the existing ones.
     // Sport-settings is one more read (cached 1 h); it never throws, it just returns undefined on failure.
-    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, readiness, sportSettings] = await Promise.all([
+    // The next race is one more read (cached 15 min); it never throws, it reports calendar_unavailable instead.
+    // The wellness availability report reuses the 60-day wellness records readiness already fetched (no extra call).
+    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, { readiness, records }, sportSettings, nextRace] = await Promise.all([
       buildSnapshot(env, now, fetchFn),
-      getReadiness(env, now, fetchFn),
+      getReadinessWithRecords(env, now, fetchFn),
       getSportSettings(env, fetchFn),
+      getNextRace(env, now, fetchFn),
     ]);
     // Duplicates are hidden here (tool layer only).
     const { kept, duplicates } = splitDuplicates(rawActivities);
@@ -518,6 +645,8 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
       ...snapshot,
       // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
       ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, env.TIMEZONE || undefined),
+      wellness_fields_available: wellnessFieldsAvailable(records, snapshot.date),
+      ...nextRace,
       readiness,
       settings: buildSettings(rawActivities, sportSettings, env.TIMEZONE || undefined),
       recentActivities: kept.map(toolActivity),
@@ -547,7 +676,7 @@ export async function activityTool(
     const found = await getActivityData(env, args.id, now, fetchFn);
     if (!found) return ok(env, now, { detail });
     // Full: the raw record as it is (segment numbers are only worked out for the summary).
-    if (detail === "full") return ok(env, now, { detail, activity: localiseRawActivity(found.raw, env) });
+    if (detail === "full") return ok(env, now, { detail, activity: { ...localiseRawActivity(found.raw, env), can_edit_feedback: canEditFeedback(found.raw) } });
     const summary = summariseActivity(found.raw, found.dup);
     return ok(env, now, { detail, activity: {
       ...summary,
@@ -626,6 +755,20 @@ export async function powerCurveTool(
   }
 }
 
+export async function aerobicTool(
+  env: IntervalsEnv,
+  args: { window_days?: number },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof getAerobicEfficiency>[4],
+) {
+  try {
+    return ok(env, now, await getAerobicEfficiency(env, args, now, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
 export async function windowTool(
   env: IntervalsEnv,
   args: { id: string; start?: number; end?: number; unit?: "seconds" | "metres" },
@@ -635,6 +778,20 @@ export async function windowTool(
 ) {
   try {
     return ok(env, now, await getActivityWindow(env, args, fetchFn, cache));
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function calendarTool(
+  env: IntervalsEnv,
+  args: { days_back?: number; days_ahead?: number },
+  fetchFn?: FetchFn,
+  now: Date = new Date(),
+  cache?: Parameters<typeof getCalendar>[4],
+) {
+  try {
+    return ok(env, now, await getCalendar(env, args, now, fetchFn, cache));
   } catch (err) {
     return fail(err);
   }

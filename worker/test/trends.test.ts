@@ -4,7 +4,7 @@ import { z } from "zod";
 import { shiftDate } from "../src/intervals";
 import { toolDescriptions, trendsOutput, trendsTool } from "../src/tools";
 import {
-  buildMetric, change, computeForm, computeTrends, direction, eftpFromActivities, extractEftp, getTrends, parseMetrics, rollingAverage, stepSeries,
+  buildMetric, change, computeForm, computeTrends, direction, eftpFromActivities, extractEftp, getTrends, parseMetrics, rollingAverage, stepSeries, z2FromActivities,
 } from "../src/trends";
 
 const NOW = new Date("2026-06-15T12:00:00Z");
@@ -122,7 +122,7 @@ describe("buildMetric", () => {
 
 describe("parseMetrics", () => {
   it("defaults to all, de-duplicates and rejects unknown names", () => {
-    expect(parseMetrics(undefined)).toHaveLength(11);
+    expect(parseMetrics(undefined)).toHaveLength(12);
     expect(parseMetrics(["hrv", "weight", "hrv"])).toEqual(["weight", "hrv"]);
     expect(() => parseMetrics(["weight", "bogus"])).toThrow(/bogus/);
   });
@@ -407,5 +407,74 @@ describe("steps exclude today (a partial count)", () => {
   });
   it("the tool description documents the exclusion", () => {
     expect(toolDescriptions.get_trends).toContain("steps EXCLUDES TODAY");
+  });
+});
+
+describe("z2_efficiency", () => {
+  // Real-shaped rides: Zwift, with a watts stream. Reference values from the coach: 23 Nov 1.34 (8 min), 29 Nov 1.38 (26 min).
+  const zwift = (o: any) => ({ id: "x", type: "VirtualRide", source: "ZWIFT", stream_types: ["time", "watts", "heartrate"], icu_power_hr_z2: 1.38, icu_power_hr_z2_mins: 26, start_date_local: "2026-11-29T09:00:00", start_date: "2026-11-29T09:00:00Z", elapsed_time: 3600, ...o });
+  const dates = ["2026-11-22", "2026-11-23", "2026-11-24", "2026-11-29"];
+
+  it("keeps the 29 Nov ride (26 min) and drops the 23 Nov ride (8 min)", () => {
+    const v = z2FromActivities([
+      zwift({ id: "a", icu_power_hr_z2: 1.34, icu_power_hr_z2_mins: 8, start_date_local: "2026-11-23T09:00:00", start_date: "2026-11-23T09:00:00Z" }),
+      zwift({ id: "b" }),
+    ], dates);
+    expect(v).toEqual([null, null, null, 1.38]);
+  });
+  it("needs exactly 20 minutes or more", () => {
+    const at = (m: number) => z2FromActivities([zwift({ icu_power_hr_z2_mins: m })], dates)[3];
+    expect(at(19)).toBeNull();
+    expect(at(20)).toBe(1.38);
+  });
+  it("ignores rides without power (type and trainer never decide) and duplicates", () => {
+    const outdoorNoPower = zwift({ id: "o", type: "VirtualRide", trainer: true, stream_types: ["time", "heartrate", "latlng"], device_watts: null, start_date_local: "2026-11-24T09:00:00", start_date: "2026-11-24T09:00:00Z" });
+    const original = zwift({ id: "a" });
+    const copy = zwift({ id: "b", source: "OAUTH_CLIENT", oauth_client_name: "HealthFit", stream_types: ["time", "heartrate"], icu_power_hr_z2: 9, start_date_local: "2026-11-29T09:01:00", start_date: "2026-11-29T09:01:00Z" });
+    expect(z2FromActivities([outdoorNoPower, original, copy], dates)).toEqual([null, null, null, 1.38]);
+  });
+  it("averages two qualifying rides on one day and skips missing values", () => {
+    const v = z2FromActivities([
+      zwift({ id: "a", icu_power_hr_z2: 1.3 }),
+      zwift({ id: "b", icu_power_hr_z2: 1.4, start_date_local: "2026-11-29T19:00:00", start_date: "2026-11-29T19:00:00Z" }),
+      zwift({ id: "c", icu_power_hr_z2: undefined, start_date_local: "2026-11-22T09:00:00", start_date: "2026-11-22T09:00:00Z" }),
+    ], dates);
+    expect(v).toEqual([null, null, null, 1.35]);
+  });
+  it("flat band is 0.03: a 0.03 move is flat, 0.04 is up or down", () => {
+    expect(direction("z2_efficiency", 0.03, 1.3)).toBe("flat");
+    expect(direction("z2_efficiency", -0.03, 1.3)).toBe("flat");
+    expect(direction("z2_efficiency", 0.04, 1.3)).toBe("up");
+    expect(direction("z2_efficiency", -0.04, 1.3)).toBe("down");
+  });
+  it("buildMetric: avg7 is the mean of rides in the last 7 days; change uses the available-days method; no rolling7", () => {
+    const d = Array.from({ length: 50 }, (_, i) => `d${i}`);
+    const raw: (number | null)[] = d.map(() => null);
+    raw[49] = 1.4; raw[46] = 1.3; // two rides in the last 7 days
+    raw[20] = 1.2; // one ride in the "28 days ago" window (-31..-25 => indices 18..24)
+    const m = buildMetric("z2_efficiency", d, raw, 7);
+    expect(m.rolling7).toBeUndefined();
+    expect(m.current).toBe(1.4);
+    expect(m.avg7).toBe(1.35);
+    expect(m.change28d).toBe(0.15); // 1.35 - 1.2
+    expect(m.direction).toBe("up");
+    expect(m.low_data).toBe(true); // fewer than 3 rides on a side
+    expect(m.change28d_basis).toMatchObject({ now_n: 2, then_n: 1 });
+  });
+  it("getTrends returns it (with the shared activities fetch) and leaves the 23 Nov ride out", async () => {
+    const now = new Date("2026-11-30T12:00:00Z");
+    const acts = [
+      zwift({ id: "a", icu_power_hr_z2: 1.34, icu_power_hr_z2_mins: 8, start_date_local: "2026-11-23T09:00:00", start_date: "2026-11-23T09:00:00Z" }),
+      zwift({ id: "b" }),
+    ];
+    const urls: string[] = [];
+    const fn = async (url: string) => { urls.push(url); return new Response(JSON.stringify(url.includes("/activities") ? acts : [])); };
+    const t = await getTrends(fakeEnv, { days: 10, metrics: ["z2_efficiency"] }, now, fn, null);
+    const z = t.metrics.z2_efficiency!;
+    expect(z.series.find((p) => p.date === "2026-11-29")!.value).toBe(1.38);
+    expect(z.series.find((p) => p.date === "2026-11-23")!.value).toBeNull();
+    expect(z.current).toBe(1.38);
+    expect(z.avg7).toBe(1.38);
+    expect(urls.filter((u) => u.includes("/activities"))).toHaveLength(1);
   });
 });

@@ -6,6 +6,9 @@ import { registerWriteTools } from "./writetools";
 import {
   activityInput,
   activityOutput,
+  calendarInput,
+  calendarOutput,
+  calendarTool,
   activityTool,
   listActivitiesTool,
   listInput,
@@ -13,6 +16,9 @@ import {
   snapshotOutput,
   snapshotTool,
   toolDescriptions,
+  aerobicInput,
+  aerobicOutput,
+  aerobicTool,
   powerCurveInput,
   powerCurveOutput,
   powerCurveTool,
@@ -90,6 +96,16 @@ export class GManMCP extends McpAgent<Env> {
       (args) => powerCurveTool(this.env, args),
     );
     this.server.registerTool(
+      "get_aerobic_efficiency",
+      {
+        description: toolDescriptions.get_aerobic_efficiency,
+        inputSchema: aerobicInput,
+        outputSchema: aerobicOutput,
+        annotations: readOnly,
+      },
+      (args) => aerobicTool(this.env, args),
+    );
+    this.server.registerTool(
       "get_activity_window",
       {
         description: toolDescriptions.get_activity_window,
@@ -98,6 +114,17 @@ export class GManMCP extends McpAgent<Env> {
         annotations: readOnly,
       },
       (args) => windowTool(this.env, args),
+    );
+
+    this.server.registerTool(
+      "get_calendar",
+      {
+        description: toolDescriptions.get_calendar,
+        inputSchema: calendarInput,
+        outputSchema: calendarOutput,
+        annotations: readOnly,
+      },
+      (args) => calendarTool(this.env, args),
     );
 
     // Write tools (issue #54). Registered ONLY for the groups listed in WRITE_GROUPS (empty = none exist).

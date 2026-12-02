@@ -38,12 +38,17 @@ const streamsBody = [
 ];
 
 // Fake API: activity list, single activity, segments (status configurable).
-function fake(opts: { list?: any[]; byId?: Record<string, any>; segments?: any; segStatus?: number; streams?: any; streamsStatus?: number } = {}) {
+function fake(opts: { list?: any[]; byId?: Record<string, any>; segments?: any; segStatus?: number; streams?: any; streamsStatus?: number; stats?: any; statsStatus?: number } = {}) {
   const urls: string[] = [];
   const fn = async (url: string) => {
     urls.push(url);
     if (url.includes("/segments")) {
       return opts.segStatus ? new Response("x", { status: opts.segStatus }) : new Response(JSON.stringify(opts.segments ?? efforts));
+    }
+    if (url.includes("/interval-stats")) {
+      // Not set = interval-stats is down (404), so the segment tests below exercise the streams fallback unless they say otherwise.
+      if (opts.stats === undefined || opts.statsStatus) return new Response("x", { status: opts.statsStatus ?? 404 });
+      return new Response(JSON.stringify(opts.stats));
     }
     if (url.includes("/streams")) {
       return opts.streamsStatus ? new Response("x", { status: opts.streamsStatus }) : new Response(JSON.stringify(opts.streams ?? streamsBody));
@@ -189,7 +194,7 @@ describe("segments", () => {
     // indices 10..69 inclusive = 60 samples = 60 s at 1 Hz
     expect(a.segments).toEqual([{
       name: "The Grade", segment_id: 555, start_secs: 10, duration_secs: 60, distance_metres: 590,
-      avg_watts: 300, normalised_power_w: 300, avg_hr: 150.3, max_hr: 170,
+      avg_watts: 300, normalised_power_w: 300, avg_hr: 150.3, max_hr: 170, stats_source: "streams (fallback)",
     }]);
     expect("decoupling_pct" in a.segments[0]).toBe(false); // under 10 minutes
     expect(f.urls).toContain("https://intervals.icu/api/v1/activity/i100/segments");
@@ -236,6 +241,68 @@ describe("segments", () => {
     expect(a.segments).toHaveLength(MAX_SEGMENTS);
     expect(a.segments[19].name).toBe("S19");
     expect(a.segments_total).toBe(25);
+  });
+  describe("via interval-stats (#47)", () => {
+    const SEG_STATS = {
+      average_watts: 301, weighted_average_watts: 305, max_watts: 520, intensity: 98, average_gradient: 6.5, wbal_start: 18000, wbal_end: 9000,
+      average_heartrate: 160, max_heartrate: 172, decoupling: 9.9, distance: 600,
+    };
+    const statsUrls = (f: { urls: string[] }) => f.urls.filter((u) => u.includes("/interval-stats"));
+    it("uses intervals.icu's numbers, adds W' balance and the rest, keeps every old field", async () => {
+      const f = fake({ stats: SEG_STATS });
+      const a = valid(await activityTool(env, { id: "i100" }, f.fn, NOW)).activity;
+      expect(a.segments).toEqual([{
+        name: "The Grade", segment_id: 555, start_secs: 10, duration_secs: 60, distance_metres: 590, // time and distance still from the streams
+        avg_watts: 301, normalised_power_w: 305, avg_hr: 160, max_hr: 172,                              // under 10 minutes: no decoupling
+        wbal_start: 18000, wbal_end: 9000, max_watts: 520, intensity: 98, average_gradient: 6.5, stats_source: "interval-stats",
+      }]);
+      expect(statsUrls(f)).toEqual(["https://intervals.icu/api/v1/activity/i100/interval-stats?start_index=10&end_index=69"]);
+      expect("segment_stats_unavailable" in a).toBe(false);
+    });
+    it("a segment of 10 minutes or more takes decoupling from interval-stats", async () => {
+      const seg = [{ name: "Long", segment_id: 1, start_index: 0, end_index: 699 }];
+      const a = valid(await activityTool(env, { id: "i100" }, fake({ segments: seg, stats: SEG_STATS }).fn, NOW)).activity;
+      expect(a.segments[0]).toMatchObject({ duration_secs: 700, decoupling_pct: 9.9, stats_source: "interval-stats" });
+    });
+    it("streams down but interval-stats up: still has the numbers (start and length from the indices)", async () => {
+      const a = valid(await activityTool(env, { id: "i100" }, fake({ stats: SEG_STATS, streamsStatus: 500 }).fn, NOW)).activity;
+      expect(a.segments[0]).toMatchObject({ start_secs: 10, duration_secs: 60, distance_metres: 600, avg_watts: 301, wbal_end: 9000 });
+      expect("segment_stats_unavailable" in a).toBe(false);
+    });
+    it("both down: names only and segment_stats_unavailable", async () => {
+      const a = valid(await activityTool(env, { id: "i100" }, fake({ streamsStatus: 500 }).fn, NOW)).activity;
+      expect(a.segments).toEqual([{ name: "The Grade", segment_id: 555 }]);
+      expect(a.segment_stats_unavailable).toBe(true);
+    });
+    it("if the first interval-stats call fails the others are not made (1 request wasted, not 15)", async () => {
+      const many = Array.from({ length: 20 }, (_, i) => ({ name: `S${i}`, segment_id: i, start_index: i * 10, end_index: i * 10 + 20 }));
+      const f = fake({ segments: many, statsStatus: 500 });
+      const a = valid(await activityTool(env, { id: "i100" }, f.fn, NOW)).activity;
+      expect(statsUrls(f)).toHaveLength(1);
+      expect(a.segments).toHaveLength(20);
+      expect(a.segments.every((s: any) => s.stats_source === "streams (fallback)")).toBe(true);
+    });
+    it("20 segments: at most 15 interval-stats calls, the rest from the streams; whole call stays under 50 requests", async () => {
+      const many = Array.from({ length: 25 }, (_, i) => ({ name: `S${i}`, segment_id: i, start_index: i * 10, end_index: i * 10 + 20 }));
+      const f = fake({ segments: many, stats: SEG_STATS });
+      const a = valid(await activityTool(env, { id: "i100" }, f.fn, NOW)).activity;
+      expect(statsUrls(f)).toHaveLength(15);
+      expect(a.segments).toHaveLength(20);
+      expect(a.segments.slice(0, 15).every((s: any) => s.stats_source === "interval-stats")).toBe(true);
+      expect(a.segments.slice(15).every((s: any) => s.stats_source === "streams (fallback)" && s.avg_watts > 0)).toBe(true);
+      expect(f.urls.length).toBeLessThan(25); // activity + duplicate list + segments + streams + 15
+    });
+    it("one failing segment call falls back for that segment only", async () => {
+      const two = [
+        { name: "A", segment_id: 1, start_index: 10, end_index: 69 },
+        { name: "B", segment_id: 2, start_index: 100, end_index: 159 },
+      ];
+      const f = fake({ segments: two, stats: SEG_STATS });
+      const inner = f.fn;
+      const fn = async (url: string) => (url.includes("start_index=100&") ? new Response("x", { status: 500 }) : inner(url));
+      const a = valid(await activityTool(env, { id: "i100" }, fn, NOW)).activity;
+      expect(a.segments.map((s: any) => s.stats_source)).toEqual(["interval-stats", "streams (fallback)"]);
+    });
   });
   it("no segments in the answer: no streams call", async () => {
     const f = fake({ segments: [] });
@@ -371,7 +438,9 @@ describe("get_activity best_efforts", () => {
   it("off by default: no best-efforts or interval-stats call, no new fields", async () => {
     const f = fakeBe();
     const a = await run(f);
-    expect(f.urls.some((u) => u.includes("best-efforts") || u.includes("interval-stats"))).toBe(false);
+    // (the segment of the fixture still makes its own interval-stats call, for indices 10 to 69)
+    expect(f.urls.some((u) => u.includes("best-efforts"))).toBe(false);
+    expect(f.urls.filter((u) => u.includes("interval-stats")).every((u) => u.includes("start_index=10&end_index=69"))).toBe(true);
     expect("best_efforts" in a || "best_efforts_unavailable" in a).toBe(false);
     const empty = await run(fakeBe(), []);
     expect("best_efforts" in empty).toBe(false);

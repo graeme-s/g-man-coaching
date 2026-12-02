@@ -1,8 +1,9 @@
 // get_weekly_summary (issue #24): sessions, hours, load and time in zone for each ISO week (Monday-Sunday,
 // athlete's timezone). Read-only: ONE getActivities call for the whole range, no KV, nothing stored.
 // Flagged duplicates (src/duplicates.ts) are left out of everything.
-import { type FetchFn, type IntervalsEnv, getActivities, localDate, shiftDate, todayFor, DEFAULT_TIMEZONE } from "./intervals";
+import { type FetchFn, type IntervalsEnv, getActivities, localDate, shiftDate, todayFor, weekStartOf, DEFAULT_TIMEZONE } from "./intervals";
 import { splitDuplicates, hasPower } from "./duplicates";
+import { currentWeek, dayOf, listWeekPlanEvents, ownedPlanEvents, type PlanWeek } from "./planweek";
 
 export const DEFAULT_WEEKS = 8;
 export const MAX_WEEKS = 26;
@@ -57,11 +58,8 @@ export function activityDate(a: any, timeZone: string): string | undefined {
   return Number.isNaN(d.getTime()) ? undefined : localDate(d, timeZone);
 }
 
-// Monday of the ISO week that holds a YYYY-MM-DD date.
-export function weekStartOf(date: string): string {
-  const dow = new Date(`${date}T00:00:00Z`).getUTCDay(); // 0 = Sunday
-  return shiftDate(date, -((dow + 6) % 7));
-}
+// Monday of the ISO week that holds a date (the helper lives in intervals.ts; re-exported for the existing imports).
+export { weekStartOf };
 
 const round = (n: number, dp: number) => Math.round(n * 10 ** dp) / 10 ** dp;
 const add = (arr: number[], i: number, v: number) => { while (arr.length <= i) arr.push(0); arr[i] += v; };
@@ -152,6 +150,49 @@ export function streakOf(weeks: { in_progress: boolean; hit: boolean }[]): numbe
   return streak;
 }
 
+// ---------------------------------------------------------------------------------------------
+// PLANNED VS DONE (issue #56), current week only. The planned sessions are the calendar events this connector wrote
+// (uid starts "gman-<this ISO week>-" AND tag "g-man"; WORKOUT = anchor, NOTE = bonus). One extra read of the calendar.
+// MATCHING RULE (deliberately simple): a planned session is DONE when an activity (duplicates left out) happened on the SAME
+// DAY in the SAME SPORT FAMILY: any ride type (Ride, VirtualRide...) matches a planned Ride or VirtualRide; Run matches Run;
+// WeightTraining matches WeightTraining (15 minutes or more, as for the session count). One activity satisfies one planned
+// session only, anchors first. A planned session with no sport (a bonus note without a type) has done: null (cannot tell).
+// Not compared: duration, intensity, whether the workout was followed.
+// FIELDS (OpenAPI Event, not yet seen live): uid, tags, category, type, start_date_local, name, id.
+// ---------------------------------------------------------------------------------------------
+const familyOf = (type: unknown): string | undefined => (typeof type === "string" && type ? sportOf(type) ?? type.toLowerCase() : undefined);
+
+export function buildPlanned(events: any[], activities: any[], week: PlanWeek, timeZone: string) {
+  const free = activities
+    .filter((a) => !(sportOf(a.type) === "strength" && secsOf(a) < MIN_STRENGTH_SECS))
+    .map((a) => ({ a, date: activityDate(a, timeZone), family: familyOf(a.type) }))
+    .filter((x) => x.date && x.date >= week.monday && x.date <= week.sunday);
+  const planned = ownedPlanEvents(events)
+    .filter((e) => e.category === "WORKOUT" || e.category === "NOTE")
+    .map((e) => ({ e, date: String(e.start_date_local).slice(0, 10), anchor: e.category === "WORKOUT" }))
+    .sort((x, y) => Number(y.anchor) - Number(x.anchor) || x.date.localeCompare(y.date)); // anchors claim activities first
+  const sessions = planned.map(({ e, date, anchor }) => {
+    const family = familyOf(e.type);
+    let done: boolean | null = null;
+    let matched: any;
+    if (family) {
+      const at = free.findIndex((x) => x.date === date && x.family === family);
+      done = at >= 0;
+      if (at >= 0) matched = free.splice(at, 1)[0].a;
+    }
+    return {
+      uid: e.uid as string, date, day: dayOf(date), kind: anchor ? "anchor" : "bonus", name: e.name as string | undefined, type: e.type as string | undefined, done,
+      ...(matched ? { matched_activity: { id: matched.id, name: matched.name, type: matched.type } } : {}),
+    };
+  }).sort((x, y) => x.date.localeCompare(y.date) || x.uid.localeCompare(y.uid));
+  const anchors = sessions.filter((x) => x.kind === "anchor");
+  return {
+    week: week.label, anchors_planned: anchors.length, anchors_done: anchors.filter((x) => x.done === true).length,
+    bonus_planned: sessions.length - anchors.length, bonus_done: sessions.filter((x) => x.kind === "bonus" && x.done === true).length,
+    sessions,
+  };
+}
+
 export async function getWeeklySummary(
   env: IntervalsEnv, args: { weeks?: number; target?: number }, now: Date, fetchFn?: FetchFn,
 ) {
@@ -163,14 +204,24 @@ export async function getWeeklySummary(
   const firstWeek = shiftDate(lastWeek, -7 * (weeks - 1));
   // ONE call for the whole range. One extra day each side: the API dates are not necessarily London dates,
   // and activities are placed in weeks by their own local start date below.
-  const data = await getActivities(env, shiftDate(firstWeek, -1), shiftDate(lastWeek, 7), fetchFn);
+  // The planned sessions of this week are read alongside (additive; a failure only sets planned_unavailable).
+  const week = currentWeek(env, now);
+  const [data, plannedEvents] = await Promise.all([
+    getActivities(env, shiftDate(firstWeek, -1), shiftDate(lastWeek, 7), fetchFn),
+    listWeekPlanEvents(env, week, fetchFn).catch(() => undefined),
+  ]);
   if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
   const list = buildWeeks(data, firstWeek, lastWeek, timeZone, target, today);
   const current = list[list.length - 1];
+  let planned: ReturnType<typeof buildPlanned> | undefined;
+  if (plannedEvents) {
+    try { planned = buildPlanned(plannedEvents, splitDuplicates(data).kept, week, timeZone); } catch { planned = undefined; }
+  }
   return {
     weeks: list,
     target,
     current_streak: streakOf(list),
     this_week: { sessions: current.sessions, target, remaining: Math.max(0, target - current.sessions) },
+    ...(planned ? { planned, anchors_planned: planned.anchors_planned, anchors_done: planned.anchors_done } : { planned_unavailable: true as const }),
   };
 }
