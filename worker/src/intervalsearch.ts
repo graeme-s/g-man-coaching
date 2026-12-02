@@ -2,19 +2,26 @@
 // and intensity, newest first, so like-for-like efforts (e.g. every ~20-minute effort at threshold: FTP tests, The Grade,
 // Spiral Summit) can be compared over time. Pairs with get_activity (best_efforts, include_intervals) for detail on one result.
 //
-// Read-only. ONE request to intervals.icu:
-//   GET /athlete/{id}/activities/interval-search?minSecs=&maxSecs=&minIntensity=&maxIntensity=&limit=[&type=&minReps=&maxReps=]
-// No KV. A good answer is cached for 1 hour in caches.default, keyed by every input. The tool never errors on an upstream
-// problem: it answers { interval_search_unavailable: true } (and caches nothing). Bad inputs ARE an error (the caller asked wrongly).
+// Read-only. ONE search request to intervals.icu:
+//   GET /athlete/{id}/activities/interval-search?minSecs=&maxSecs=&minIntensity=&maxIntensity=&type=&limit=[&minReps=&maxReps=]
+// The search answer carries NO interval detail (CONFIRMED live), so for the first `detail_limit` matches (default 10, max 15)
+// we also read that activity's intervals (getIntervals from activity.ts: GET /activity/{id}/intervals, cached, with a fallback),
+// in parallel, and report each match's best matching interval. Total requests: 1 + at most detail_limit (free plan allows 50).
+// No KV. The whole answer is cached for 1 hour in caches.default, keyed by every input (detail_limit included). The tool never
+// errors on an upstream problem: it answers { interval_search_unavailable: true } (and caches nothing). Bad inputs ARE an error.
 import { type FetchFn, type IntervalsEnv, intervalsGet } from "./intervals";
 import { findDuplicates } from "./duplicates";
+import { getIntervals } from "./activity";
 
-export const DEFAULT_MIN_MINUTES = 18;
-export const DEFAULT_MAX_MINUTES = 25;
+export const DEFAULT_MIN_MINUTES = 15;
+export const DEFAULT_MAX_MINUTES = 30;
 export const DEFAULT_MIN_PCT_FTP = 90;
 export const DEFAULT_MAX_PCT_FTP = 110;
 export const DEFAULT_LIMIT = 20;
 export const MAX_LIMIT = 50;
+export const DEFAULT_TYPE = "POWER"; // the interval type sent when the caller gives none (Intervals would otherwise use AUTO)
+export const DEFAULT_DETAIL_LIMIT = 10;
+export const MAX_DETAIL_LIMIT = 15;
 export const MIN_MINUTES = 1;
 export const MAX_MINUTES = 240;
 export const MIN_PCT_FTP = 40;
@@ -28,12 +35,14 @@ const CACHE_SECONDS = 60 * 60;
 //   minIntensity, maxIntensity (all required, integers; "Min intensity percentage"), type (AUTO|POWER|HR|PACE), minReps,
 //   maxReps, limit (default 30); "Activities returned most recent first"; the answer is an ARRAY of Activity.
 // CONFIRMED Activity fields (names in the spec): id, start_date_local, name, type, icu_ftp, moving_time, average_heartrate.
+// CONFIRMED LIVE (2 Dec 2026): the search answer carries NO intervals (intervals_not_returned came back), so each row was only an
+//   activity name. Detail now comes from GET /activity/{id}/intervals (see getIntervals): per WORK interval we use `label`,
+//   `start_time` (seconds from the start), `moving_time`, `average_watts`, `weighted_average_watts` (-> np), `intensity`,
+//   `average_heartrate` (names confirmed in the spec's Interval schema). Assumed: Interval.intensity is % of FTP (same unit as the search).
 // UNCONFIRMED (the spec does not say), please check against a live answer:
 //   1. "Intensity percentage" is taken to be % of FTP (the wish list says threshold). Hence the friendly input min_pct_ftp.
-//   2. Whether each returned Activity carries `icu_intervals` (the matching intervals, same shape as the Interval schema:
-//      moving_time, average_watts, intensity, average_heartrate). If it does, they are shown (after a local re-check against the
-//      asked length and intensity). If it does NOT, each row has no `intervals`, and `intervals_not_returned: true` is set:
-//      use get_activity with include_intervals (or best_efforts) on the row you care about.
+//   2. (Settled, see CONFIRMED LIVE above.) If a search row ever DID carry `icu_intervals`, they are still shown as `intervals`
+//      after a local re-check; if no row has any detail at all, `intervals_not_returned: true` is set.
 //   3. Interval.intensity is assumed to be the same percentage unit as the search's intensity.
 //   4. Probable duplicates are checked ONLY among the returned rows, using whatever fields the rows have (source, stream_types
 //      ...). If the search answer is a cut-down Activity, copies may go unflagged. No extra request is ever made for this.
@@ -53,21 +62,27 @@ export const INTERVAL_SEARCH = {
 } as const;
 
 export interface EffortInterval { duration_secs?: number; avg_watts?: number; intensity_pct?: number; avg_hr?: number }
+export interface BestInterval { label?: string; start_secs?: number; duration_secs: number; avg_watts?: number; intensity_pct?: number; avg_hr?: number; np?: number }
 export interface EffortRow {
   id: string; date?: string; name?: string; type?: string; ftp?: number;
   intervals?: EffortInterval[];
+  best_interval?: BestInterval;
+  best_interval_unavailable?: true;
   probable_duplicate_of?: string; duplicate_reason?: string;
 }
 export interface SimilarEffortsResult {
-  query: { min_minutes: number; max_minutes: number; min_pct_ftp: number; max_pct_ftp: number; type?: string; min_reps?: number; max_reps?: number; limit: number };
+  query: { min_minutes: number; max_minutes: number; min_pct_ftp: number; max_pct_ftp: number; type?: string; min_reps?: number; max_reps?: number; limit: number; detail_limit: number };
   efforts?: EffortRow[];
+  note?: string;
+  suggestion?: string;
+  detail_omitted?: number;
   intervals_not_returned?: true;
   attempts?: { query: string; status: number | string }[];
   interval_search_unavailable?: true;
 }
 export interface SimilarEffortsArgs {
   min_minutes?: number; max_minutes?: number; min_pct_ftp?: number; max_pct_ftp?: number;
-  type?: string; min_reps?: number; max_reps?: number; limit?: number;
+  type?: string; min_reps?: number; max_reps?: number; limit?: number; detail_limit?: number;
 }
 
 type CacheLike = Pick<Cache, "match" | "put"> | null;
@@ -81,6 +96,7 @@ export function cleanArgs(a: SimilarEffortsArgs) {
   const minP = a.min_pct_ftp ?? DEFAULT_MIN_PCT_FTP;
   const maxP = a.max_pct_ftp ?? DEFAULT_MAX_PCT_FTP;
   const limit = a.limit ?? DEFAULT_LIMIT;
+  const detail = a.detail_limit ?? DEFAULT_DETAIL_LIMIT;
   for (const m of [minM, maxM]) if (!(m >= MIN_MINUTES && m <= MAX_MINUTES)) throw new Error(`minutes must be between ${MIN_MINUTES} and ${MAX_MINUTES}`);
   for (const p of [minP, maxP]) if (!(p >= MIN_PCT_FTP && p <= MAX_PCT_FTP)) throw new Error(`% of FTP must be between ${MIN_PCT_FTP} and ${MAX_PCT_FTP}`);
   if (minM > maxM) throw new Error("min_minutes must not be above max_minutes");
@@ -88,13 +104,48 @@ export function cleanArgs(a: SimilarEffortsArgs) {
   if (a.type !== undefined && !(SEARCH_TYPES as readonly string[]).includes(a.type)) throw new Error(`type must be one of ${SEARCH_TYPES.join(", ")}`);
   if (a.min_reps !== undefined && a.max_reps !== undefined && a.min_reps > a.max_reps) throw new Error("min_reps must not be above max_reps");
   if (!(limit >= 1)) throw new Error("limit must be at least 1");
+  if (!(detail >= 0)) throw new Error("detail_limit must not be negative");
   return {
     min_minutes: minM, max_minutes: maxM, min_pct_ftp: minP, max_pct_ftp: maxP,
-    ...(a.type !== undefined ? { type: a.type } : {}),
+    type: a.type ?? DEFAULT_TYPE,
     ...(a.min_reps !== undefined ? { min_reps: a.min_reps } : {}),
     ...(a.max_reps !== undefined ? { max_reps: a.max_reps } : {}),
     limit: Math.min(Math.floor(limit), MAX_LIMIT),
+    detail_limit: Math.min(Math.floor(detail), MAX_DETAIL_LIMIT),
   };
+}
+
+// Pure: from the WORK intervals of one activity, pick the best one for the asked search.
+// 1) Fits = duration inside the asked minutes AND intensity inside the asked % of FTP (a missing intensity is kept: cannot disprove).
+//    The highest average watts wins.
+// 2) If none fits, the longest one whose duration is inside the asked minutes. 3) If none even by length: nothing (undefined).
+export function pickBestInterval(intervals: any[], minSecs: number, maxSecs: number, minPct: number, maxPct: number): BestInterval | undefined {
+  const work = (Array.isArray(intervals) ? intervals : []).filter((i) => i && typeof i === "object" && String(i.type ?? "WORK").toUpperCase() !== "RECOVERY");
+  const inLength = work.filter((i) => { const s = num(i[INTERVAL_SEARCH.secs]); return s !== undefined && s >= minSecs && s <= maxSecs; });
+  const fits = inLength.filter((i) => { const p = num(i[INTERVAL_SEARCH.intensity]); return p === undefined || (p >= minPct && p <= maxPct); });
+  const best = fits.length
+    ? fits.reduce((a, b) => ((num(b[INTERVAL_SEARCH.watts]) ?? -1) > (num(a[INTERVAL_SEARCH.watts]) ?? -1) ? b : a))
+    : inLength.length ? inLength.reduce((a, b) => (b[INTERVAL_SEARCH.secs] > a[INTERVAL_SEARCH.secs] ? b : a)) : undefined;
+  if (!best) return undefined;
+  const at = (k: string) => num(best[k]);
+  return {
+    ...(typeof best.label === "string" && best.label ? { label: best.label } : {}),
+    ...(at("start_time") !== undefined ? { start_secs: at("start_time") } : {}),
+    duration_secs: best[INTERVAL_SEARCH.secs],
+    ...(at(INTERVAL_SEARCH.watts) !== undefined ? { avg_watts: at(INTERVAL_SEARCH.watts) } : {}),
+    ...(at(INTERVAL_SEARCH.intensity) !== undefined ? { intensity_pct: at(INTERVAL_SEARCH.intensity) } : {}),
+    ...(at(INTERVAL_SEARCH.hr) !== undefined ? { avg_hr: at(INTERVAL_SEARCH.hr) } : {}),
+    ...(at("weighted_average_watts") !== undefined ? { np: at("weighted_average_watts") } : {}),
+  };
+}
+
+// A concrete wider search for the "nothing matched" answer.
+export function widerSuggestion(q: { min_minutes: number; max_minutes: number; min_pct_ftp: number; max_pct_ftp: number; type?: string }): string {
+  const lo = Math.max(MIN_MINUTES, Math.round(q.min_minutes * 0.8));
+  const hi = Math.min(MAX_MINUTES, Math.round(q.max_minutes * 1.17));
+  const pLo = Math.max(MIN_PCT_FTP, q.min_pct_ftp - 5);
+  const pHi = Math.min(MAX_PCT_FTP, q.max_pct_ftp + 5);
+  return `Try ${lo}-${hi} min at ${pLo}-${pHi}% of FTP${q.type !== "AUTO" ? ", or type AUTO" : ""}.`;
 }
 
 // Pure part: one Activity from the answer in, one row out. Intervals are re-checked locally against the asked range
@@ -139,9 +190,11 @@ export async function findSimilarEfforts(
   const minPct = Math.round(q.min_pct_ftp);
   const maxPct = Math.round(q.max_pct_ftp);
   const query = `minSecs=${minSecs}&maxSecs=${maxSecs}&minIntensity=${minPct}&maxIntensity=${maxPct}` +
-    `${q.type ? `&type=${q.type}` : ""}${q.min_reps !== undefined ? `&minReps=${q.min_reps}` : ""}${q.max_reps !== undefined ? `&maxReps=${q.max_reps}` : ""}&limit=${q.limit}`;
+    `&type=${q.type}${q.min_reps !== undefined ? `&minReps=${q.min_reps}` : ""}${q.max_reps !== undefined ? `&maxReps=${q.max_reps}` : ""}&limit=${q.limit}`;
+  // The cache key adds detail_limit (it changes the answer but is not part of the Intervals request).
+  const keyQuery = `${query}&detail=${q.detail_limit}`;
 
-  const key = new Request(`https://intervalsearch.cache.invalid/?${query}`);
+  const key = new Request(`https://intervalsearch.cache.invalid/?${keyQuery}`);
   try {
     const hit = await cache?.match(key);
     if (hit) return await hit.json();
@@ -169,9 +222,24 @@ export async function findSimilarEfforts(
     }
   } catch { /* leave them unmarked */ }
 
+  // Best interval for the first detail_limit matches, in parallel (getIntervals never throws and caches itself).
+  const detailed = efforts.slice(0, q.detail_limit);
+  await Promise.all(detailed.map(async (e) => {
+    try {
+      const d: any = await getIntervals(env, { id: e.id }, fetchFn, cache);
+      if (d?.intervals_unavailable || !Array.isArray(d?.intervals)) { e.best_interval_unavailable = true; return; }
+      const best = pickBestInterval(d.intervals, minSecs, maxSecs, minPct, maxPct);
+      if (best) e.best_interval = best;
+    } catch { e.best_interval_unavailable = true; }
+  }));
+  const omitted = efforts.length - detailed.length;
+  const noDetail = efforts.length > 0 && efforts.every((e) => !e.intervals && !e.best_interval);
+
   const result: SimilarEffortsResult = {
     query: q, efforts,
-    ...(efforts.length > 0 && efforts.every((e) => !e.intervals) ? { intervals_not_returned: true as const } : {}),
+    ...(efforts.length === 0 ? { note: "No efforts matched this search.", suggestion: widerSuggestion(q) } : {}),
+    ...(omitted > 0 ? { detail_omitted: omitted } : {}),
+    ...(noDetail ? { intervals_not_returned: true as const } : {}),
   };
   try {
     await cache?.put(key, new Response(JSON.stringify(result), {
