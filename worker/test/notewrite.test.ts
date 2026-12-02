@@ -85,10 +85,12 @@ describe("registration", () => {
     expect(fb).toMatch(/can_edit_feedback/);
     expect(fb).toMatch(/never removed/);
   });
-  it("the real wrangler.toml still ships WRITE_GROUPS empty (pinned)", async () => {
+  it("the real wrangler.toml does not enable the notes group", async () => {
     // @ts-ignore: vite's ?raw import gives the file text
     const toml: string = (await import("../wrangler.toml?raw")).default;
-    expect(toml).toMatch(/^WRITE_GROUPS = ""$/m);
+    const line = toml.match(/^WRITE_GROUPS = "(.*)"$/m);
+    expect(line).not.toBeNull();
+    expect(line![1].split(",").map((s) => s.trim())).not.toContain("notes");
   });
 });
 

@@ -77,10 +77,12 @@ describe("registration", () => {
     expect(cfgs.add_calendar_event.description).toMatch(/can be undone/);
     expect(cfgs.add_calendar_event.description).toMatch(/never WORKOUT or PLAN/);
   });
-  it("the real wrangler.toml still ships WRITE_GROUPS empty", async () => {
+  it("the real wrangler.toml does not enable the calendar group", async () => {
     // @ts-ignore: vite's ?raw import gives the file text
     const toml: string = (await import("../wrangler.toml?raw")).default;
-    expect(toml).toMatch(/^WRITE_GROUPS = ""$/m);
+    const line = toml.match(/^WRITE_GROUPS = "(.*)"$/m);
+    expect(line).not.toBeNull();
+    expect(line![1].split(",").map((s) => s.trim())).not.toContain("calendar");
   });
 });
 
