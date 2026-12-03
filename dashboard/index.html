@@ -53,8 +53,8 @@
   </header>
 
   <div id="syncnotes">
-    <p class="note" data-sync="wellness_stale" hidden>Wellness data hasn't synced from intervals.icu for over 24 hours, so the readings below may be out of date.</p>
-    <p class="note" data-sync="activity_stale" hidden>No new activity has arrived from intervals.icu for over 3 days. If you've trained since, check the sync.</p>
+    <p class="note" data-sync="wellness_stale" hidden>Wellness data hasn't synced from intervals.icu for over <span data-draw="stale-well-h">—</span> hours, so the readings below may be out of date.</p>
+    <p class="note" data-sync="activity_stale" hidden>No new activity has arrived from intervals.icu for over <span data-draw="stale-act-d">—</span> days. If you've trained since, check the sync.</p>
     <p class="note" data-sync="wellness_proxy" hidden>The wellness sync time is only the date of the newest wellness record, not a real sync time, so how fresh the readings are can't be checked.</p>
     <p class="note" data-sync="activity_proxy" hidden>The activity sync time is only the start of the newest activity, not a real sync time, so how fresh the activity data is can't be checked.</p>
   </div>
@@ -276,7 +276,9 @@ dash.calc('week_plan', {inputs: ['weekly'], title: "This week's plan", descripti
     unavailable: !!w.planned_unavailable, sessions: w.sessions_planned ?? '[]'}] : [];
 }});
 // How old a real sync time may be before a note shows. Wellness syncs daily; the activity time is the newest activity's sync, so a rest day pushes it past 24 hours.
-const GM_STALE_HOURS = {wellness: 24, activity: 72};
+// Fixed limits for the stale-sync notes, shared with the drawing script (scripts share only what is on window).
+window.GM_STALE_HOURS = {wellness: 24, activity: 72};
+const GM_STALE_HOURS = window.GM_STALE_HOURS;
 dash.calc('sync_age', {inputs: ['today'], title: 'Sync freshness', description: 'Hours between as_of and each sync time, whether each sync time is only a proxy (the newest record\'s own time), and whether a real sync time is older than its limit (GM_STALE_HOURS: wellness 24 hours, activity 72 hours).', fn: (today) => {
   const r = gmRows(today, 'today')[0] || {};
   const ms = (v) => (typeof v === 'string' && v.includes('T') && /(Z|[+-]\d{2}:?\d{2})$/.test(v) ? Date.parse(v) : NaN);
@@ -626,5 +628,8 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
       if (r.hrLoad != null && r.trainingLoad != null && r.hrLoad !== r.trainingLoad) { const h = document.createElement('div'); h.className = 'cap'; h.textContent = `HR ${fmt(r.hrLoad, 0)}`; lc.appendChild(h); }
     });
   });
+  // The stale-sync limits in the notes' words, from the one constant the check uses.
+  dash.draw('stale-well-h', (el) => { el.textContent = String(window.GM_STALE_HOURS.wellness); });
+  dash.draw('stale-act-d', (el) => { el.textContent = String(window.GM_STALE_HOURS.activity / 24); });
 }
 </script>
