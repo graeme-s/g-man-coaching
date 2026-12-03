@@ -556,12 +556,12 @@ export async function markUndone(env: WriteEnv, key: string, entry: UndoEntry, n
   try { await undoLogOf(env).update(key, { ...entry, undone_at: now.toISOString() }); } catch { /* log only */ }
 }
 
-// Did this failure prove that nothing was changed? Only an error status from intervals.icu (IntervalsError) or our own guard
-// (WriteRefused) does. Anything else (timeout, network failure, an unreadable answer) leaves it open: the write MAY have happened.
 // Thrown by a multi-step write when some steps are DONE and the rest are not (a definite outcome, not an unclear one).
 // logThenWrite keeps the undo entry for it and rethrows it unchanged.
 export class PartialUndo extends Error {}
 
+// Did this failure prove that nothing was changed? Only an error status from intervals.icu (IntervalsError) or our own guard
+// (WriteRefused) does. Anything else (timeout, network failure, an unreadable answer) leaves it open: the write MAY have happened.
 export const provedNotWritten = (err: unknown) => err instanceof IntervalsError || err instanceof WriteRefused;
 
 // The read tool that shows the current state of what each group of writes changes.
