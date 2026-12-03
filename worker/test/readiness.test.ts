@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { OVERNIGHT_PENDING_UNTIL, computeReadiness, overnightPending, readinessFromRecords } from "../src/readiness";
+import { formBands } from "../src/form";
 import { shiftDate } from "../src/intervals";
 import { snapshotTool } from "../src/tools";
 
@@ -158,16 +159,16 @@ describe("form_high_risk", () => {
   });
   it("CTL 30 / ATL 45: -15 points is optimal in absolute mode, -50% is high_risk in percent mode", () => {
     const abs = computeReadiness(make({ 0: { ctl: 30, atl: 45 } }), TODAY, "absolute");
-    expect(abs.form).toEqual({ value: -15, date: TODAY, percent: -50, zone: "optimal", mode: "absolute" });
+    expect(abs.form).toEqual({ value: -15, date: TODAY, percent: -50, zone: "optimal", mode: "absolute", bands: formBands() });
     expect(abs.flags.form_high_risk).toBe(false);
     const pct = computeReadiness(make({ 0: { ctl: 30, atl: 45 } }), TODAY, "percent");
-    expect(pct.form).toEqual({ value: -15, date: TODAY, percent: -50, zone: "high_risk", mode: "percent" });
+    expect(pct.form).toEqual({ value: -15, date: TODAY, percent: -50, zone: "high_risk", mode: "percent", bands: formBands() });
     expect(pct.flags.form_high_risk).toBe(true);
     expect(pct.status).toBe("red");
   });
   it("uses the latest day that has both CTL and ATL", () => {
     const r = computeReadiness(make({ 0: { ctl: null, atl: null }, 1: { ctl: 40, atl: 80 } }), TODAY);
-    expect(r.form).toEqual({ value: -40, date: day(1), percent: -100, zone: "high_risk", mode: "percent" });
+    expect(r.form).toEqual({ value: -40, date: day(1), percent: -100, zone: "high_risk", mode: "percent", bands: formBands() });
     expect(r.flags.form_high_risk).toBe(true);
   });
   it("is null with no fitness data, and unknown in percent mode when CTL is 0", () => {

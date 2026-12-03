@@ -2,15 +2,16 @@
 // Computed on the fly from ONE 60-day wellness fetch. Nothing is stored.
 // The maths is in the pure function computeReadiness() (easy to test); readinessFromRecords() applies it to wellness records the caller already fetched.
 import { type IntervalsEnv, shiftDate, todayFor, timezoneOf } from "./intervals";
-import { type FormMode, type FormZone, formPercent, formZone, parseFormMode } from "./form";
+import { FORM_EDGES, type FormBand, type FormMode, type FormZone, formBands, formPercent, formZone, parseFormMode } from "./form";
 import { FIELDS, computeForm, firstNumber } from "./trends";
 import { isoWithOffset } from "./time";
 import { mean, round1, round2 } from "./util";
 
 export const BASELINE_DAYS = 60;
 export const MIN_BASELINE_DAYS = 14; // fewer days of data than this: no baseline (null + a reason)
-const RHR_UP_BPM = 5; // rhr_up: at least this far above the 60-day mean...
-const SHORT_SLEEP_SECS = 6 * 3600; // short_sleep: strictly under 6 h
+export const RHR_UP_BPM = 5; // rhr_up: at least this far above the 60-day mean...
+export const RHR_UP_DAYS = 2; // ...on this many days in a row (today and yesterday)
+export const SHORT_SLEEP_SECS = 6 * 3600; // short_sleep: strictly under 6 h
 // form_high_risk: form zone is high_risk (percent mode: form% < -30; absolute mode: CTL - ATL < -30). See form.ts.
 
 // ASSUMPTIONS TABLE (what we believe about intervals.icu wellness records, and how sure we are)
@@ -43,7 +44,7 @@ export function overnightPending(now: Date, timeZone?: string): boolean {
   return isoWithOffset(now, timeZone).slice(11, 16) < OVERNIGHT_PENDING_UNTIL; // "07:05" < "10:00"
 }
 // The cut-off as people say it: "10:00" -> "10am", "13:30" -> "1:30pm".
-function cutoffText(): string {
+export function cutoffText(): string {
   const [h, m] = OVERNIGHT_PENDING_UNTIL.split(":").map(Number);
   return `${h % 12 || 12}${m ? ":" + String(m).padStart(2, "0") : ""}${h < 12 ? "am" : "pm"}`;
 }
@@ -71,6 +72,9 @@ export type Flag = boolean | null; // null = unknown (data missing), never "fals
 export type Status = "green" | "amber" | "red";
 export interface Readiness {
   status: Status;
+  // The numbers the flags are judged on, so a reader does not have to copy them.
+  thresholds: { rhr_up_bpm: number; rhr_up_days: number; short_sleep_hours: number; form_high_risk_below: number; pending_until: string; pending_until_text: string };
+  flags_total: number; // how many flags the status is judged on (the four in `flags`)
   // Flags that could not be worked out and are NOT just waiting for an overnight sync: not_recorded overnight values
   // plus other gaps (e.g. too little baseline data, no form data). Excludes pending_flags.
   unknown_flags: number;
@@ -89,7 +93,7 @@ export interface Readiness {
     last_known?: { hours: number; date: string }; // most recent sleep in the last 14 days (context only)
   };
   // value = CTL - ATL (absolute); percent = value / CTL * 100; zone and flag use `mode`.
-  form: { value: number | null; date: string | null; percent: number | null; zone: FormZone | null; mode: FormMode };
+  form: { value: number | null; date: string | null; percent: number | null; zone: FormZone | null; mode: FormMode; bands: FormBand[] };
 }
 
 // The most recent usable value in the last 14 days (today included) from a daily series whose last item is today.
@@ -159,7 +163,7 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   const last = rhrVals.length - 1;
   const rhrToday = rhrVals[last];
   const restingHR: Readiness["restingHR"] = {
-    ...rhrBase, status: statusOf(rhrToday !== null), recorded_today: rhrToday !== null, dates: [dates[last - 1], dates[last]],
+    ...rhrBase, status: statusOf(rhrToday !== null), recorded_today: rhrToday !== null, dates: dates.slice(-RHR_UP_DAYS),
   };
   const rhrLast = lastKnown(rhrVals, dates);
   if (rhrLast) restingHR.last_known = rhrLast;
@@ -167,14 +171,14 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   // Flag: HRV low = today's value below the normal range (strictly). No HRV today = unknown.
   const hrv_low: Flag = hrvToday === null || exactLow === null ? null : hrvToday < exactLow;
 
-  // Flag: resting HR is 5+ bpm above the 60-day mean on BOTH today and yesterday.
+  // Flag: resting HR is 5+ bpm above the 60-day mean on each of the last RHR_UP_DAYS days (today and yesterday).
   // No value today = unknown (we never shift to yesterday + the day before). A known day below the line makes it false.
   let rhr_up: Flag = null;
   if (restingHR.mean !== null && rhrToday !== null) {
     const limit = mean(rhrKnown) + RHR_UP_BPM;
-    const yesterday = rhrVals[last - 1];
-    if (rhrToday < limit || (yesterday !== null && yesterday < limit)) rhr_up = false;
-    else if (yesterday !== null) rhr_up = true;
+    const recent = rhrVals.slice(-RHR_UP_DAYS); // today is the last one, and it is known here
+    if (recent.some((v) => v !== null && v < limit)) rhr_up = false;
+    else if (recent.every((v) => v !== null)) rhr_up = true;
   }
 
   // Flag: last night under 6 h. A 0 means "not recorded", so it counts as missing. Today's record only.
@@ -229,7 +233,7 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   const summary =
     `${status.toUpperCase()}: ` + (raised.length ? `flags raised: ${raised.join(", ")}` : "no flags raised") +
     (pending_flags ? `; ${joinList(pendingNames)} pending (usually ${pending_flags > 1 ? "sync" : "syncs"} by ${cutoffText()})` : "") +
-    (unknown_flags ? `; ${unknown_flags} of 4 flags unknown (${reasons.join("; ")})` : "") + ".";
+    (unknown_flags ? `; ${unknown_flags} of ${values.length} flags unknown (${reasons.join("; ")})` : "") + ".";
 
   const sleep: Readiness["sleep"] = {
     last_night_hours: sleepKnown === null ? null : round2(sleepKnown / 3600),
@@ -240,8 +244,14 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   if (sleepLast) sleep.last_known = { hours: round2(sleepLast.value / 3600), date: sleepLast.date };
 
   return {
-    status, unknown_flags, pending_flags, summary, flags, hrv, restingHR, sleep,
-    form: { value: form, date: formDate, percent: formPct, zone, mode },
+    status,
+    thresholds: {
+      rhr_up_bpm: RHR_UP_BPM, rhr_up_days: RHR_UP_DAYS, short_sleep_hours: SHORT_SLEEP_SECS / 3600,
+      form_high_risk_below: FORM_EDGES.optimal, pending_until: OVERNIGHT_PENDING_UNTIL, pending_until_text: cutoffText(),
+    },
+    flags_total: values.length,
+    unknown_flags, pending_flags, summary, flags, hrv, restingHR, sleep,
+    form: { value: form, date: formDate, percent: formPct, zone, mode, bands: formBands() },
   };
 }
 

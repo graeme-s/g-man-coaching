@@ -1,0 +1,70 @@
+{
+  "activities": {
+    "description": "Activities newest first, with probable duplicates left out.",
+    "source": {
+      "args": {
+        "days": 14
+      },
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "list_activities"
+    },
+    "title": "Activities, last 14 days"
+  },
+  "aerobic": {
+    "description": "Heart rate at 150, 175, 200 and 225 W on indoor rides, last 28 days against the 28 days before.",
+    "source": {
+      "args": {
+        "window_days": 28
+      },
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_aerobic_efficiency"
+    },
+    "title": "Heart rate at fixed power, 28 days"
+  },
+  "power": {
+    "description": "Best indoor power at the Worker's default effort lengths (5 s to 60 min), 42 days against 90 days.",
+    "source": {
+      "args": {},
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_power_curve"
+    },
+    "title": "Power curve, 42 vs 90 days"
+  },
+  "today": {
+    "description": "Today's fitness, readiness flags against 60-day baselines and their thresholds, wellness (yesterday's where today's isn't in yet), duplicates, sync times and the athlete's timezone.",
+    "source": {
+      "args": {},
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_snapshot"
+    },
+    "title": "Today: fitness, readiness, wellness"
+  },
+  "trends": {
+    "description": "Daily values and 7-day averages for each metric, with its latest value and 7- and 28-day change.",
+    "source": {
+      "args": {
+        "days": 90
+      },
+      "connector": "G Man Coaching",
+      "tool": "get_trends",
+      "kind": "call"
+    },
+    "title": "Trends, 90 days"
+  },
+  "weekly": {
+    "description": "Sessions per ISO week against the weekly target, the current streak and this week's planned sessions.",
+    "source": {
+      "args": {
+        "weeks": 8
+      },
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_weekly_summary"
+    },
+    "title": "Weekly sessions and plan, 8 weeks"
+  }
+}

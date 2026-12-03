@@ -79,13 +79,14 @@ interface WeekAcc {
   week_start: string;
   counts: Record<string, number>;
   sessions: number;
+  totalLoad: number; // every non-duplicate activity, walks included
   strengthCount: number;
   sports: Record<Sport, Totals>;
   power: number[];
   hr: number[];
 }
 const newWeek = (week_start: string): WeekAcc => ({
-  week_start, counts: {}, sessions: 0, strengthCount: 0,
+  week_start, counts: {}, sessions: 0, totalLoad: 0, strengthCount: 0,
   sports: { ride: emptyTotals(), run: emptyTotals(), strength: emptyTotals() },
   power: [], hr: [],
 });
@@ -102,6 +103,7 @@ export function buildWeeks(activities: any[], firstWeek: string, lastWeek: strin
     if (!week) continue;
     const type = typeof a.type === "string" && a.type ? a.type : "Unknown";
     week.counts[type] = (week.counts[type] ?? 0) + 1;
+    week.totalLoad += typeof a.icu_training_load === "number" ? a.icu_training_load : 0; // walks feed CTL/ATL too
 
     const sport = sportOf(a.type);
     // Walks, hikes and other types are listed in counts_by_type only. A strength session under 15 min is not a session.
@@ -139,6 +141,7 @@ export function buildWeeks(activities: any[], firstWeek: string, lastWeek: strin
     counts_by_type: w.counts,
     by_sport: { ride: sportOut(w.sports.ride), run: sportOut(w.sports.run), strength: sportOut(w.sports.strength) },
     strength_sessions: w.strengthCount,
+    total_load: Math.round(w.totalLoad),
     time_in_zone: { power_secs: w.power.map((s) => roundTo(s, 0)), hr_secs: w.hr.map((s) => roundTo(s, 0)) },
   }));
   return list;

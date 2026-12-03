@@ -30,6 +30,11 @@ const readinessSchema = z.object({
   status: z.enum(["green", "amber", "red"]).describe("green = no flags; amber = 1 flag; red = 2+ flags or form_high_risk. Known flags only"),
   unknown_flags: z.number().describe("How many of the 4 flags could not be worked out and are NOT pending: overnight values not recorded (from 10:00 local) plus other missing data. Excludes pending_flags"),
   pending_flags: z.number().describe("How many of the 4 flags are unknown only because sleep, HRV or resting HR has not synced yet (before 10:00 local). Expected to fill in; not counted in unknown_flags"),
+  flags_total: z.number().describe("How many flags the status is judged on (4)"),
+  thresholds: z.object({
+    rhr_up_bpm: z.number(), rhr_up_days: z.number(), short_sleep_hours: z.number(), form_high_risk_below: z.number(),
+    pending_until: z.string().describe("HH:MM local"), pending_until_text: z.string().describe("The same as people say it, e.g. 10am"),
+  }).describe("The numbers the flags use, so clients need not copy them"),
   summary: z.string(),
   flags: z.object({
     hrv_low: flag.describe("Today's HRV is below the normal range (mean - 1 SD)"),
@@ -64,6 +69,11 @@ const readinessSchema = z.object({
     zone: formZoneSchema.optional().describe("Band under `mode`: transition (>+20), fresh (+5..+20), grey (-10..+5), optimal (-30..-10), high_risk (<-30)"),
     mode: z.enum(["percent", "absolute"]).describe("Which number the zone and form_high_risk use: percent of CTL (default) or absolute points (FORM_BAND_MODE)"),
     date: z.string().optional().describe("Day the form value is from"),
+    bands: z.array(z.object({
+      zone: formZoneSchema,
+      from: z.number().optional().describe("Omitted = no lower limit"),
+      to: z.number().optional().describe("Omitted = no upper limit"),
+    })).describe("All zones, highest first, in the units of `mode`; edge rules as in `zone`"),
   }).optional(),
 });
 
@@ -109,6 +119,7 @@ const settingsSchema = z.object({
 export const snapshotOutput = {
   as_of: AS_OF,
   date: z.string().describe("Today, YYYY-MM-DD (athlete's timezone)"),
+  timezone: z.string().describe("The athlete's timezone (IANA name); all local times and dates here use it"),
   last_activity_sync: z.string().optional().describe(
     "When activity data last arrived from intervals.icu (local time). PROXY if sync_source.activity says so: " +
     "then it is the start time of the newest activity, not a real sync time. Omitted if there are no activities.",
@@ -204,7 +215,8 @@ export const snapshotDescription = (tz: string) =>
   "`readiness` is the green/amber/red answer to 'does a test or hard session go ahead today?': USE IT whenever deciding that. " +
   "It compares today's (last night's) HRV and resting HR with 60-day baselines (hrv normal range = mean +/- 1 SD) and raises flags: " +
   "hrv_low, rhr_up (5+ bpm above baseline two days running), short_sleep (under 6 h last night), form_high_risk (form zone is high_risk: form below -30 as a PERCENTAGE OF CTL by default, i.e. (CTL - ATL) / CTL below -30%; or below -30 points if the worker is set to absolute mode). " +
-  "readiness.form has value (CTL - ATL), percent, zone (transition >+20, fresh +5..+20, grey -10..+5, optimal -30..-10, high_risk <-30) and mode (percent or absolute). " +
+  "readiness.form has value (CTL - ATL), percent, zone (transition >+20, fresh +5..+20, grey -10..+5, optimal -30..-10, high_risk <-30) mode (percent or absolute) and bands (every zone as {zone, from, to}, highest first, in the units of mode). " +
+  "readiness.thresholds gives the numbers behind the flags and the overnight cut-off; readiness.flags_total is 4; `timezone` is the athlete's. " +
   "hrv.recorded_today / restingHR.recorded_today / sleep.recorded_last_night say whether last night was recorded; hrv.last_known, restingHR.last_known and sleep.last_known give older readings with dates, as context only. " +
   "Red = 2+ flags or form_high_risk; amber = 1 flag; green = none. A flag that is missing from the output is UNKNOWN (no data, e.g. watch not worn), not false; " +
   "unknown_flags counts them, so say when the status rests on incomplete data. " +
@@ -235,6 +247,7 @@ async function snapshotRun(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new
   const duplicate_load_7d = possible_duplicates.reduce((t, d) => (d.date && d.date >= since ? t + (d.load ?? 0) : t), 0);
   return ok(env, now, {
     ...snapshot,
+    timezone: timezoneOf(env),
     // Today's value, else yesterday's, with the date of each.
     ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, timezoneOf(env)),
     wellness_fields_available: wellnessFieldsAvailable(wellnessRecords as any[], snapshot.date),

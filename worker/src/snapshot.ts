@@ -11,6 +11,7 @@ import {
   todayFor,
 } from "./intervals";
 import { BASELINE_DAYS } from "./readiness";
+import { isRaceName } from "./activity";
 import { DUPLICATE_FIELDS, canEditFeedback, sourceOf } from "./duplicates";
 import { SETTINGS_ACTIVITY_FIELDS } from "./settings";
 import { localHour, toLocalTimestamp } from "./time";
@@ -50,8 +51,10 @@ export const MAP_ACTIVITY_FIELDS: readonly string[] = [
 // Shared by the snapshot and the MCP list_activities tool, so both show the same fields.
 export function mapActivity(a: any) {
   return {
+    id: a.id != null ? String(a.id) : null,
     date: a.start_date_local?.split("T")[0] ?? null,
     name: a.name ?? null,
+    is_race: isRaceName(a.name),
     type: a.type ?? null,
     movingTimeSecs: a.moving_time ?? null,
     distanceMetres: a.icu_distance ?? null,
