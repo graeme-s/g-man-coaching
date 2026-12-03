@@ -30,7 +30,7 @@ export class GManMCP extends McpAgent<Env> {
   async init() {
     registerReadTools(this.server, this.env);
 
-    // Write tools (issue #54). Registered ONLY for the groups listed in WRITE_GROUPS (empty = none exist).
+    // Write tools. Registered ONLY for the groups listed in WRITE_GROUPS.
     registerWriteTools(this.server, this.env);
   }
 }

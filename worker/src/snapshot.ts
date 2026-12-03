@@ -141,7 +141,7 @@ const LAST_KNOWN_DAYS = 14;
 // availability report has been checked). Types: numbers, except `comments` (text).
 //   avgSleepingHR (bpm), sleepScore, sleepQuality (whole number), hrvSDNN (ms), respiration, spO2 (%),
 //   readiness (the device's own score; NOT our readiness), soreness / fatigue / stress / mood / motivation / injury
-//   (whole numbers; scale and direction not yet calibrated: the coach sets them once by hand, see the write ticket),
+//   (whole numbers; scale and direction as in wellnessscale.ts),
 //   comments (free text), vo2max.
 // Note `hrvSDNN` is also one of the fallbacks for `hrv` (HRV_FIELDS); here it is shown as its own reading as well.
 // ---------------------------------------------------------------------------------------------

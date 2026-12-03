@@ -4,10 +4,10 @@
 // intervals.icu with a non-GET request directly.
 //
 // These tools are only REGISTERED when their group is listed in WRITE_GROUPS (see registerWriteTools).
-// WRITE_GROUPS ships empty, so in production no write tool exists until the owner approves a one-line PR.
+// A group missing from WRITE_GROUPS (wrangler.toml) has no tools registered; changing that list takes a PR the owner approves.
 //
 // ---------------------------------------------------------------------------------------------
-// ASSUMPTIONS TABLE (to confirm on the first supervised write)
+// ASSUMPTIONS TABLE
 //   - PUT sport-settings/{type} changes ONLY the fields we send. The OpenAPI spec does not say (the wellness PUT
 //     does say so; this one does not). So we send only the changed allowed fields, then GET the record again and
 //     compare every OTHER top-level field with the copy from before. Anything that differs comes back as
@@ -444,7 +444,7 @@ export interface ToolRegistrar {
   ): unknown;
 }
 
-// Register the write tools whose group is switched on. With WRITE_GROUPS empty this registers NOTHING.
+// Register the write tools whose group is switched on. A group not listed in WRITE_GROUPS registers nothing.
 export function registerWriteTools(server: ToolRegistrar, env: WriteEnv, fetchFn?: FetchFn): string[] {
   const groups = enabledGroups(env);
   const registered: string[] = [];

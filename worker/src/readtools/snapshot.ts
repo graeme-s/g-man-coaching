@@ -85,7 +85,7 @@ const sportSettings = z.object({
     to_watts_indoor: num.describe("W, from indoor_ftp"),
   })).optional(),
   source_activity: z.object({ id: z.union([z.string(), z.number()]).optional(), date: z.string().optional() }).optional().describe("The activity weight / resting HR were read from (and ftp, lthr, zones when source is the fallback)"),
-  // Added by issue #45 (read from intervals.icu sport-settings).
+  // Read from intervals.icu sport-settings.
   types: z.array(z.string()).optional().describe("Sport types the intervals.icu settings entry covers"),
   indoor_ftp: num.describe("W. INDOOR FTP (Zwift / VirtualRide). `ftp` is the OUTDOOR FTP. Only from sport-settings; omitted when not set"),
   w_prime: num.describe("J"),
@@ -235,7 +235,7 @@ async function snapshotRun(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new
   const duplicate_load_7d = possible_duplicates.reduce((t, d) => (d.date && d.date >= since ? t + (d.load ?? 0) : t), 0);
   return ok(env, now, {
     ...snapshot,
-    // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
+    // Today's value, else yesterday's, with the date of each.
     ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, timezoneOf(env)),
     wellness_fields_available: wellnessFieldsAvailable(wellnessRecords as any[], snapshot.date),
     ...nextRace,

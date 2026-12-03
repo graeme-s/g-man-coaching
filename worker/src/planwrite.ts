@@ -19,7 +19,7 @@
 //                       change the text, length, indoor flag or sport): PUT /api/v1/athlete/{id}/events/{eventId}. A move changes the day
 //                       in the key: the PUT carries the new external_id and the answer is checked to have kept it.
 //   remove_planned_session (tier "tell")  Deletes ONE gman- session by `key`: DELETE /api/v1/athlete/{id}/events/{eventId} (never the range delete).
-//   All three need the group "plan" to be switched on. It ships OFF.
+//   All three need the group "plan" to be switched on. Enable it through WRITE_GROUPS.
 //   The undo log is written BEFORE the write, so it cannot hold the ids Intervals hands back. After a successful write the same log entry
 //   is updated with `result_ids` (the event id of every session written). Undo uses those ids (GET events/{eventId}); an entry without them
 //   is found again by external_id on the session's day.
@@ -35,7 +35,7 @@
 //   - Undo (undo_last_write) restores or deletes exactly what the last write changed, and refuses if it was changed again since.
 //
 // ASSUMPTIONS TABLE (names from the OpenAPI Event / EventEx schemas)
-//   - CONFIRMED (live, 2 Dec 2026, on a calendar NOTE; the plan group is not live yet): Intervals replaces a non-UUID uid with its own
+//   - CONFIRMED (live, 2 Dec 2026, on a calendar NOTE): Intervals replaces a non-UUID uid with its own
 //     UUID; external_id and tags are kept; a single-day event gets end_date_local = start + 1 day.
 //   - POST events/bulk takes a list of EventEx and returns a list of Event (in the same order, with numeric `id`). The query
 //     parameters `upsertOnUid` and `updatePlanApplied` are both REQUIRED by the spec; we send false and false.

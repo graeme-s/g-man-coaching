@@ -4,7 +4,7 @@
 // 14-day fetch. A sport with no activity in that window is listed in `missing_sports` (settings come from
 // recent activities, so they can lag a change made today until the next activity of that sport).
 //
-// Issue #45 (release R1): the PRIMARY source is now the athlete's real sport settings,
+// The PRIMARY source is the athlete's real sport settings,
 // GET /api/v1/athlete/{id}/sport-settings (one extra read, no KV).
 // That is what intervals.icu itself uses, so it shows today's FTP / indoor FTP / LTHR even before the next ride.
 // The activity-derived settings above are kept as the FALLBACK (and still supply resting HR, weight and
@@ -40,8 +40,8 @@ export const SETTINGS_FIELDS = {
 export const SETTINGS_ACTIVITY_FIELDS: readonly string[] = [...Object.values(SETTINGS_FIELDS), "id", "type", "start_date_local", "start_date"];
 
 // ---------------------------------------------------------------------------------------------
-// SPORT-SETTINGS FIELDS (issue #45). Names are from the SportSettings schema in docs/intervals-openapi.json.
-// "SCHEMA" = named in the OpenAPI spec; NOT yet seen in a live response (the owner checks after release).
+// SPORT-SETTINGS FIELDS. Names are from the SportSettings schema in docs/intervals-openapi.json.
+// "SCHEMA" = named in the OpenAPI spec; NOT yet seen in a live response.
 // ---------------------------------------------------------------------------------------------
 export const SPORT_SETTINGS_FIELDS = {
   types: "types", // SCHEMA, array of sport names this entry covers, e.g. ["Ride","VirtualRide"]. Used to match a sport.

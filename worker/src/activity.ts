@@ -48,7 +48,7 @@ const DISTANCE_FIELDS = ["icu_distance", "distance"];
 // Segments. CONFIRMED by a live call (1 Dec 2026): GET /activity/{id}/segments returns a plain array like
 //   {"id": 3562190602850755600, "start_index": 461, "end_index": 2367, "name": "Loopin Lava", "segment_id": 38132886, "starred": false}
 // There is NO time, power or HR on an effort. start_index / end_index are positions in the activity's streams
-// (1 Hz Zwift data). Issue #47: each segment's numbers now come from intervals.icu's own interval-stats
+// (1 Hz Zwift data). Each segment's numbers come from intervals.icu's own interval-stats
 // (GET /activity/{id}/interval-stats?start_index&end_index, src/intervalstats.ts, one call per segment); the numbers
 // worked out from the streams (one extra call) are the fallback. See getSegments for the request budget.
 // NEW segment fields (names from the OpenAPI Interval schema, ASSUMPTIONS until seen live): wbal_start, wbal_end
