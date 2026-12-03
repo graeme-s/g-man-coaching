@@ -9,9 +9,20 @@
 // Path syntax:  a.b = nested field;  a[].b = field b of EVERY item of array a (arrays must not be empty).
 // Types: number, string, boolean, array, object.
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
-  activityTool, aerobicTool, hrCurveTool, runPaceTool, similarEffortsTool, calendarTool, listActivitiesTool, powerCurveTool, snapshotTool, toolDescriptions, trendsTool, weeklyTool, windowTool,
+  activityOutput, activityTool, aerobicOutput, aerobicTool, calendarOutput, hrCurveOutput, hrCurveTool, runPaceOutput, runPaceTool, similarEffortsOutput, similarEffortsTool,
+  calendarTool, listActivitiesTool, listOutput, powerCurveOutput, powerCurveTool, snapshotOutput, snapshotTool, toolDescriptions, trendsOutput, trendsTool,
+  weeklyOutput, weeklyTool, windowOutput, windowTool,
 } from "../src/tools";
+import { addCalendarEventTool } from "../src/calendarwrite";
+import { addActivityNoteTool, setActivityFeedbackTool } from "../src/notewrite";
+import { removePlannedSessionTool, updatePlannedSessionTool, writeWeekPlanTool } from "../src/planwrite";
+import { setWellnessNotesTool } from "../src/wellnesswrite";
+import { registerWriteTools, undoLastWriteTool, updateThresholdTool } from "../src/writetools";
+import { writeOutput } from "../src/writeoutput";
+import { liveCalendar } from "./liveCalendar";
+import { fakeUndoLog } from "./fakeUndoLog";
 
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
 const NOW = new Date("2026-11-30T14:00:00Z"); // Monday afternoon, GMT
@@ -360,5 +371,154 @@ describe("contract checker itself", () => {
     expect(problems(out, ["a.c: number"])).toHaveLength(1);
     expect(problems(out, ["a.b: string"])).toHaveLength(1);
     expect(problems(out, ["none[].x: string"])).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// OUTPUT SCHEMAS (one generic check). At runtime the MCP SDK REJECTS a tool result whose structuredContent does not match
+// the tool's outputSchema, so every result below is parsed with z.object(schema).strict(): a field added to an output but
+// not to its schema (or the other way round, a typo) fails here instead of in production. Normal and "unavailable" paths.
+// ---------------------------------------------------------------------------------------------
+const failingFetch = async () => new Response("down", { status: 500 }); // every intervals.icu call fails
+
+type Case = { name: string; schema: Record<string, z.ZodTypeAny>; run: (fetchFn: any) => Promise<any> };
+const READ_CASES: Case[] = [
+  { name: "get_snapshot", schema: snapshotOutput, run: (f) => snapshotTool(env, f, NOW) },
+  { name: "get_activity (summary)", schema: activityOutput, run: (f) => activityTool(env, { id: "i100" }, f, NOW) },
+  { name: "get_activity (full)", schema: activityOutput, run: (f) => activityTool(env, { id: "i100", detail: "full" }, f, NOW) },
+  { name: "get_activity (intervals, best efforts)", schema: activityOutput, run: (f) => activityTool(env, { id: "i100", include_intervals: true, best_efforts: [300] }, f, NOW, null) },
+  { name: "get_activity (latest)", schema: activityOutput, run: (f) => activityTool(env, { id: "latest" }, f, NOW) },
+  { name: "list_activities", schema: listOutput, run: (f) => listActivitiesTool(env, {}, f, NOW) },
+  { name: "get_trends", schema: trendsOutput, run: (f) => trendsTool(env, {}, f, NOW) },
+  { name: "get_weekly_summary", schema: weeklyOutput, run: (f) => weeklyTool(env, {}, f, NOW) },
+  { name: "get_power_curve", schema: powerCurveOutput, run: (f) => powerCurveTool(env, {}, f, NOW, null) },
+  { name: "get_hr_curve", schema: hrCurveOutput, run: (f) => hrCurveTool(env, {}, f, NOW, null) },
+  { name: "get_run_pace", schema: runPaceOutput, run: (f) => runPaceTool(env, {}, f, NOW, null) },
+  { name: "find_similar_efforts", schema: similarEffortsOutput, run: (f) => similarEffortsTool(env, {}, f, NOW, null) },
+  { name: "get_aerobic_efficiency", schema: aerobicOutput, run: (f) => aerobicTool(env, {}, f, NOW, null) },
+  { name: "get_activity_window", schema: windowOutput, run: (f) => windowTool(env, { id: "i100" }, f, NOW, null) },
+  { name: "get_calendar", schema: calendarOutput, run: (f) => calendarTool(env, {}, f, NOW, null) },
+];
+
+// A tool result is valid if the SDK would accept it: an error result is never checked against the schema; anything else must match exactly.
+const schemaProblems = (schema: Record<string, z.ZodTypeAny>, res: any): string[] => {
+  if (res.isError) return [];
+  if (!res.structuredContent) return ["no structuredContent"];
+  const parsed = z.object(schema).strict().safeParse(res.structuredContent);
+  return parsed.success ? [] : parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`);
+};
+
+describe("output schemas: every read tool's result matches its outputSchema", () => {
+  it.each(READ_CASES)("$name (normal data)", async (c) => {
+    expect(schemaProblems(c.schema, await c.run(fakeFetch))).toEqual([]);
+  });
+  it.each(READ_CASES)("$name (intervals.icu unavailable)", async (c) => {
+    expect(schemaProblems(c.schema, await c.run(failingFetch))).toEqual([]);
+  });
+  it("every read tool has a case above", () => {
+    const covered = new Set(READ_CASES.map((c) => c.name.replace(/ \(.*\)$/, "")));
+    const readTools = Object.keys(toolDescriptions).filter((n) => !(n in writeToolNames));
+    expect([...covered].sort()).toEqual(readTools.sort());
+  });
+});
+
+// The write tools all share writeOutput. Each scenario is one tool call; an undo follows each write so the next one starts clean.
+const writeToolNames: Record<string, true> = Object.fromEntries(
+  ["update_threshold_settings", "add_calendar_event", "add_activity_note", "set_activity_feedback", "write_week_plan", "update_planned_session",
+    "remove_planned_session", "set_wellness_notes", "undo_last_write"].map((n) => [n, true as const]));
+const WRITE_ENV: any = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0", WRITE_GROUPS: "thresholds,calendar,notes,plan,wellness" };
+const WNOW = new Date("2026-12-02T09:00:00Z"); // Wednesday of ISO week 2026W49
+
+// One fake intervals.icu for all write tools: calendar events (liveCalendar), sport-settings, one activity, one wellness day.
+function writeApi() {
+  const cal = liveCalendar([], {});
+  const settings: any[] = [{ id: 7, types: ["Ride", "VirtualRide"], ftp: 263, indoor_ftp: 257, lthr: 168, max_hr: 190, hr_zones: [129, 146, 160, 172, 190], updated: "2026-11-01T00:00:00Z" }];
+  const activity: any = { id: "i100", icu_athlete_id: "i0", name: "Race", type: "VirtualRide", source: "ZWIFT", start_date_local: "2026-12-02T18:00:00", icu_rpe: 6, feel: 3, tags: ["race"] };
+  const wellness: any = { id: "2026-12-02", weight: 80, hrv: 70, soreness: 2 };
+  const json = (b: unknown) => new Response(JSON.stringify(b));
+  const fetchFn = async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(init.body as string) : undefined;
+    const path = new URL(url).pathname;
+    if (path.includes("/events")) return cal.fetchFn(url, init);
+    if (path.includes("/sport-settings")) {
+      if (method === "GET") return json(settings);
+      Object.assign(settings[0], body);
+      return json(settings[0]);
+    }
+    if (path.endsWith("/messages")) return json({ id: 900, ...body });
+    if (path.includes("/activity/")) {
+      if (method === "PUT") Object.assign(activity, body);
+      return json(activity);
+    }
+    if (path.includes("/wellness/")) {
+      if (method === "PUT") Object.assign(wellness, body);
+      return json(wellness);
+    }
+    return new Response("?", { status: 400 });
+  };
+  return { fetchFn };
+}
+
+describe("output schemas: every write tool's result matches writeOutput", () => {
+  it("the schema is wired into every registered write tool", () => {
+    const cfgs: Record<string, any> = {};
+    registerWriteTools({ registerTool: (n, c) => void (cfgs[n] = c) }, WRITE_ENV);
+    expect(Object.keys(cfgs).sort()).toEqual([
+      "add_activity_note", "add_calendar_event", "remove_planned_session", "set_activity_feedback", "set_wellness_notes",
+      "undo_last_write", "update_planned_session", "update_threshold_settings", "write_week_plan",
+    ]);
+    for (const c of Object.values(cfgs)) expect(c.outputSchema).toBe(writeOutput);
+  });
+
+  // Each step is [label, call]. The calls share one fake API and one undo log, in this order.
+  it("covers dry runs, real writes, no-change answers and undo for every write tool", async () => {
+    const { fetchFn } = writeApi();
+    const e: any = { ...WRITE_ENV, UNDO_LOG: fakeUndoLog() };
+    const week = { date: "2026-12-03", kind: "anchor" as const, name: "FTP test", type: "VirtualRide" as const, duration_minutes: 60, indoor: true };
+    const steps: [string, () => Promise<any>][] = [
+      ["threshold dry run", () => updateThresholdTool(e, { sport: "Ride", ftp: 270 }, fetchFn, WNOW)],
+      ["threshold no change", () => updateThresholdTool(e, { sport: "Ride", ftp: 263 }, fetchFn, WNOW)],
+      ["threshold written", () => updateThresholdTool(e, { sport: "Ride", ftp: 270, lthr: 170, dry_run: false }, fetchFn, WNOW)],
+      ["undo dry run", () => undoLastWriteTool(e, {}, fetchFn, WNOW)],
+      ["undo written", () => undoLastWriteTool(e, { dry_run: false }, fetchFn, WNOW)],
+      ["calendar dry run", () => addCalendarEventTool(e, { category: "SICK", start_date: "2026-12-01", end_date: "2026-12-02", name: "Flu" }, fetchFn, WNOW)],
+      ["calendar written", () => addCalendarEventTool(e, { category: "SICK", start_date: "2026-12-01", end_date: "2026-12-02", name: "Flu", dry_run: false }, fetchFn, WNOW)],
+      ["calendar no change", () => addCalendarEventTool(e, { category: "SICK", start_date: "2026-12-01", end_date: "2026-12-02", name: "Flu", dry_run: false }, fetchFn, WNOW)],
+      ["calendar undo dry run", () => undoLastWriteTool(e, {}, fetchFn, WNOW)],
+      ["calendar undo written", () => undoLastWriteTool(e, { dry_run: false }, fetchFn, WNOW)],
+      ["note dry run", () => addActivityNoteTool(e, { activity_id: "i100", text: "Good legs." }, fetchFn, WNOW)],
+      ["note written", () => addActivityNoteTool(e, { activity_id: "i100", text: "Good legs.", dry_run: false }, fetchFn, WNOW)],
+      ["feedback dry run", () => setActivityFeedbackTool(e, { activity_id: "i100", rpe: 7, add_tags: ["key"] }, fetchFn, WNOW)],
+      ["feedback no change", () => setActivityFeedbackTool(e, { activity_id: "i100", rpe: 6 }, fetchFn, WNOW)],
+      ["feedback written", () => setActivityFeedbackTool(e, { activity_id: "i100", rpe: 7, add_tags: ["key"], dry_run: false }, fetchFn, WNOW)],
+      ["feedback undo dry run", () => undoLastWriteTool(e, {}, fetchFn, WNOW)],
+      ["feedback undo written", () => undoLastWriteTool(e, { dry_run: false }, fetchFn, WNOW)],
+      ["wellness dry run", () => setWellnessNotesTool(e, { date: "2026-12-02", soreness: "high", comments: "Tired legs" }, fetchFn, WNOW)],
+      ["wellness no change", () => setWellnessNotesTool(e, { date: "2026-12-02", soreness: "avg" }, fetchFn, WNOW)],
+      ["wellness written", () => setWellnessNotesTool(e, { date: "2026-12-02", soreness: "high", comments: "Tired legs", dry_run: false }, fetchFn, WNOW)],
+      ["wellness undo dry run", () => undoLastWriteTool(e, {}, fetchFn, WNOW)],
+      ["wellness undo written", () => undoLastWriteTool(e, { dry_run: false }, fetchFn, WNOW)],
+      ["plan dry run", () => writeWeekPlanTool(e, { sessions: [week] }, fetchFn, WNOW)],
+      ["plan written", () => writeWeekPlanTool(e, { sessions: [week], dry_run: false }, fetchFn, WNOW)],
+      ["plan no change", () => writeWeekPlanTool(e, { sessions: [week] }, fetchFn, WNOW)],
+      ["plan session update dry run", () => updatePlannedSessionTool(e, { key: "gman-2026W49-thu-ftp-test", changes: { date: "2026-12-04" } }, fetchFn, WNOW)],
+      ["plan session updated", () => updatePlannedSessionTool(e, { key: "gman-2026W49-thu-ftp-test", changes: { date: "2026-12-04" }, dry_run: false }, fetchFn, WNOW)],
+      ["plan session no change", () => updatePlannedSessionTool(e, { key: "gman-2026W49-fri-ftp-test", changes: { name: "FTP test" } }, fetchFn, WNOW)],
+      ["plan session undo", () => undoLastWriteTool(e, { dry_run: false }, fetchFn, WNOW)],
+      ["plan undo written", () => undoLastWriteTool(e, { dry_run: false }, fetchFn, WNOW)],
+      ["plan rewritten", () => writeWeekPlanTool(e, { sessions: [week], dry_run: false }, fetchFn, WNOW)],
+      ["plan remove dry run", () => removePlannedSessionTool(e, { key: "gman-2026W49-thu-ftp-test" }, fetchFn, WNOW)],
+      ["plan removed", () => removePlannedSessionTool(e, { key: "gman-2026W49-thu-ftp-test", dry_run: false }, fetchFn, WNOW)],
+      ["plan remove undo dry run", () => undoLastWriteTool(e, {}, fetchFn, WNOW)],
+      ["plan remove undo written", () => undoLastWriteTool(e, { dry_run: false }, fetchFn, WNOW)],
+      ["nothing left to undo", () => undoLastWriteTool({ ...e, UNDO_LOG: fakeUndoLog() }, {}, fetchFn, WNOW)],
+    ];
+    const bad: string[] = [];
+    for (const [label, call] of steps) {
+      const res = await call();
+      bad.push(...schemaProblems(writeOutput, res).map((p) => `${label}: ${p}`));
+    }
+    expect(bad).toEqual([]);
   });
 });
