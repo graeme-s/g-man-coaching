@@ -3850,24 +3850,16 @@
                           ]
                         },
                         "from": {
-                          "description": "null = no lower limit",
-                          "type": [
-                            "number",
-                            "null"
-                          ]
+                          "description": "Omitted = no lower limit",
+                          "type": "number"
                         },
                         "to": {
-                          "description": "null = no upper limit",
-                          "type": [
-                            "number",
-                            "null"
-                          ]
+                          "description": "Omitted = no upper limit",
+                          "type": "number"
                         }
                       },
                       "required": [
-                        "zone",
-                        "from",
-                        "to"
+                        "zone"
                       ],
                       "additionalProperties": false
                     },

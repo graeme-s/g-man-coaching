@@ -171,14 +171,14 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   // Flag: HRV low = today's value below the normal range (strictly). No HRV today = unknown.
   const hrv_low: Flag = hrvToday === null || exactLow === null ? null : hrvToday < exactLow;
 
-  // Flag: resting HR is 5+ bpm above the 60-day mean on BOTH today and yesterday.
+  // Flag: resting HR is 5+ bpm above the 60-day mean on each of the last RHR_UP_DAYS days (today and yesterday).
   // No value today = unknown (we never shift to yesterday + the day before). A known day below the line makes it false.
   let rhr_up: Flag = null;
   if (restingHR.mean !== null && rhrToday !== null) {
     const limit = mean(rhrKnown) + RHR_UP_BPM;
-    const yesterday = rhrVals[last - 1];
-    if (rhrToday < limit || (yesterday !== null && yesterday < limit)) rhr_up = false;
-    else if (yesterday !== null) rhr_up = true;
+    const recent = rhrVals.slice(-RHR_UP_DAYS); // today is the last one, and it is known here
+    if (recent.some((v) => v !== null && v < limit)) rhr_up = false;
+    else if (recent.every((v) => v !== null)) rhr_up = true;
   }
 
   // Flag: last night under 6 h. A 0 means "not recorded", so it counts as missing. Today's record only.
@@ -233,7 +233,7 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   const summary =
     `${status.toUpperCase()}: ` + (raised.length ? `flags raised: ${raised.join(", ")}` : "no flags raised") +
     (pending_flags ? `; ${joinList(pendingNames)} pending (usually ${pending_flags > 1 ? "sync" : "syncs"} by ${cutoffText()})` : "") +
-    (unknown_flags ? `; ${unknown_flags} of 4 flags unknown (${reasons.join("; ")})` : "") + ".";
+    (unknown_flags ? `; ${unknown_flags} of ${values.length} flags unknown (${reasons.join("; ")})` : "") + ".";
 
   const sleep: Readiness["sleep"] = {
     last_night_hours: sleepKnown === null ? null : round2(sleepKnown / 3600),

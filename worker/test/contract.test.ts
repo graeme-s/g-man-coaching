@@ -50,7 +50,7 @@ const PINNED: Record<string, string[]> = {
     "readiness.restingHR: object", "readiness.restingHR.mean: number", "readiness.restingHR.today: number", "readiness.restingHR.status: string",
     "readiness.sleep: object", "readiness.sleep.status: string", "readiness.sleep.last_night_hours: number", "readiness.sleep.recorded_last_night: boolean",
     "readiness.form: object", "readiness.form.value: number", "readiness.form.zone: string", "readiness.form.mode: string",
-    "readiness.form.bands: array", "readiness.form.bands[].zone: string", // from / to are null at the open ends, so they are not pinned by type
+    "readiness.form.bands: array", "readiness.form.bands[].zone: string", // from / to are left out at the open ends, and pins cannot be optional, so they are not pinned
     "readiness.flags_total: number", "readiness.thresholds: object", "readiness.thresholds.rhr_up_bpm: number", "readiness.thresholds.rhr_up_days: number",
     "readiness.thresholds.short_sleep_hours: number", "readiness.thresholds.form_high_risk_below: number",
     "readiness.thresholds.pending_until: string", "readiness.thresholds.pending_until_text: string", "timezone: string",

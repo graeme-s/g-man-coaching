@@ -15,17 +15,17 @@ export const DEFAULT_FORM_MODE: FormMode = "percent";
 //   high_risk:  value < -30              (exclusive: exactly -30 is optimal)
 export const FORM_EDGES = { transition: 20, fresh: 5, grey: -10, optimal: -30 } as const;
 
-export interface FormBand { zone: FormZone; from: number | null; to: number | null } // null = open end
+export interface FormBand { zone: FormZone; from?: number; to?: number } // an open end is left out
 
 // The bands as a list, highest zone first, in the units of the mode (percent of CTL, or points). Edge rules are in the table above.
 export const formBands = (): FormBand[] => {
   const e = FORM_EDGES;
   return [
-    { zone: "transition", from: e.transition, to: null },
+    { zone: "transition", from: e.transition },
     { zone: "fresh", from: e.fresh, to: e.transition },
     { zone: "grey", from: e.grey, to: e.fresh },
     { zone: "optimal", from: e.optimal, to: e.grey },
-    { zone: "high_risk", from: null, to: e.optimal },
+    { zone: "high_risk", to: e.optimal },
   ];
 };
 

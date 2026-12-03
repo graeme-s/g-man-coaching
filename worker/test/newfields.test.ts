@@ -67,13 +67,13 @@ describe("weeks[].total_load", () => {
 });
 
 describe("readiness.form.bands", () => {
-  it("lists every zone highest first, with open ends as null", () => {
+  it("lists every zone highest first, with open ends left out", () => {
     expect(formBands()).toEqual([
-      { zone: "transition", from: 20, to: null },
+      { zone: "transition", from: 20 },
       { zone: "fresh", from: 5, to: 20 },
       { zone: "grey", from: -10, to: 5 },
       { zone: "optimal", from: -30, to: -10 },
-      { zone: "high_risk", from: null, to: -30 },
+      { zone: "high_risk", to: -30 },
     ]);
   });
   const today = "2026-06-15";
@@ -85,15 +85,14 @@ describe("readiness.form.bands", () => {
       expect(f.bands).toEqual(formBands());
     }
   });
-  it("reaches the tool output with the nulls kept", async () => {
+  it("reaches the tool output, open ends left out", async () => {
     const recs = Array.from({ length: 60 }, (_, i) => ({ id: shiftDate("2026-11-30", i - 59), ctl: 50, atl: 60 }));
     const f = async (u: string) => new Response(JSON.stringify(u.includes("/wellness?") ? recs : u.includes("/wellness/") ? recs[59] : []));
     const res: any = await snapshotTool({ ...env, FORM_BAND_MODE: "absolute" }, f, NOW);
     expect(() => z.object(snapshotOutput).parse(res.structuredContent)).not.toThrow();
     const bands = res.structuredContent.readiness.form.bands;
-    expect(bands[0]).toEqual({ zone: "transition", from: 20, to: null });
-    expect(bands[4]).toEqual({ zone: "high_risk", from: null, to: -30 });
-    expect(JSON.parse(res.content[0].text).readiness.form.bands[4]).toHaveProperty("from", null);
+    expect(bands[0]).toEqual({ zone: "transition", from: 20 });
+    expect(bands[4]).toEqual({ zone: "high_risk", to: -30 });
   });
 });
 

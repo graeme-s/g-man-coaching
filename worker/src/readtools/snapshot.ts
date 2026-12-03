@@ -71,8 +71,8 @@ const readinessSchema = z.object({
     date: z.string().optional().describe("Day the form value is from"),
     bands: z.array(z.object({
       zone: formZoneSchema,
-      from: z.number().nullable().describe("null = no lower limit"),
-      to: z.number().nullable().describe("null = no upper limit"),
+      from: z.number().optional().describe("Omitted = no lower limit"),
+      to: z.number().optional().describe("Omitted = no upper limit"),
     })).describe("All zones, highest first, in the units of `mode`; edge rules as in `zone`"),
   }).optional(),
 });
