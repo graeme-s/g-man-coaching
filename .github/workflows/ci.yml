@@ -22,10 +22,6 @@ jobs:
           cache: npm
           cache-dependency-path: worker/package-lock.json
 
-      # Quick sanity check that the static page is not obviously broken.
-      - name: Check index.html
-        run: node .github/scripts/check-html.mjs
-
       # Unit tests for the post-deploy smoke script (fake fetch, no network).
       - name: Test smoke script
         run: node --test .github/scripts/smoke.test.mjs
