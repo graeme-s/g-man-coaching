@@ -54,7 +54,7 @@
 
   <div id="syncnotes">
     <p class="note" data-sync="wellness_stale" hidden>Wellness data hasn't synced from intervals.icu for over 24 hours, so the readings below may be out of date.</p>
-    <p class="note" data-sync="activity_stale" hidden>Activity data hasn't synced from intervals.icu for over 24 hours, so recent sessions may be missing.</p>
+    <p class="note" data-sync="activity_stale" hidden>No new activity has arrived from intervals.icu for over 3 days. If you've trained since, check the sync.</p>
     <p class="note" data-sync="wellness_proxy" hidden>The wellness sync time is only the date of the newest wellness record, not a real sync time, so how fresh the readings are can't be checked.</p>
     <p class="note" data-sync="activity_proxy" hidden>The activity sync time is only the start of the newest activity, not a real sync time, so how fresh the activity data is can't be checked.</p>
   </div>
@@ -275,13 +275,15 @@ dash.calc('week_plan', {inputs: ['weekly'], title: "This week's plan", descripti
   return w ? [{week: w.week, anchors_planned: w.anchors_planned ?? 0, anchors_done: w.anchors_done ?? 0, bonus_planned: w.bonus_planned ?? 0, bonus_done: w.bonus_done ?? 0,
     unavailable: !!w.planned_unavailable, sessions: w.sessions_planned ?? '[]'}] : [];
 }});
-dash.calc('sync_age', {inputs: ['today'], title: 'Sync freshness', description: 'Hours between as_of and each sync time, whether each sync time is only a proxy (the newest record\'s own time), and whether a real sync time is more than 24 hours old.', fn: (today) => {
+// How old a real sync time may be before a note shows. Wellness syncs daily; the activity time is the newest activity's sync, so a rest day pushes it past 24 hours.
+const GM_STALE_HOURS = {wellness: 24, activity: 72};
+dash.calc('sync_age', {inputs: ['today'], title: 'Sync freshness', description: 'Hours between as_of and each sync time, whether each sync time is only a proxy (the newest record\'s own time), and whether a real sync time is older than its limit (GM_STALE_HOURS: wellness 24 hours, activity 72 hours).', fn: (today) => {
   const r = gmRows(today, 'today')[0] || {};
   const ms = (v) => (typeof v === 'string' && v.includes('T') && /(Z|[+-]\d{2}:?\d{2})$/.test(v) ? Date.parse(v) : NaN);
   const age = (v) => { const a = ms(r.as_of), b = ms(v); return isNaN(a) || isNaN(b) ? null : (a - b) / 3600000; };
   const proxy = (v) => /proxy/i.test(v || '');
   const ah = age(r.last_activity_sync), wh = age(r.last_wellness_sync), ap = proxy(r.sync_source_activity), wp = proxy(r.sync_source_wellness);
-  return [{activity_hours: ah, wellness_hours: wh, activity_proxy: ap, wellness_proxy: wp, activity_stale: !ap && ah != null && ah > 24, wellness_stale: !wp && wh != null && wh > 24}];
+  return [{activity_hours: ah, wellness_hours: wh, activity_proxy: ap, wellness_proxy: wp, activity_stale: !ap && ah != null && ah > GM_STALE_HOURS.activity, wellness_stale: !wp && wh != null && wh > GM_STALE_HOURS.wellness}];
 }});
 dash.calc('dup_count', {inputs: ['today'], title: 'Possible duplicates', description: 'How many possible duplicate activities the snapshot lists.', fn: (today) => {
   const r = gmRows(today, 'today')[0]; let n = 0; try { n = JSON.parse(r?.possible_duplicates || '[]').length; } catch (e) { n = 0; }
