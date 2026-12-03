@@ -6,14 +6,15 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "vitest run",
+    "bench": "BENCH=1 vitest run --reporter=verbose",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.23.0",
-    "@cloudflare/workers-types": "^5.20261129.1",
+    "@cloudflare/vitest-plugin": "^1.10.2",
+    "@cloudflare/workers-types": "^5.20261201.1",
     "typescript": "^7.0.2",
     "vitest": "^4.1.12",
-    "wrangler": "^4.169.1"
+    "wrangler": "^4.170.0"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "^1.4.0",
@@ -22,5 +23,8 @@
     "@modelcontextprotocol/server": "^2.4.0",
     "agents": "^0.34.1",
     "zod": "^4.6.7"
+  },
+  "overrides": {
+    "ws": "^8.23.0"
   }
 }

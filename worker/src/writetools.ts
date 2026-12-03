@@ -27,6 +27,7 @@ import {
 } from "./planwrite";
 import { addActivityNoteTool, feedbackInput, noteInput, setActivityFeedbackTool, undoActivityFeedback } from "./notewrite";
 import { setWellnessNotesTool, undoWellness, wellnessInput } from "./wellnesswrite";
+import { writeOutput } from "./writeoutput";
 import { clearSportSettingsCache, getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
   ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
@@ -456,6 +457,7 @@ export function registerWriteTools(server: ToolRegistrar, env: WriteEnv, fetchFn
       {
         description: t.description,
         inputSchema: t.inputSchema,
+        outputSchema: writeOutput,
         // Not read-only. destructiveHint: these overwrite existing values. idempotentHint: same call, same result.
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: t.idempotent !== false, openWorldHint: true },
         _meta: { tier: t.tier },

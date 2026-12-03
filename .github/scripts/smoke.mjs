@@ -1,7 +1,9 @@
 // Post-deploy smoke test for the Worker (issue #44).
-// Checks that the live Worker answers the two things everything else depends on:
+// Checks that the live Worker answers the things everything else depends on:
 //   GET /health                                  -> JSON { ok: true }
 //   GET /.well-known/oauth-authorization-server  -> JSON with a registration_endpoint
+//   POST /mcp with no token                      -> 401 with a WWW-Authenticate header (the sign-in gate is on)
+//   GET /                                        -> 404 (nothing is served at the root)
 // It retries because a fresh deploy can take a few seconds to start answering.
 //
 // Command line:  node .github/scripts/smoke.mjs https://your-worker.example.workers.dev
@@ -10,14 +12,14 @@ import { pathToFileURL } from "node:url";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// One attempt at both checks. Returns a list of problems (empty = healthy). Never throws.
+// One attempt at all the checks. Returns a list of problems (empty = healthy). Never throws.
 async function checkOnce(baseUrl, fetchFn) {
   const base = baseUrl.replace(/\/+$/, "");
   const problems = [];
 
   async function getJson(path) {
     try {
-      const res = await fetchFn(base + path);
+      const res = await fetchFn(base + path, { method: "GET" });
       if (!res.ok) return { error: `${path} returned HTTP ${res.status}` };
       try {
         return { body: await res.json() };
@@ -37,6 +39,39 @@ async function checkOnce(baseUrl, fetchFn) {
   if (oauth.error) problems.push(oauth.error);
   else if (typeof oauth.body?.registration_endpoint !== "string" || !oauth.body.registration_endpoint) {
     problems.push("/.well-known/oauth-authorization-server has no registration_endpoint");
+  }
+
+  // The sign-in gate: /mcp must refuse a request that carries no token.
+  try {
+    const res = await fetchFn(base + "/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "smoke", version: "1" } },
+      }),
+    });
+    if (res.status !== 401) {
+      problems.push(
+        res.status === 200
+          ? "/mcp answered 200 without a token: the sign-in gate is OFF"
+          : `/mcp answered HTTP ${res.status} without a token (expected 401): the sign-in gate may be off`,
+      );
+    } else if (!res.headers.get("www-authenticate")) {
+      problems.push("/mcp returned 401 but no WWW-Authenticate header");
+    }
+  } catch (err) {
+    problems.push(`/mcp request failed: ${err?.message ?? err}`);
+  }
+
+  // Nothing should be served at the root.
+  try {
+    const res = await fetchFn(base + "/", { method: "GET" });
+    if (res.status !== 404) problems.push(`GET / returned HTTP ${res.status} (expected 404)`);
+  } catch (err) {
+    problems.push(`GET / request failed: ${err?.message ?? err}`);
   }
   return problems;
 }
