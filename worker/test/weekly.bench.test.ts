@@ -1,3 +1,4 @@
+// Run with `npm run bench` (not part of `npm test`; CI runs it in the non-blocking `bench` job).
 // CPU benchmark for get_weekly_summary: 26 weeks, ~190 activities (a busy athlete, ~25% HealthFit copies).
 // performance.now() on a dev machine only approximates Workers CPU time. Prints the numbers; the limit asserted
 // is generous (the Workers free plan allows 10 ms CPU per request; real Workers CPU is not measurable here).

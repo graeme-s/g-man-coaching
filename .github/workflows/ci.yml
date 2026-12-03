@@ -45,6 +45,39 @@ jobs:
         working-directory: worker
         run: npm test
 
+  # Timing benchmarks. Wall-clock times vary between machines, so this job never
+  # blocks merging or the deploy (it is not required and nothing depends on it).
+  # The printed timings are copied into the run's summary page.
+  bench:
+    name: bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+
+      - name: Install dependencies
+        working-directory: worker
+        run: npm ci
+
+      - name: Run benchmarks
+        working-directory: worker
+        run: |
+          set -o pipefail
+          npm run bench 2>&1 | tee bench.log
+          {
+            echo '### Benchmark timings'
+            echo '```'
+            grep -E 'ms per run' bench.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # Deploys the Cloudflare Worker after every push to main, only when the "test"
   # job above passed (redeploying unchanged code is harmless).
   # Deploys run one at a time, in the order they were started; a newer merge

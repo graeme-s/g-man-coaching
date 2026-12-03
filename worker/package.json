@@ -6,6 +6,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "vitest run",
+    "bench": "BENCH=1 vitest run",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

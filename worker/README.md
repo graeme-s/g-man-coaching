@@ -9,7 +9,8 @@ cd worker
 npm install
 cp .dev.vars.example .dev.vars   # then put your real values in .dev.vars (git-ignored)
 npm run dev                      # http://localhost:8787/health
-npm test                         # run the tests
+npm test                         # run the tests (timing benchmarks excluded)
+npm run bench                    # run only the timing benchmarks (test/*.bench.test.ts)
 ```
 
 ## How the data behaves
