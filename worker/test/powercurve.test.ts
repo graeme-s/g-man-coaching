@@ -1,4 +1,4 @@
-// get_power_curve: windows, indoor rule, best per duration, cache key, both data paths (fake data, no network).
+// get_power_curve: windows, indoor rule, best per duration, both data paths (fake data, no network).
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { powerCurveOutput, powerCurveTool } from "../src/tools";
@@ -15,22 +15,13 @@ const ride = (id: string, local: string, extra: any = {}) => ({
   moving_time: 3600, elapsed_time: 3600, stream_types: ZWIFT, device_watts: true, ...extra,
 });
 
-// A fake cache that remembers what was put.
-const fakeCache = () => {
-  const store = new Map<string, Response>();
-  return {
-    store,
-    match: async (r: Request) => store.get(r.url)?.clone(),
-    put: async (r: Request, res: Response) => { store.set(r.url, res); },
-  } as any;
-};
-const run = async (acts: any[], args: any = {}, extra: { curves?: any; cache?: any } = {}) => {
+const run = async (acts: any[], args: any = {}, extra: { curves?: any } = {}) => {
   const urls: string[] = [];
   const fn = async (url: string) => {
     urls.push(url);
     return new Response(JSON.stringify(url.includes("power-curves") ? extra.curves ?? { list: [] } : acts));
   };
-  const res: any = await powerCurveTool(env, args, fn, NOW, extra.cache ?? null);
+  const res: any = await powerCurveTool(env, args, fn, NOW);
   expect(res.isError).toBeUndefined();
   expect(() => z.object(powerCurveOutput).parse(res.structuredContent)).not.toThrow();
   return { sc: res.structuredContent, urls };
@@ -72,7 +63,7 @@ describe("path a: curves on the activity records", () => {
       // 23:30 UTC on 14 Jun is 00:30 on 15 Jun in London; start_date_local says 15 Jun.
       { ...ride("late", "2026-06-15T00:30:00", { icu_power_curve: curve(700, 300) }), start_date: "2026-06-14T23:30:00Z" },
     ]));
-    const res: any = await powerCurveTool(env, { windows: [1] }, f, new Date("2026-06-15T12:00:00Z"), null);
+    const res: any = await powerCurveTool(env, { windows: [1] }, f, new Date("2026-06-15T12:00:00Z"));
     expect(res.structuredContent.windows[0].bests[0]).toMatchObject({ date: "2026-06-15", activity_id: "late" });
   });
 
@@ -138,7 +129,7 @@ describe("path b: athlete power-curves endpoint (one request per sport type)", (
         ? [{ secs: [5, 60], watts: [800, 400], activity_id: ["z1", "z1"] }, { secs: [5], watts: [800], activity_id: ["z1"] }]
         : [{ secs: [5, 60], values: [850, 300], activity_ids: ["z2", "z2"] }, { secs: [5], values: [850], activity_ids: ["z2"] }]));
     };
-    const res: any = await powerCurveTool(env, {}, fn, NOW, null);
+    const res: any = await powerCurveTool(env, {}, fn, NOW);
     expect(res.isError).toBeUndefined();
     expect(bests(res.structuredContent, 42)).toEqual([
       { secs: 5, watts: 850, date: "2026-09-10", activity_id: "z2" },
@@ -155,7 +146,7 @@ describe("path b: athlete power-curves endpoint (one request per sport type)", (
       if (url.includes("type=Ride&")) return new Response("bad", { status: 400 }); // Ride fails both ways
       return new Response(JSON.stringify(curves));
     };
-    const res: any = await powerCurveTool(env, {}, fn, NOW, null);
+    const res: any = await powerCurveTool(env, {}, fn, NOW);
     expect(res.isError).toBeUndefined();
     expect(res.structuredContent.attempts.map((a: any) => a.status)).toEqual([422, 200, 422, 400]);
     expect(urls.some((u) => u.includes("type=VirtualRide&curves=r.2026-10-20.2026-11-30,r.2026-09-02.2026-11-30"))).toBe(true);
@@ -164,7 +155,7 @@ describe("path b: athlete power-curves endpoint (one request per sport type)", (
 
   it("returns a tool error naming the status and the failed requests when every attempt fails (never the key)", async () => {
     const fn = async (url: string) => (url.includes("power-curves") ? new Response("no", { status: 422 }) : new Response(JSON.stringify(acts)));
-    const res: any = await powerCurveTool(env, {}, fn, NOW, null);
+    const res: any = await powerCurveTool(env, {}, fn, NOW);
     expect(res.isError).toBe(true);
     const text = res.content[0].text;
     expect(text).toContain("422");
@@ -177,31 +168,15 @@ describe("path b: athlete power-curves endpoint (one request per sport type)", (
   it("does not retry on a 5xx", async () => {
     const urls: string[] = [];
     const fn = async (url: string) => { urls.push(url); return new Response(url.includes("power-curves") ? "x" : JSON.stringify(acts), { status: url.includes("power-curves") ? 500 : 200 }); };
-    const res: any = await powerCurveTool(env, {}, fn, NOW, null);
+    const res: any = await powerCurveTool(env, {}, fn, NOW);
     expect(res.isError).toBe(true);
     expect(urls.length).toBe(3);
   });
 });
 
-describe("cache", () => {
-  it("serves the second identical call from the cache, and a different window or duration list misses", async () => {
-    const cache = fakeCache();
-    const acts = [ride("r", "2026-11-20T07:00:00", { icu_power_curve: curve(900, 300) })];
-    const a = await run(acts, {}, { cache });
-    const b = await run(acts, {}, { cache });
-    expect(a.urls.length).toBe(1);
-    expect(b.urls.length).toBe(0);
-    expect(b.sc.windows).toEqual(a.sc.windows);
-    const c = await run(acts, { windows: [30] }, { cache });
-    const d = await run(acts, { durations: [5] }, { cache });
-    expect(c.urls.length).toBe(1);
-    expect(d.urls.length).toBe(1);
-    const keys = [...cache.store.keys()];
-    expect(keys.length).toBe(3);
-    expect(keys.some((k: string) => k.includes("windows=42,90") && k.includes("durations=5,60,180,300,600,1200,3600"))).toBe(true);
-  });
+describe("errors", () => {
   it("reports an intervals.icu error as a tool error, without the key", async () => {
-    const res: any = await powerCurveTool(env, {}, async () => new Response("no", { status: 500 }), NOW, null);
+    const res: any = await powerCurveTool(env, {}, async () => new Response("no", { status: 500 }), NOW);
     expect(res.isError).toBe(true);
     expect(JSON.stringify(res)).not.toContain("API_KEY");
   });

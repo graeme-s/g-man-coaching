@@ -5,8 +5,8 @@
 //
 // Read-only. ONE request to intervals.icu (modelled on powercurve.ts, path b):
 //   GET /athlete/{id}/hr-curves?type=<VirtualRide|Ride|Run>&curves=42d,90d
-// No KV. A good answer is cached for 1 hour in caches.default. The tool never errors on an upstream problem:
-// it answers { hr_curve_unavailable: true } (and caches nothing).
+// No KV. The tool never errors on an upstream problem:
+// it answers { hr_curve_unavailable: true }.
 //
 // f1/f2/f3: the spec marks these query parameters "required", but power-curves (which works live) is called without them,
 // so we do the same. If the real endpoint insists, a 4xx shows up as hr_curve_unavailable and `attempts` says the status.
@@ -21,7 +21,6 @@ export const MAX_WINDOW_DAYS = 365;
 export const MAX_DURATION_SECS = 6 * 3600;
 export const MAX_WINDOWS = 5;
 export const MAX_DURATIONS = 10;
-const CACHE_SECONDS = 60 * 60;
 
 // ---------------------------------------------------------------------------------------------
 // ENDPOINT AND FIELDS USED.
@@ -59,8 +58,6 @@ export interface HrCurveResult {
   hr_curve_unavailable?: true;
 }
 
-type CacheLike = Pick<Cache, "match" | "put"> | null;
-
 // Pure part: one curve (HRCurve) in, the bests at the asked durations out. A duration with no (or zero) value is left out.
 export function bestsFromCurve(curve: any, activities: any, durations: number[]): HrBest[] {
   const secs = curve?.[HR_CURVE.secs];
@@ -84,13 +81,12 @@ export function bestsFromCurve(curve: any, activities: any, durations: number[])
   return out;
 }
 
-// Never throws: a failed request gives { hr_curve_unavailable: true } (and is not cached).
+// Never throws: a failed request gives { hr_curve_unavailable: true }.
 export async function getHrCurve(
   env: IntervalsEnv,
   args: { windows?: number[]; durations?: number[]; type?: string } = {},
   now: Date = new Date(),
   fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<HrCurveResult> {
   const windows = cleanList(args.windows, DEFAULT_WINDOWS, 1, MAX_WINDOW_DAYS, MAX_WINDOWS);
   const durations = cleanList(args.durations, DEFAULT_DURATIONS, 1, MAX_DURATION_SECS, MAX_DURATIONS);
@@ -98,12 +94,6 @@ export async function getHrCurve(
   const today = todayFor(env, now);
   const ranges = windows.map((days) => ({ days, from: shiftDate(today, -(days - 1)), to: today }));
   const base = { type, durations_secs: durations };
-
-  const key = new Request(`https://hrcurve.cache.invalid/?today=${today}&type=${type}&windows=${windows.join(",")}&durations=${durations.join(",")}`);
-  try {
-    const hit = await cache?.match(key);
-    if (hit) return await hit.json();
-  } catch { /* cache trouble: carry on without it */ }
 
   // The "42d" form first; only a 4xx (wrong way of asking) retries with date ranges.
   const forms = [
@@ -127,14 +117,8 @@ export async function getHrCurve(
   const list = Array.isArray(data?.[HR_CURVE.list]) ? data[HR_CURVE.list] : Array.isArray(data) ? data : undefined;
   if (!list) return { ...base, attempts, hr_curve_unavailable: true };
 
-  const result: HrCurveResult = {
+  return {
     ...base,
     windows: ranges.map((r, i) => ({ ...r, bests: bestsFromCurve(list[i], data?.[HR_CURVE.activities], durations) })),
   };
-  try {
-    await cache?.put(key, new Response(JSON.stringify(result), {
-      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
-    }));
-  } catch { /* not cached this time: fine */ }
-  return result;
 }

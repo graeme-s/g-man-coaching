@@ -1,5 +1,5 @@
 // get_power_curve (issue #25): best power at 5 s, 1, 5, 20 and 60 min for each window (default last 42 and 90 days),
-// with the date and activity each best was set. Read-only GETs, no KV; the answer is cached for 1 hour in caches.default.
+// with the date and activity each best was set. Read-only GETs, no KV.
 //
 // DESIGN (why it is cheap): normally THREE intervals.icu requests per call, and no streams are ever read.
 //   1. ONE getActivities call over the longest window. Gives the candidate rides: not a duplicate (splitDuplicates)
@@ -28,7 +28,6 @@ export const MAX_WINDOW_DAYS = 365;
 export const MAX_DURATION_SECS = 6 * 3600;
 export const MAX_WINDOWS = 5;
 export const MAX_DURATIONS = 10;
-const CACHE_SECONDS = 60 * 60;
 
 // ---------------------------------------------------------------------------------------------
 // FIELDS AND ENDPOINTS USED. Nothing here has been checked against real intervals.icu data (the sandbox can't reach it).
@@ -67,7 +66,6 @@ export interface PowerCurveResult {
   attempts: Attempt[]; // every power-curves request made: its query and HTTP status (200 = worked)
 }
 
-type CacheLike = Pick<Cache, "match" | "put"> | null;
 type Curve = { secs: unknown; watts: unknown; ids?: unknown };
 
 const numbers = (v: unknown): v is number[] => Array.isArray(v);
@@ -210,32 +208,19 @@ export async function getPowerCurve(
   args: { windows?: number[]; durations?: number[] } = {},
   now: Date = new Date(),
   fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<PowerCurveResult> {
   const windows = cleanList(args.windows, DEFAULT_WINDOWS, 1, MAX_WINDOW_DAYS, MAX_WINDOWS);
   const durations = cleanList(args.durations, DEFAULT_DURATIONS, 1, MAX_DURATION_SECS, MAX_DURATIONS);
   const today = todayFor(env, now);
   const timeZone = env.TIMEZONE || DEFAULT_TIMEZONE;
 
-  // Cache key: the day, the windows and the durations (so a new day or different question never reuses an answer).
-  const key = new Request(`https://powercurve.cache.invalid/?today=${today}&windows=${windows.join(",")}&durations=${durations.join(",")}`);
-  const hit = await cache?.match(key);
-  if (hit) return hit.json();
-
   // Request 1: all activities of the longest window (one extra day each side, as the weekly summary does).
   const longest = windows[windows.length - 1];
   const data = await getActivities(env, shiftDate(today, -longest), shiftDate(today, 1), fetchFn);
   if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
 
-  const result = await buildPowerCurve(data, windows, durations, today, timeZone, (query) =>
+  return buildPowerCurve(data, windows, durations, today, timeZone, (query) =>
     // Requests 2 and 3 (only when the activities carry no curves): one per sport type.
     intervalsGet(env, `${POWER_CURVE.path}?${query}`, fetchFn));
 
-  await cache?.put(
-    key,
-    new Response(JSON.stringify(result), {
-      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
-    }),
-  );
-  return result;
 }

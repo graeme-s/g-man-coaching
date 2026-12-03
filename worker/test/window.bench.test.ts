@@ -29,11 +29,11 @@ describe("CPU benchmark (3 h at 1 Hz)", () => {
     it(name, async () => {
       const body = payload();
       const fetchFn = async () => new Response(body);
-      await getActivityWindow(env, args, fetchFn, null); // warm-up
+      await getActivityWindow(env, args, fetchFn); // warm-up
       const runs: number[] = [];
       for (let i = 0; i < 5; i++) {
         const t0 = performance.now();
-        const r = await getActivityWindow(env, args, fetchFn, null);
+        const r = await getActivityWindow(env, args, fetchFn);
         runs.push(performance.now() - t0);
         expect(r.normalised_power_w).toBeGreaterThan(0);
       }
@@ -76,11 +76,11 @@ describe("CPU benchmark: get_activity best_efforts (3 h at 1 Hz, 5 durations, st
       return new Response(body);
     };
     const raw = { id: "a1", start_date_local: "2026-11-29T18:00:00" };
-    await getBestEfforts(env, raw, [60, 300, 1200, 3600, 5400], fetchFn, null); // warm-up
+    await getBestEfforts(env, raw, [60, 300, 1200, 3600, 5400], fetchFn); // warm-up
     const runs: number[] = [];
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const r: any = await getBestEfforts(env, raw, [60, 300, 1200, 3600, 5400], fetchFn, null);
+      const r: any = await getBestEfforts(env, raw, [60, 300, 1200, 3600, 5400], fetchFn);
       runs.push(performance.now() - t0);
       expect(r.best_efforts).toHaveLength(5);
       expect(r.best_efforts[2].avg_hr).toBeGreaterThan(0);

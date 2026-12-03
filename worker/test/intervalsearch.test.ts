@@ -1,4 +1,4 @@
-// find_similar_efforts: request URL, rows, local re-check, duplicates, validation, cache, fallbacks (fake data shaped from Activity / Interval, no network).
+// find_similar_efforts: request URL, rows, local re-check, duplicates, validation, fallbacks (fake data shaped from Activity / Interval, no network).
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { similarEffortsOutput, similarEffortsTool } from "../src/tools";
@@ -18,10 +18,6 @@ const answer = () => [
     icu_intervals: [{ moving_time: 1260, average_watts: 240, intensity: 96, average_heartrate: 158 }] },
   { id: "a2", start_date_local: "2026-11-25T18:00:00", name: "Spiral Summit", type: "VirtualRide" }, // no intervals returned
 ];
-const fakeCache = () => {
-  const store = new Map<string, Response>();
-  return { store, match: async (r: Request) => store.get(r.url)?.clone(), put: async (r: Request, res: Response) => { store.set(r.url, res); } } as any;
-};
 // Interval detail (GET /activity/{id}/intervals), shaped from the IntervalsDTO schema. Default: nothing useful, so detail is simply absent.
 const DETAIL: Record<string, any> = {
   a1: { icu_intervals: [
@@ -42,9 +38,9 @@ const route = (u: string) => {
   if (m) return DETAIL[m[1]] ? new Response(JSON.stringify(DETAIL[m[1]])) : new Response("nope", { status: 404 });
   return new Response(JSON.stringify(answer()));
 };
-const run = async (args: any = {}, respond: (url: string) => Response | Promise<Response> = route, cache: any = null) => {
+const run = async (args: any = {}, respond: (url: string) => Response | Promise<Response> = route) => {
   const urls: string[] = [];
-  const res: any = await similarEffortsTool(env, args, async (u: string) => { urls.push(u); return respond(u); }, NOW, cache);
+  const res: any = await similarEffortsTool(env, args, async (u: string) => { urls.push(u); return respond(u); }, NOW);
   if (res.isError) return { res, sc: undefined as any, urls };
   expect(() => z.object(similarEffortsOutput).parse(res.structuredContent)).not.toThrow();
   return { res, sc: res.structuredContent, urls };
@@ -94,38 +90,22 @@ describe("find_similar_efforts", () => {
     expect(copy.probable_duplicate_of).toBe("z1");
     expect(sc.efforts.find((e: any) => e.id === "z1").probable_duplicate_of).toBeUndefined();
   });
-  it("falls back to interval_search_unavailable (never an error) on a failure, and does not cache it", async () => {
-    const cache = fakeCache();
-    const { sc } = await run({}, () => new Response("boom", { status: 500 }), cache);
+  it("falls back to interval_search_unavailable (never an error) on a failure", async () => {
+    const { sc } = await run({}, () => new Response("boom", { status: 500 }));
     expect(sc.interval_search_unavailable).toBe(true);
     expect(sc.attempts).toEqual([{ query: URL20.split("?")[1], status: 500 }]);
     expect(sc.efforts).toBeUndefined();
-    expect(cache.store.size).toBe(0);
     expect((await run({}, () => { throw new Error("down"); })).sc.interval_search_unavailable).toBe(true);
     expect((await run({}, () => new Response('{"oops":1}'))).sc.interval_search_unavailable).toBe(true);
   });
-  it("caches a good answer for 1 hour, keyed by every input", async () => {
-    const cache = fakeCache();
-    const first = await run({}, undefined, cache);
-    const second = await run({}, () => new Response("boom", { status: 500 }), cache);
+  it("asks for the search with the query built from the inputs, and makes the search again for a different input", async () => {
+    const first = await run();
     expect(first.urls.length).toBe(4);
-    expect(second.urls.length).toBe(0);
-    expect(second.sc.efforts.length).toBe(3);
-    const key = [...cache.store.keys()].find((k) => k.includes("intervalsearch"))!;
-    expect(key).toContain("minSecs=900&maxSecs=1800&minIntensity=90&maxIntensity=110&type=POWER");
-    expect(cache.store.get(key)!.headers.get("Cache-Control")).toContain("max-age=3600");
-    await run({ type: "HR" }, undefined, cache); // a different input is a different key
-    expect(cache.store.size).toBeGreaterThan(2);
-    const sizeBefore = cache.store.size;
-    const other = await run({ detail_limit: 1 }, undefined, cache); // detail_limit is part of the key: the search is made again
-    expect(other.urls.some((u) => u.includes("interval-search"))).toBe(true);
-    expect(cache.store.size).toBeGreaterThan(sizeBefore);
-    expect([...cache.store.keys()].filter((k) => k.includes("intervalsearch")).length).toBe(3);
-  });
-  it("never caches a failed search or an answer that could not be built", async () => {
-    const cache = fakeCache();
-    await run({}, () => new Response("boom", { status: 500 }), cache);
-    expect(cache.store.size).toBe(0);
+    expect(first.urls[0]).toContain("minSecs=900&maxSecs=1800&minIntensity=90&maxIntensity=110&type=POWER");
+    const second = await run();
+    expect(second.urls.length).toBe(4); // nothing is remembered between calls
+    const other = await run({ type: "HR" });
+    expect(other.urls[0]).toContain("type=HR");
   });
 
   it("an empty result gives efforts [], a note and a concrete wider-search suggestion", async () => {
@@ -237,12 +217,10 @@ describe("find_similar_efforts", () => {
     const inside = await run({}, fbRoute());
     expect(inside.sc.efforts[0].best_interval.outside_intensity_range).toBeUndefined();
   });
-  it("a failed fallback marks only that row best_interval_unavailable and is not cached", async () => {
-    const cache = fakeCache();
-    const { sc } = await run({}, fbRoute({ bestStatus: 500 }), cache);
+  it("a failed fallback marks only that row best_interval_unavailable", async () => {
+    const { sc } = await run({}, fbRoute({ bestStatus: 500 }));
     expect(sc.efforts[0].best_interval_unavailable).toBe(true);
     expect(sc.efforts[0].best_interval).toBeUndefined();
-    expect([...cache.store.keys()].some((k) => k.includes("intervalsearch"))).toBe(false);
   });
   it("detected-interval rows are unchanged apart from source, and no fallback is requested for them", async () => {
     const { sc, urls } = await run();

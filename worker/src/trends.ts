@@ -15,7 +15,6 @@ import { type FormMode, type FormZone, formPercent, parseFormMode, zoneFor } fro
 
 export const DEFAULT_TREND_DAYS = 90;
 export const MAX_TREND_DAYS = 365;
-const CACHE_SECONDS = 60 * 60; // responses are cached for 1 hour
 
 // ---------------------------------------------------------------------------------------------
 // FIELD MAPPING. Every intervals.icu field name used for trends is listed here, in one place.
@@ -407,27 +406,18 @@ export function computeTrends(records: any[], days: number, metrics: Metric[], n
   return result;
 }
 
-// ---------- fetching and caching ----------
+// ---------- fetching ----------
 
-// Where cached responses live. null (tests) switches caching off.
-type CacheLike = Pick<Cache, "match" | "put"> | null;
-
-// Fetch wellness for the window (one call; plus one activities call when eftp or z2_efficiency is asked for, in parallel) and compute the trends. Cached for 1 hour in the
-// Workers Cache API (not KV: KV has a tight free daily write limit).
+// Fetch wellness for the window (one call; plus one activities call when eftp or z2_efficiency is asked for, in parallel) and compute the trends.
 export async function getTrends(
   env: IntervalsEnv,
   args: { days?: number; metrics?: string[] } = {},
   now: Date = new Date(),
   fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<TrendsResult> {
   const days = clampDays(args.days);
   const metrics = parseMetrics(args.metrics);
   const mode = parseFormMode(env.FORM_BAND_MODE);
-
-  const key = new Request(`https://trends.cache.invalid/?days=${days}&mode=${mode}&metrics=${[...metrics].sort().join(",")}`);
-  const hit = await cache?.match(key);
-  if (hit) return hit.json();
 
   const today = todayFor(env, now);
   const oldest = shiftDate(today, -(days - 1 + HISTORY_PAD));
@@ -437,13 +427,5 @@ export async function getTrends(
   ]);
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
   if (activities !== null && !Array.isArray(activities)) throw new Error("Unexpected response from intervals.icu");
-  const result = computeTrends(records, days, metrics, now, env.TIMEZONE || undefined, mode, activities);
-
-  await cache?.put(
-    key,
-    new Response(JSON.stringify(result), {
-      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
-    }),
-  );
-  return result;
+  return computeTrends(records, days, metrics, now, env.TIMEZONE || undefined, mode, activities);
 }

@@ -1,6 +1,5 @@
 // get_activity best_efforts (issue #49): the best average power for each asked duration INSIDE ONE ride,
-// with when it started and the HR and decoupling for that stretch. Read-only GETs; no KV; the finished answer is cached
-// for 1 hour in caches.default (key = activity + durations). Failures are never cached and never an error.
+// with when it started and the HR and decoupling for that stretch. Read-only GETs; no KV. Failures are never an error.
 //
 // Calls per duration (run side by side):
 //   1. GET /api/v1/activity/{id}/best-efforts?stream=watts&duration=<secs>&count=1  -> BestEfforts.efforts[]
@@ -19,7 +18,6 @@ import { type IntervalStats, getIntervalStats } from "./intervalstats";
 import { STREAMS, type Streams, parseStreams, sliceByIndex, statsForSlice } from "./window";
 
 export const MAX_BEST_EFFORTS = 5;            // durations per call (keeps requests and CPU small)
-export const BEST_EFFORTS_CACHE_SECONDS = 3600;
 export const BEST_EFFORTS_PATH = (id: string | number, secs: number) =>
   `activity/${encodeURIComponent(String(id))}/best-efforts?stream=watts&duration=${secs}&count=1`;
 
@@ -65,12 +63,9 @@ function statsFromStreams(streams: Streams, startIndex: number, endIndex: number
   return { avg_hr: w.avg_hr, max_hr: w.max_hr, decoupling_pct: w.decoupling_pct, avg_power_w: w.avg_power_w };
 }
 
-type CacheLike = Pick<Cache, "match" | "put"> | null;
-
 // The result for get_activity: { best_efforts: [...] } or { best_efforts_unavailable: true }. Never throws.
 export async function getBestEfforts(
   env: IntervalsEnv, raw: any, durations: unknown, fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<Record<string, unknown>> {
   const secsList = cleanDurations(durations);
   if (!secsList.length) return {};                                  // nothing usable asked: same as off
@@ -78,10 +73,6 @@ export async function getBestEfforts(
   // A ride we KNOW has no power stream can't have a best power.
   if (Array.isArray(raw.stream_types) && !raw.stream_types.includes(STREAMS.power)) return { best_efforts_unavailable: true };
   try {
-    const key = new Request(`https://besteff.cache.invalid/?id=${encodeURIComponent(String(raw.id))}&d=${secsList.join(",")}`);
-    const hit = await cache?.match(key);
-    if (hit) return await hit.json();
-
     // The streams are fetched at most once, and only if some interval-stats call fails.
     let streamsOnce: Promise<Streams | undefined> | undefined;
     const streams = () => (streamsOnce ??= intervalsGetRoot(env, STREAMS.path(String(raw.id)), fetchFn).then(parseStreams).catch(() => undefined));
@@ -114,14 +105,7 @@ export async function getBestEfforts(
     const best_efforts = await Promise.all(secsList.map(one));
 
     if (best_efforts.every((b) => b.unavailable)) return { best_efforts_unavailable: true };
-    const result = { best_efforts };
-    // Only a complete answer is cached (an unavailable entry may work next time).
-    if (!best_efforts.some((b) => b.unavailable || b.hr_unavailable)) {
-      await cache?.put(key, new Response(JSON.stringify(result), {
-        headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${BEST_EFFORTS_CACHE_SECONDS}` },
-      }));
-    }
-    return result;
+    return { best_efforts };
   } catch {
     return { best_efforts_unavailable: true };
   }

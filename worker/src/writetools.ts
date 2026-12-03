@@ -28,7 +28,7 @@ import {
 import { addActivityNoteTool, feedbackInput, noteInput, setActivityFeedbackTool, undoActivityFeedback } from "./notewrite";
 import { setWellnessNotesTool, undoWellness, wellnessInput } from "./wellnesswrite";
 import { writeOutput } from "./writeoutput";
-import { clearSportSettingsCache, getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
+import { getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
   ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
   asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, dropUndo, keepUnknownWrite, listUndo, markUndone, newUndoKey, provedNotWritten, putUndo, undoLogOf,
@@ -69,9 +69,9 @@ const thresholdView = (rec: any, fields: readonly string[] = SPORT_SETTINGS_WRIT
 const describeChanges = (before: Record<string, any>, after: Record<string, any>, fields: string[]) =>
   fields.map((f) => `${f} ${before[f] ?? "unset"}→${after[f]} ${UNITS[f] ?? ""}`.trim()).join(", ");
 
-// Read the sport-settings fresh (no cache) and find the record covering a sport.
+// Read the sport-settings and find the record covering a sport.
 async function readRecord(env: WriteEnv, sport: string, fetchFn?: FetchFn, id?: unknown) {
-  const list = await getSportSettings(env, fetchFn, null);
+  const list = await getSportSettings(env, fetchFn);
   if (!list) return undefined;
   return list.find((e) => (id !== undefined && e.id === id) || (id === undefined && e.types?.includes(sport)));
 }
@@ -109,7 +109,6 @@ async function writeSportSettings(
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the update (${err.statusText}); nothing was changed`);
     throw err;
   }
-  await clearSportSettingsCache(env); // so get_snapshot shows the new values at once
   // Re-read and compare. Zones may legitimately move when recalcHrZones is true.
   const afterRec = await readRecord(env, p.sport, fetchFn, p.beforeRecord?.id);
   const expectedMoves = new Set<string>([...Object.keys(p.sent), "updated", ...(recalc ? [SPORT_SETTINGS_FIELDS.hrZones] : [])]);

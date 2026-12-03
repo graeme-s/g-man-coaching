@@ -357,14 +357,14 @@ function fakeIv(opts: { status?: number; body?: any } = {}) {
 describe("get_activity include_intervals", () => {
   it("off by default: no intervals call and no interval fields", async () => {
     const f = fakeIv();
-    const a = valid(await activityTool(env, { id: "i100" }, f.fn, NOW, null)).activity;
+    const a = valid(await activityTool(env, { id: "i100" }, f.fn, NOW)).activity;
     expect(f.urls.some((u) => u.endsWith("/intervals"))).toBe(false);
     expect("intervals" in a || "interval_groups" in a || "intervals_unavailable" in a).toBe(false);
     expect(a.interval_summary).toEqual(["2x 7m16s 251w"]);
   });
   it("on: work intervals with full detail, recoveries dropped, groups included, existing fields kept", async () => {
     const f = fakeIv();
-    const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, f.fn, NOW, null)).activity;
+    const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, f.fn, NOW)).activity;
     expect(f.urls.filter((u) => u.includes("/activity/i100/intervals"))).toHaveLength(1);
     expect(a.intervals.map((i: any) => i.label)).toEqual(["Warm up", "20 min test"]);
     expect(a.intervals[1]).toEqual({
@@ -380,31 +380,18 @@ describe("get_activity include_intervals", () => {
   });
   it("long lists are cut at MAX_INTERVALS and intervals_total says so", async () => {
     const many = Array.from({ length: MAX_INTERVALS + 5 }, (_, i) => ({ type: "WORK", label: `r${i}`, average_watts: 300 }));
-    const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, fakeIv({ body: { icu_intervals: many } }).fn, NOW, null)).activity;
+    const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, fakeIv({ body: { icu_intervals: many } }).fn, NOW)).activity;
     expect(a.intervals).toHaveLength(MAX_INTERVALS);
     expect(a.intervals_total).toBe(MAX_INTERVALS + 5);
   });
   it("any failure gives intervals_unavailable and the normal output, never an error", async () => {
     for (const f of [fakeIv({ status: 404 }), fakeIv({ status: 500 }), fakeIv({ body: [1, 2] })]) {
-      const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, f.fn, NOW, null)).activity;
+      const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, f.fn, NOW)).activity;
       expect(a.intervals_unavailable).toBe(true);
       expect("intervals" in a).toBe(false);
       expect(a.name).toBe("Race: Stage 3");
       expect(a.avg_power_w).toBe(220);
     }
-  });
-  it("uses the cache: a second call makes no intervals request, and failures are not cached", async () => {
-    const store = new Map<string, Response>();
-    const cache: any = { match: async (k: Request) => store.get(k.url)?.clone(), put: async (k: Request, r: Response) => { store.set(k.url, r); } };
-    const bad = fakeIv({ status: 500 });
-    await activityTool(env, { id: "i100", include_intervals: true }, bad.fn, NOW, cache);
-    expect(store.size).toBe(0);
-    const f = fakeIv();
-    await activityTool(env, { id: "i100", include_intervals: true }, f.fn, NOW, cache);
-    const again = fakeIv();
-    const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, again.fn, NOW, cache)).activity;
-    expect(again.urls.some((u) => u.endsWith("/intervals"))).toBe(false);
-    expect(a.intervals).toHaveLength(2);
   });
 });
 
@@ -432,8 +419,8 @@ describe("get_activity best_efforts", () => {
     };
     return { fn, urls };
   }
-  const run = async (f: ReturnType<typeof fakeBe>, best_efforts?: number[], cache: any = null) =>
-    valid(await activityTool(env, { id: "i100", best_efforts }, f.fn, NOW, cache)).activity;
+  const run = async (f: ReturnType<typeof fakeBe>, best_efforts?: number[]) =>
+    valid(await activityTool(env, { id: "i100", best_efforts }, f.fn, NOW)).activity;
 
   it("off by default: no best-efforts or interval-stats call, no new fields", async () => {
     const f = fakeBe();
@@ -469,7 +456,7 @@ describe("get_activity best_efforts", () => {
   });
   it("interval-stats and streams both failing keeps the power with hr_unavailable", async () => {
     const f = fakeBe({ statsStatus: 500 });
-    const a = valid(await activityTool(env, { id: "i100", best_efforts: [60] }, async (u: string) => (u.includes("/streams") ? new Response("x", { status: 500 }) : f.fn(u)), NOW, null)).activity;
+    const a = valid(await activityTool(env, { id: "i100", best_efforts: [60] }, async (u: string) => (u.includes("/streams") ? new Response("x", { status: 500 }) : f.fn(u)), NOW)).activity;
     expect(a.best_efforts).toEqual([{ secs: 60, watts: 410, start_secs: 100, start_local: "2026-11-29T18:01:40", hr_unavailable: true }]);
   });
   it("a ride shorter than a duration says too_short; one failed search says unavailable; the rest still work", async () => {
@@ -489,7 +476,7 @@ describe("get_activity best_efforts", () => {
   });
   it("a ride whose stream_types has no watts is unavailable without any call", async () => {
     const f = fakeBe();
-    const a = valid(await activityTool(env, { id: "i101", best_efforts: [60] }, f.fn, NOW, null)).activity;
+    const a = valid(await activityTool(env, { id: "i101", best_efforts: [60] }, f.fn, NOW)).activity;
     expect(a.best_efforts_unavailable).toBe(true);
     expect(f.urls.some((u) => u.includes("best-efforts"))).toBe(false);
   });
@@ -498,16 +485,5 @@ describe("get_activity best_efforts", () => {
     await run(f, [300, 60, 60, -5, 0, 120, 180, 240, 1200, 99999]);
     const asked = f.urls.filter((u) => u.includes("best-efforts")).map((u) => Number(/duration=(\d+)/.exec(u)![1]));
     expect(asked.sort((a, b) => a - b)).toEqual([60, 120, 180, 240, 300]);
-  });
-  it("uses the cache; only complete answers are cached", async () => {
-    const store = new Map<string, Response>();
-    const cache: any = { match: async (k: Request) => store.get(k.url)?.clone(), put: async (k: Request, r: Response) => { store.set(k.url, r); } };
-    await run(fakeBe({ beStatus: { 60: 500 } }), [60, 1200], cache);
-    expect(store.size).toBe(0);
-    await run(fakeBe(), [60, 1200], cache);
-    const again = fakeBe();
-    const a = await run(again, [1200, 60], cache);
-    expect(again.urls.some((u) => u.includes("best-efforts"))).toBe(false);
-    expect(a.best_efforts).toHaveLength(2);
   });
 });

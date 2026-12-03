@@ -58,7 +58,7 @@
 //     when the answer carries any.
 import { z } from "zod";
 import { type FetchFn, IntervalsError, intervalsGet, shiftDate } from "./intervals";
-import { GMAN_PREFIX, GMAN_TAG, clearCalendarCache, isGmanOwned, slugify } from "./calendar";
+import { GMAN_PREFIX, GMAN_TAG, isGmanOwned, slugify } from "./calendar";
 import { diffFields, findByKey, getEventById, keepFields } from "./calendarwrite";
 import { composeDescription, descriptionProblem, freeTextProblem, isStructured, parseSteps, renderSteps, splitDescription, stepsSchema, totalSeconds } from "./workoutsteps";
 import { MAX_SESSIONS, currentWeek, dayOf, listWeekPlanEvents, ownedPlanEvents, parsePlanKey, planKey, weekMonday, type PlanWeek } from "./planweek";
@@ -335,7 +335,6 @@ export async function writeWeekPlanTool(
     return { keys: ids };
   };
   const result = await logThenWrite(env, now, entry, send, "the weekly plan", afterWrite);
-  await clearCalendarCache(env); // so get_calendar shows the new notes at once
   const list = [...result.created, ...result.updated];
   const warnings: string[] = [];
   if (result.created.length !== creates.length) warnings.push(`intervals.icu answered with ${result.created.length} new event(s) for ${creates.length} sent: check the calendar.`);
@@ -428,7 +427,6 @@ export async function updatePlannedSessionTool(
     endpoint: { method: "PUT", path }, previous: before, new: body, before_record: existing, undoable: true,
   };
   const saved: any = await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the change", (r: any) => ({ event_id: asId(r?.id) ?? (existing.id as number) }));
-  await clearCalendarCache(env);
   const warnings: string[] = [];
   if (saved && typeof saved === "object" && typeof saved.external_id === "string" && saved.external_id !== body.external_id) {
     warnings.push(`intervals.icu kept the key ${saved.external_id} (asked for ${String(body.external_id)}): the day in the key no longer matches the date.`);
@@ -463,7 +461,6 @@ export async function removePlannedSessionTool(env: WriteEnv, args: { key: strin
     endpoint: { method: "DELETE", path }, previous: keep(existing), new: { external_id: key, removed: true }, before_record: existing, undoable: true,
   };
   await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the removal", () => ({ event_id: existing.id as number }));
-  await clearCalendarCache(env);
   return asResult({ ...base, dry_run: false, undoable: true, summary: `${line} (written, can be undone)` });
 }
 
@@ -588,6 +585,5 @@ export async function undoPlan(env: WriteEnv, entry: UndoEntry, dryRun: boolean,
       done++;
     }
   }, "the undo");
-  await clearCalendarCache(env);
   return { markUndone: true, data: { ...answer, dry_run: false, undoable: false, summary: `${line} (written)` } };
 }

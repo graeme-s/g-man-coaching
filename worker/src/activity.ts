@@ -238,7 +238,7 @@ export async function getSegments(env: IntervalsEnv, raw: any, fetchFn?: FetchFn
 // ---------------------------------------------------------------------------------------------
 // Full interval detail (issue #48): get_activity with include_intervals = true.
 // ONE read-only GET: /api/v1/activity/{id}/intervals, which answers { icu_intervals: [...], icu_groups: [...] }.
-// The answer is cached for 1 hour in caches.default (no KV; nothing is stored anywhere else).
+// Nothing is stored anywhere (no KV, no cache).
 //
 // FIELD TABLE. Names come from the intervals.icu OpenAPI file (docs/intervals-openapi.json, Interval and
 // IntervalGroup). NOT yet confirmed against a real record, so all of them are ASSUMPTIONS until the coach has
@@ -251,7 +251,6 @@ export async function getSegments(env: IntervalsEnv, raw: any, fetchFn?: FetchFn
 // ---------------------------------------------------------------------------------------------
 export const INTERVALS_PATH = (id: string | number) => `activity/${encodeURIComponent(String(id))}/intervals`;
 export const MAX_INTERVALS = 40;           // keeps the answer small (a 20x30s session fits)
-export const INTERVALS_CACHE_SECONDS = 3600;
 const INTERVAL_FIELDS = [
   "label", "type", "start_time", "end_time", "moving_time", "elapsed_time", "distance",
   "average_watts", "max_watts", "weighted_average_watts", "intensity",
@@ -281,24 +280,14 @@ export function mapIntervals(data: any) {
   return out;
 }
 
-type CacheLike = Pick<Cache, "match" | "put"> | null;
-
-// Fetch + map, with the 1 hour cache. Never throws: any failure (HTTP error, odd answer) gives
-// { intervals_unavailable: true } so the rest of get_activity still works. Only successes are cached.
+// Fetch + map. Never throws: any failure (HTTP error, odd answer) gives
+// { intervals_unavailable: true } so the rest of get_activity still works.
 export async function getIntervals(
   env: IntervalsEnv, raw: any, fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<Record<string, unknown>> {
   if (raw?.id === undefined || raw?.id === null) return { intervals_unavailable: true };
   try {
-    const key = new Request(`https://intervals.cache.invalid/?id=${encodeURIComponent(String(raw.id))}`);
-    const hit = await cache?.match(key);
-    if (hit) return await hit.json();
-    const mapped = mapIntervals(await intervalsGetRoot(env, INTERVALS_PATH(raw.id), fetchFn));
-    await cache?.put(key, new Response(JSON.stringify(mapped), {
-      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${INTERVALS_CACHE_SECONDS}` },
-    }));
-    return mapped;
+    return mapIntervals(await intervalsGetRoot(env, INTERVALS_PATH(raw.id), fetchFn));
   } catch {
     return { intervals_unavailable: true };
   }

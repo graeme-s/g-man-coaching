@@ -1,6 +1,5 @@
 // get_calendar (issue #52): the athlete's races, illness, injury, holidays and notes from the intervals.icu calendar,
-// plus "the next race" for get_snapshot. READ ONLY: one GET, no KV. The answer is cached for 15 minutes in
-// caches.default (so asking twice, or snapshot then calendar, costs nothing extra), and a failure is never cached.
+// plus "the next race" for get_snapshot. READ ONLY: one GET, no KV.
 //
 // ENDPOINT (from docs/intervals-openapi.json, operation listEvents):
 //   GET /api/v1/athlete/{id}/events?oldest=YYYY-MM-DD&newest=YYYY-MM-DD&category=RACE_A,RACE_B,...
@@ -23,8 +22,6 @@
 //   tags                          - list of strings. The Worker adds the tag "g-man" to what it writes.
 import { type FetchFn, type IntervalsEnv, intervalsGet, shiftDate, todayFor } from "./intervals";
 
-type CacheLike = Pick<Cache, "match" | "put"> | null;
-
 // The only categories this feature asks for or shows. WORKOUT and PLAN are deliberately NOT here.
 export const CALENDAR_CATEGORIES = ["RACE_A", "RACE_B", "RACE_C", "SICK", "INJURED", "HOLIDAY", "NOTE"] as const;
 export const RACE_CATEGORIES = ["RACE_A", "RACE_B", "RACE_C"] as const;
@@ -35,7 +32,6 @@ export const MAX_DAYS_BACK = 365;
 export const MAX_DAYS_AHEAD = 366;
 // How far ahead get_snapshot looks for the next race.
 export const NEXT_RACE_HORIZON_DAYS = 366;
-const CACHE_SECONDS = 15 * 60;
 const MAX_DESCRIPTION = 1000; // keeps one long pasted note from flooding the answer
 
 // Events the Worker wrote carry an external_id starting with this, and the tag below (identity corrected 2 Dec 2026).
@@ -104,59 +100,18 @@ export function mapEvent(e: any): CalendarEvent | undefined {
   };
 }
 
-// FORGETTING THE CACHE after a calendar write (add_calendar_event and its undo). Cached answers sit under many
-// different addresses (one per date range), and the cache API cannot delete "all of them". So every address carries a
-// "generation" word; a write stores a NEW word, and old answers are simply never looked up again (they expire on their
-// own within 15 minutes). The word is kept for an hour, longer than any answer lives, so an old answer can't come back.
-const generationKey = (env: IntervalsEnv) =>
-  new Request(`https://calendar.cache.invalid/generation?athlete=${encodeURIComponent(env.INTERVALS_ATHLETE_ID)}`);
-
-async function currentGeneration(env: IntervalsEnv, cache: CacheLike): Promise<string> {
-  try {
-    const hit = await cache?.match(generationKey(env));
-    if (hit) return (await hit.text()) || "0";
-  } catch { /* no cache: generation 0 */ }
-  return "0";
-}
-
-// Never throws. Called by the calendar write tools after a real write.
-export async function clearCalendarCache(
-  env: IntervalsEnv, cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
-): Promise<void> {
-  try {
-    await cache?.put(generationKey(env), new Response(Math.random().toString(36).slice(2, 10), {
-      headers: { "Cache-Control": "public, max-age=3600" },
-    }));
-  } catch { /* nothing cached, or no cache here: fine */ }
-}
-
-// Fetch + map + cache (success only). THROWS on an HTTP error or an odd answer: callers turn that into the flag.
+// Fetch + map. THROWS on an HTTP error or an odd answer: callers turn that into the flag.
 async function fetchEvents(
   env: IntervalsEnv, oldest: string, newest: string, categories: readonly string[],
-  fetchFn?: FetchFn, cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
+  fetchFn?: FetchFn,
 ): Promise<CalendarEvent[]> {
   const cats = categories.join(",");
-  const gen = await currentGeneration(env, cache);
-  const key = new Request(
-    `https://calendar.cache.invalid/?athlete=${encodeURIComponent(env.INTERVALS_ATHLETE_ID)}&oldest=${oldest}&newest=${newest}&category=${cats}&gen=${gen}`,
-  );
-  try {
-    const hit = await cache?.match(key);
-    if (hit) return await hit.json();
-  } catch { /* a broken cache just means we ask intervals.icu */ }
-
   const data = await intervalsGet(env, `events?oldest=${oldest}&newest=${newest}&category=${cats}`, fetchFn);
   if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
-  const events = data
+  return data
     .map(mapEvent)
     .filter((e): e is CalendarEvent => !!e && categories.includes(e.category))
     .sort((a, b) => a.start_date_local.localeCompare(b.start_date_local));
-  try {
-    await cache?.put(key, new Response(JSON.stringify(events), {
-      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
-    }));
-  } catch { /* not cached this time: fine */ }
-  return events;
 }
 
 const clampDays = (v: number | undefined, fallback: number, max: number) =>
@@ -169,7 +124,6 @@ export async function getCalendar(
   args: { days_back?: number; days_ahead?: number } = {},
   now: Date = new Date(),
   fetchFn?: FetchFn,
-  cache?: CacheLike,
 ) {
   const days_back = clampDays(args.days_back, DEFAULT_DAYS_BACK, MAX_DAYS_BACK);
   const days_ahead = clampDays(args.days_ahead, DEFAULT_DAYS_AHEAD, MAX_DAYS_AHEAD);
@@ -177,7 +131,7 @@ export async function getCalendar(
   const from = shiftDate(today, -days_back);
   const to = shiftDate(today, days_ahead);
   try {
-    const events = await fetchEvents(env, from, to, CALENDAR_CATEGORIES, fetchFn, cache);
+    const events = await fetchEvents(env, from, to, CALENDAR_CATEGORIES, fetchFn);
     return { from, to, days_back, days_ahead, count: events.length, events };
   } catch {
     return { from, to, days_back, days_ahead, calendar_unavailable: true as const };
@@ -190,11 +144,11 @@ const daysBetween = (from: string, to: string) =>
 
 // For get_snapshot: the next race from today on (today counts). Races only, A before B before C on the same day.
 // Returns {} when no race is booked in the next year, { calendar_unavailable: true } when the call failed.
-// One request, cached 15 minutes; never throws.
-export async function getNextRace(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn, cache?: CacheLike) {
+// One request; never throws.
+export async function getNextRace(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
   const today = todayFor(env, now);
   try {
-    const events = await fetchEvents(env, today, shiftDate(today, NEXT_RACE_HORIZON_DAYS), RACE_CATEGORIES, fetchFn, cache);
+    const events = await fetchEvents(env, today, shiftDate(today, NEXT_RACE_HORIZON_DAYS), RACE_CATEGORIES, fetchFn);
     const next = events
       .filter((e) => e.start_date_local.slice(0, 10) >= today)
       .sort((a, b) => a.start_date_local.slice(0, 10).localeCompare(b.start_date_local.slice(0, 10)) || a.category.localeCompare(b.category))[0];

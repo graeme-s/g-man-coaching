@@ -34,13 +34,9 @@ const efforts = () => ({
 });
 const settings = (extra: object = {}) => [{ types: ["Ride", "VirtualRide"], ftp: 250 }, { types: ["Run"], threshold_pace: 3.4, pace_units: "MINS_KM", ...extra }];
 
-const fakeCache = () => {
-  const store = new Map<string, Response>();
-  return { store, match: async (r: Request) => store.get(r.url)?.clone(), put: async (r: Request, res: Response) => { store.set(r.url, res); } } as any;
-};
 type Answers = { curves?: () => Response; efforts?: () => Response; settings?: () => Response };
 const json = (b: unknown) => new Response(JSON.stringify(b));
-const run = async (args: any = {}, a: Answers = {}, cache: any = null) => {
+const run = async (args: any = {}, a: Answers = {}) => {
   const urls: string[] = [];
   const res: any = await runPaceTool(env, args, async (u: string) => {
     urls.push(u);
@@ -48,7 +44,7 @@ const run = async (args: any = {}, a: Answers = {}, cache: any = null) => {
     if (u.includes("pace-curves")) return (a.curves ?? (() => json(curves())))();
     if (u.includes("sport-settings")) return (a.settings ?? (() => json(settings())))();
     throw new Error("unexpected " + u);
-  }, NOW, cache);
+  }, NOW);
   expect(res.isError).toBeUndefined();
   expect(() => z.object(runPaceOutput).parse(res.structuredContent)).not.toThrow();
   return { sc: res.structuredContent, urls };
@@ -141,23 +137,5 @@ describe("get_run_pace", () => {
     const bad = () => new Response("boom", { status: 500 });
     const { sc } = await run({}, { curves: bad, efforts: bad, settings: bad });
     expect([sc.pace_curve_unavailable, sc.efforts_5k_unavailable, sc.threshold_pace_unavailable]).toEqual([true, true, true]);
-  });
-  it("caches each good half for 1 hour and never caches a failure", async () => {
-    const cache = fakeCache();
-    const first = await run({}, {}, cache);
-    const bad = () => new Response("boom", { status: 500 });
-    const second = await run({}, { curves: bad, efforts: bad, settings: bad }, cache);
-    expect(first.urls.length).toBe(3);
-    expect(second.urls.length).toBe(0);
-    expect(second.sc.windows.length).toBe(2);
-    expect(second.sc.efforts_5k.length).toBe(3);
-    expect(second.sc.threshold_pace.pace).toBe("4:54");
-    const keys = [...cache.store.keys()];
-    expect(keys.filter((k) => k.includes("runpace.cache.invalid")).length).toBe(2);
-    for (const k of keys.filter((k) => k.includes("runpace"))) expect(cache.store.get(k)!.headers.get("Cache-Control")).toContain("max-age=3600");
-
-    const cache2 = fakeCache();
-    await run({}, { curves: bad, efforts: bad }, cache2);
-    expect([...cache2.store.keys()].filter((k) => k.includes("runpace")).length).toBe(0);
   });
 });

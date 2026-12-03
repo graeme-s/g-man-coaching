@@ -1,7 +1,7 @@
 // Interval stats helper (shared by get_activity best_efforts #49, get_activity_window #46 and segment stats #47).
 // Asks intervals.icu for ITS OWN numbers (average and max HR, decoupling, average power) for part of one activity.
 // ONE read-only GET: /api/v1/activity/{id}/interval-stats?start_index=..&end_index=.. (answer = one Interval object).
-// Nothing is stored and no cache is used here: the callers cache their own finished answers.
+// Nothing is stored here.
 //
 // FIELD TABLE. Names are from the OpenAPI `Interval` schema (docs/intervals-openapi.json). Not yet seen in a live
 // answer, so these are ASSUMPTIONS until the coach has checked a real call:

@@ -599,25 +599,25 @@ export const toolDescriptions = {
     "The numbers come from intervals.icu's own interval-stats (`source: \"interval-stats\"`), which also adds max_watts, average_watts_kg, intensity (% of FTP), training_load, joules, joules_above_ftp, min_heartrate, wbal_start / wbal_end (W' balance in joules at the start and end: use them to see how much of W' a climb or an effort used), average_cadence, zone, average_gradient and total_elevation_gain. " +
     "If interval-stats cannot be read the numbers are worked out from the ride's second-by-second data instead (`source: \"streams (fallback)\"`) and those extra fields are missing. " +
     "Power fields are left out if the ride has no power; a window in metres needs a distance stream. " +
-    "Errors: window outside the ride, end not after start, or shorter than 60 s. Cached for 1 hour. " + GLOSSARY,
+    "Errors: window outside the ride, end not after start, or shorter than 60 s. " + GLOSSARY,
   get_calendar:
     `The athlete's intervals.icu calendar context: races (RACE_A = main goal, RACE_B, RACE_C), illness (SICK), injury (INJURED), holidays (HOLIDAY) and notes (NOTE), from days_back days ago (default ${DEFAULT_DAYS_BACK}) to days_ahead days ahead (default ${DEFAULT_DAYS_AHEAD}), Europe/London dates. ` +
     "Use it before planning or judging load: a holiday, illness or injury explains a gap or a low week, and a race sets the target date (get_snapshot also gives next_race and days_to_next_race). " +
     "Each event has id, uid (intervals.icu's own opaque id, never relied on), external_id and its copy `key`, start_date_local, end_date_local (EXCLUSIVE: the entry ends at the start of that day, so 2026-09-20T00:00:00 means it covers up to and including 19 Sep; intervals.icu also adds it to single-day entries as start + 1 day), last_day (the last day the entry covers, YYYY-MM-DD = end_date_local minus 1 day; present whenever end_date_local is: tell the athlete this date, never end_date_local), category, name, description, type, tags and gman_owned (true for entries created by this connector: key / external_id starting `gman-` AND tag `g-man`; everything else is the athlete's own and must not be changed). " +
-    "Planned workouts and training-plan entries are never included. `events: []` means nothing is on the calendar for those dates; `calendar_unavailable: true` means it could not be read (say so, do not assume it is empty). Cached for 15 minutes. " + GLOSSARY,
+    "Planned workouts and training-plan entries are never included. `events: []` means nothing is on the calendar for those dates; `calendar_unavailable: true` means it could not be read (say so, do not assume it is empty). " + GLOSSARY,
   get_power_curve:
     `Best power (watts) for each window in days (default ${DEFAULT_WINDOWS.join(" and ")}, each ending today, Europe/London dates) at each duration ` +
     `(default 5 s, 1, 3, 5, 10, 20 and 60 min), with the local date and activity id where each best was set. Use get_activity with that id for detail. ` +
     "INDOOR ONLY by rule: only non-duplicate rides with real power count (a watts stream or device_watts true), because the athlete has no outdoor power meter; " +
     "type and trainer are never used. A duration with no data is left out of bests. `source` says which data path was used; excluded_efforts counts bests set by a duplicate or a ride without power. " +
-    "Cached for 1 hour. " + GLOSSARY,
+    GLOSSARY,
   get_hr_curve:
     `Best SUSTAINED HEART RATE (bpm) for each window in days (default ${HR_DEFAULT_WINDOWS.join(" and ")}, each ending today) at each duration (default 5, 20 and 60 min), ` +
     "with the local date and activity id of each best, for sport type VirtualRide (default), Ride or Run. " +
     "Use it to check a threshold-HR (LTHR) change intervals.icu made automatically (e.g. 161 to 163) against history: compare it with the best 20-minute HR. " +
     "ROUGH GUIDE ONLY, not a rule: best 20-minute HR x about 0.95 is near LTHR (a hard solo effort is needed for it to mean anything). " +
     "A duration with no data is left out of bests. `hr_curve_unavailable: true` means intervals.icu could not be read: say so rather than guessing. " +
-    "Read-only, one request, cached for 1 hour. For power use get_power_curve. " + GLOSSARY,
+    "Read-only, one request. For power use get_power_curve. " + GLOSSARY,
   find_similar_efforts:
     `Find every activity with an interval of a given length and intensity, to compare like-for-like efforts over time (newest first). Defaults: interval type ${SIM_DEFAULT_TYPE}, ${DEFAULT_MIN_MINUTES} to ${DEFAULT_MAX_MINUTES} minutes (wide because intervals.icu often splits a 20-minute test into slightly shorter pieces) at ${DEFAULT_MIN_PCT_FTP} to ${DEFAULT_MAX_PCT_FTP}% of FTP, i.e. roughly 20-minute threshold efforts such as FTP tests and long climbs (The Grade, Spiral Summit). ` +
     `Inputs: min_minutes/max_minutes (${SIM_MIN_MINUTES} to ${MAX_MINUTES}), min_pct_ftp/max_pct_ftp (${MIN_PCT_FTP} to ${MAX_PCT_FTP}), optional type (AUTO, POWER, HR, PACE), min_reps/max_reps, limit (default ${SIM_DEFAULT_LIMIT}, max ${SIM_MAX_LIMIT}), detail_limit (default ${SIM_DEFAULT_DETAIL}, max ${SIM_MAX_DETAIL}). ` +
@@ -625,20 +625,20 @@ export const toolDescriptions = {
     "Only the newest detail_limit rows get a best_interval (one extra request each); `detail_omitted` says how many rows were left as summary, so call again with a narrower search or use get_activity (include_intervals) on one. `best_interval_unavailable: true` on a row means only that activity's intervals could not be read. " +
     "When nothing matches, `efforts` is empty with a `note` and a `suggestion` (a concrete wider search): widen the search (e.g. 12 to 35 minutes at 85 to 115% of FTP, or type AUTO) and try again rather than concluding there are no efforts. " +
     "`probable_duplicate_of` marks a row that probably copies another row (HealthFit etc.); it is only checked among the rows returned, so a copy may go unmarked. " +
-    "`interval_search_unavailable: true` means intervals.icu could not be searched: say so rather than guessing. Read-only, at most 1 + 3 x detail_limit requests (46 at the maximum), cached for 1 hour. " + GLOSSARY,
+    "`interval_search_unavailable: true` means intervals.icu could not be searched: say so rather than guessing. Read-only, at most 1 + 3 x detail_limit requests (46 at the maximum). " + GLOSSARY,
   get_run_pace:
     `RUNNING pace, read-only. Use it for running and parkrun (5 km) progress and for race-pace guidance from threshold pace. Returns: (1) the best time and pace (min/km, m:ss) for 1 km, 5 km and 10 km in each window in days (default ${PACE_DEFAULT_WINDOWS.join(" and ")}, each ending today), with the date and activity id; a distance with no data is left out; ` +
     `(2) efforts_5k: the best 5 km inside each run, newest first, up to 10, over the last days_for_5k days (default ${DEFAULT_DAYS_FOR_5K}, max ${MAX_DAYS_FOR_5K}); (3) threshold_pace from the Run sport settings, as min/km (pace_units is the unit intervals.icu displays). ` +
     "The athlete only runs occasionally, so empty results are normal: a window with no runs has no bests and note 'no runs in this window'; empty efforts_5k has efforts_5k_note. Say so plainly, do not invent times. " +
     "pace_curve_unavailable / efforts_5k_unavailable / threshold_pace_unavailable mean that part could not be read: say so rather than guessing, the other parts still stand. Race pace guidance is a rough guide from threshold pace and recent bests, not a rule. " +
-    "Read-only, cached for 1 hour. For cycling use get_power_curve. " + GLOSSARY,
+    "Read-only. For cycling use get_power_curve. " + GLOSSARY,
   get_aerobic_efficiency:
     `Is the athlete's aerobic fitness improving? Compares HEART RATE at the same POWER over the last window_days days (default ${DEFAULT_WINDOW_DAYS}, max ${MAX_AEROBIC_DAYS}, Europe/London dates) with the window_days days before that, for the power buckets ${BUCKET_WATTS.join(", ")} W. ` +
     "A LOWER heart rate at the same power means fitter. Each bucket has `current` and `previous` ({bpm, minutes of data behind it}); a bucket with under " + MIN_MINUTES + " minutes in a window is ignored (that side is left out, so there is no change). " +
     `When both sides exist: change_bpm (current minus previous; negative = heart rate fell = better) and direction: down (better), up (worse) or flat (within ${FLAT_BPM} bpm, our own band, not a coach-agreed one: treat flat as noise). ` +
     "Quote the minutes so the athlete can judge how solid each figure is. Indoor rides only (Zwift: asked as sport type VirtualRide; only rides with a power stream can contribute). " +
     "Use it for 'is my Z2 getting easier?' questions; get_trends z2_efficiency gives the per-ride view. " +
-    "`aerobic_efficiency_unavailable: true` means intervals.icu could not be read (no buckets): say so rather than guessing. Two requests, cached for 1 hour. " + GLOSSARY,
+    "`aerobic_efficiency_unavailable: true` means intervals.icu could not be read (no buckets): say so rather than guessing. Two requests. " + GLOSSARY,
   get_snapshot:
     "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep). Sleep, HRV and resting HR stored on a date belong to the night BEFORE that date, so `wellness` holds TODAY's record only: if the athlete did not wear the watch, those values are missing and must NOT be reported as last night. Weight falls back to the most recent in 14 days (wellness_dates.weight says which day). `wellness.steps` is steps SO FAR today (not a daily total) with `steps_as_of` (when it was updated); `wellness.steps_yesterday` is yesterday's full total with its date; `wellness.steps_display` is \"yesterday\" before 12:00 Europe/London and \"today\" from 12:00, so quote the figure it names (and say which it is). `wellness_last_known` gives the latest hrv / restingHR / sleepSecs / steps with their dates, as context only (never as last night, never feeding the flags). " +
     "It also gives the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
@@ -756,8 +756,8 @@ function fail(err: unknown) {
 export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
   try {
     // Readiness is one extra wellness call, fetched alongside the existing ones.
-    // Sport-settings is one more read (cached 1 h); it never throws, it just returns undefined on failure.
-    // The next race is one more read (cached 15 min); it never throws, it reports calendar_unavailable instead.
+    // Sport-settings is one more read; it never throws, it just returns undefined on failure.
+    // The next race is one more read; it never throws, it reports calendar_unavailable instead.
     // The wellness availability report reuses the 60-day wellness records readiness already fetched (no extra call).
     const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, { readiness, records }, sportSettings, nextRace] = await Promise.all([
       buildSnapshot(env, now, fetchFn),
@@ -801,7 +801,6 @@ export async function activityTool(
   args: { id: string; detail?: "summary" | "full"; include_intervals?: boolean; best_efforts?: number[] },
   fetchFn?: FetchFn,
   now: Date = new Date(),
-  cache?: Parameters<typeof getIntervals>[3],
 ) {
   try {
     const detail = args.detail ?? "summary";
@@ -813,8 +812,8 @@ export async function activityTool(
     return ok(env, now, { detail, activity: {
       ...summary,
       ...(await getSegments(env, found.raw, fetchFn)),
-      ...(args.include_intervals ? await getIntervals(env, found.raw, fetchFn, cache) : {}),
-      ...(args.best_efforts?.length ? await getBestEfforts(env, found.raw, args.best_efforts, fetchFn, cache) : {}),
+      ...(args.include_intervals ? await getIntervals(env, found.raw, fetchFn) : {}),
+      ...(args.best_efforts?.length ? await getBestEfforts(env, found.raw, args.best_efforts, fetchFn) : {}),
     } });
   } catch (err) {
     return fail(err);
@@ -851,10 +850,9 @@ export async function trendsTool(
   args: { days?: number; metrics?: string[] },
   fetchFn?: FetchFn,
   now: Date = new Date(),
-  cache?: Parameters<typeof getTrends>[4],
 ) {
   try {
-    return ok(env, now, await getTrends(env, args, now, fetchFn, cache));
+    return ok(env, now, await getTrends(env, args, now, fetchFn));
   } catch (err) {
     return fail(err);
   }
@@ -878,10 +876,9 @@ export async function powerCurveTool(
   args: { windows?: number[]; durations?: number[] },
   fetchFn?: FetchFn,
   now: Date = new Date(),
-  cache?: Parameters<typeof getPowerCurve>[4],
 ) {
   try {
-    return ok(env, now, await getPowerCurve(env, args, now, fetchFn, cache));
+    return ok(env, now, await getPowerCurve(env, args, now, fetchFn));
   } catch (err) {
     return fail(err);
   }
@@ -892,10 +889,9 @@ export async function hrCurveTool(
   args: { windows?: number[]; durations?: number[]; type?: string },
   fetchFn?: FetchFn,
   now: Date = new Date(),
-  cache?: Parameters<typeof getHrCurve>[4],
 ) {
   try {
-    return ok(env, now, await getHrCurve(env, args, now, fetchFn, cache));
+    return ok(env, now, await getHrCurve(env, args, now, fetchFn));
   } catch (err) {
     return fail(err);
   }
@@ -906,10 +902,9 @@ export async function runPaceTool(
   args: { windows?: number[]; days_for_5k?: number },
   fetchFn?: FetchFn,
   now: Date = new Date(),
-  cache?: Parameters<typeof getRunPace>[4],
 ) {
   try {
-    return ok(env, now, await getRunPace(env, args, now, fetchFn, cache));
+    return ok(env, now, await getRunPace(env, args, now, fetchFn));
   } catch (err) {
     return fail(err);
   }
@@ -920,10 +915,9 @@ export async function similarEffortsTool(
   args: Parameters<typeof findSimilarEfforts>[1],
   fetchFn?: FetchFn,
   now: Date = new Date(),
-  cache?: Parameters<typeof findSimilarEfforts>[3],
 ) {
   try {
-    return ok(env, now, await findSimilarEfforts(env, args, fetchFn, cache));
+    return ok(env, now, await findSimilarEfforts(env, args, fetchFn));
   } catch (err) {
     return fail(err);
   }
@@ -934,10 +928,9 @@ export async function aerobicTool(
   args: { window_days?: number },
   fetchFn?: FetchFn,
   now: Date = new Date(),
-  cache?: Parameters<typeof getAerobicEfficiency>[4],
 ) {
   try {
-    return ok(env, now, await getAerobicEfficiency(env, args, now, fetchFn, cache));
+    return ok(env, now, await getAerobicEfficiency(env, args, now, fetchFn));
   } catch (err) {
     return fail(err);
   }
@@ -948,10 +941,9 @@ export async function windowTool(
   args: { id: string; start?: number; end?: number; unit?: "seconds" | "metres" },
   fetchFn?: FetchFn,
   now: Date = new Date(),
-  cache?: Parameters<typeof getActivityWindow>[3],
 ) {
   try {
-    return ok(env, now, await getActivityWindow(env, args, fetchFn, cache));
+    return ok(env, now, await getActivityWindow(env, args, fetchFn));
   } catch (err) {
     return fail(err);
   }
@@ -962,10 +954,9 @@ export async function calendarTool(
   args: { days_back?: number; days_ahead?: number },
   fetchFn?: FetchFn,
   now: Date = new Date(),
-  cache?: Parameters<typeof getCalendar>[4],
 ) {
   try {
-    return ok(env, now, await getCalendar(env, args, now, fetchFn, cache));
+    return ok(env, now, await getCalendar(env, args, now, fetchFn));
   } catch (err) {
     return fail(err);
   }

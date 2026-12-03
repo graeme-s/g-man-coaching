@@ -274,7 +274,7 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
   });
 
   it("get_calendar", async () => {
-    expectContract(content(await calendarTool(env, {}, fakeFetch, NOW, null)), PINNED.get_calendar);
+    expectContract(content(await calendarTool(env, {}, fakeFetch, NOW)), PINNED.get_calendar);
   });
 
   it("get_snapshot also gains next_race (additive)", async () => {
@@ -298,26 +298,26 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
   });
 
   it("get_power_curve", async () => {
-    expectContract(content(await powerCurveTool(env, {}, fakeFetch, NOW, null)), PINNED.get_power_curve);
+    expectContract(content(await powerCurveTool(env, {}, fakeFetch, NOW)), PINNED.get_power_curve);
   });
 
   it("get_hr_curve", async () => {
-    expectContract(content(await hrCurveTool(env, {}, fakeFetch, NOW, null)), PINNED.get_hr_curve);
+    expectContract(content(await hrCurveTool(env, {}, fakeFetch, NOW)), PINNED.get_hr_curve);
   });
 
   it("get_run_pace", async () => {
-    expectContract(content(await runPaceTool(env, {}, fakeFetch, NOW, null)), PINNED.get_run_pace);
+    expectContract(content(await runPaceTool(env, {}, fakeFetch, NOW)), PINNED.get_run_pace);
   });
 
   it("find_similar_efforts", async () => {
     const withDetail = async (url: string) => url.endsWith("/intervals")
       ? new Response(JSON.stringify({ icu_intervals: [{ type: "WORK", label: "Test", start_time: 600, moving_time: 1200, average_watts: 250, weighted_average_watts: 252, intensity: 100, average_heartrate: 165 }] }))
       : fakeFetch(url);
-    expectContract(content(await similarEffortsTool(env, {}, withDetail as any, NOW, null)), PINNED.find_similar_efforts);
+    expectContract(content(await similarEffortsTool(env, {}, withDetail as any, NOW)), PINNED.find_similar_efforts);
   });
 
   it("get_aerobic_efficiency", async () => {
-    expectContract(content(await aerobicTool(env, {}, fakeFetch, NOW, null)), PINNED.get_aerobic_efficiency);
+    expectContract(content(await aerobicTool(env, {}, fakeFetch, NOW)), PINNED.get_aerobic_efficiency);
   });
 
   it("get_activity (summary)", async () => {
@@ -328,7 +328,7 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
     const withIv = async (url: string) => url.endsWith("/intervals")
       ? new Response(JSON.stringify({ icu_intervals: [{ type: "WORK", label: "Rep 1", average_watts: 300, weighted_average_watts: 305, average_heartrate: 160 }] }))
       : fakeFetch(url);
-    const sc = content(await activityTool(env, { id: "i100", include_intervals: true }, withIv as any, NOW, null));
+    const sc = content(await activityTool(env, { id: "i100", include_intervals: true }, withIv as any, NOW));
     expectContract(sc, PINNED.get_activity);
     expectContract(sc, PINNED.get_activity_intervals);
   });
@@ -339,7 +339,7 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
       : url.includes("/interval-stats")
         ? new Response(JSON.stringify({ average_heartrate: 168, max_heartrate: 178, decoupling: 2.1 }))
         : fakeFetch(url);
-    const sc = content(await activityTool(env, { id: "i100", best_efforts: [1200] }, withBe as any, NOW, null));
+    const sc = content(await activityTool(env, { id: "i100", best_efforts: [1200] }, withBe as any, NOW));
     expectContract(sc, PINNED.get_activity);
     expectContract(sc, PINNED.get_activity_best_efforts);
   });
@@ -348,7 +348,7 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
     const withStats = async (url: string) => url.includes("/interval-stats")
       ? new Response(JSON.stringify({ average_watts: 300, max_watts: 500, intensity: 95, average_gradient: 5, wbal_start: 20000, wbal_end: 8000, average_heartrate: 160 }))
       : fakeFetch(url);
-    const sc = content(await activityTool(env, { id: "i100" }, withStats as any, NOW, null));
+    const sc = content(await activityTool(env, { id: "i100" }, withStats as any, NOW));
     expectContract(sc, PINNED.get_activity);
     expectContract(sc, PINNED.get_activity_segment_stats);
   });
@@ -358,7 +358,7 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
   });
 
   it("get_activity_window", async () => {
-    const sc = content(await windowTool(env, { id: "i100" }, fakeFetch, NOW, null));
+    const sc = content(await windowTool(env, { id: "i100" }, fakeFetch, NOW));
     expectContract(sc, PINNED.get_activity_window);
     expectContract(sc, PINNED.get_activity_window_interval_stats);
   });
@@ -386,18 +386,18 @@ const READ_CASES: Case[] = [
   { name: "get_snapshot", schema: snapshotOutput, run: (f) => snapshotTool(env, f, NOW) },
   { name: "get_activity (summary)", schema: activityOutput, run: (f) => activityTool(env, { id: "i100" }, f, NOW) },
   { name: "get_activity (full)", schema: activityOutput, run: (f) => activityTool(env, { id: "i100", detail: "full" }, f, NOW) },
-  { name: "get_activity (intervals, best efforts)", schema: activityOutput, run: (f) => activityTool(env, { id: "i100", include_intervals: true, best_efforts: [300] }, f, NOW, null) },
+  { name: "get_activity (intervals, best efforts)", schema: activityOutput, run: (f) => activityTool(env, { id: "i100", include_intervals: true, best_efforts: [300] }, f, NOW) },
   { name: "get_activity (latest)", schema: activityOutput, run: (f) => activityTool(env, { id: "latest" }, f, NOW) },
   { name: "list_activities", schema: listOutput, run: (f) => listActivitiesTool(env, {}, f, NOW) },
   { name: "get_trends", schema: trendsOutput, run: (f) => trendsTool(env, {}, f, NOW) },
   { name: "get_weekly_summary", schema: weeklyOutput, run: (f) => weeklyTool(env, {}, f, NOW) },
-  { name: "get_power_curve", schema: powerCurveOutput, run: (f) => powerCurveTool(env, {}, f, NOW, null) },
-  { name: "get_hr_curve", schema: hrCurveOutput, run: (f) => hrCurveTool(env, {}, f, NOW, null) },
-  { name: "get_run_pace", schema: runPaceOutput, run: (f) => runPaceTool(env, {}, f, NOW, null) },
-  { name: "find_similar_efforts", schema: similarEffortsOutput, run: (f) => similarEffortsTool(env, {}, f, NOW, null) },
-  { name: "get_aerobic_efficiency", schema: aerobicOutput, run: (f) => aerobicTool(env, {}, f, NOW, null) },
-  { name: "get_activity_window", schema: windowOutput, run: (f) => windowTool(env, { id: "i100" }, f, NOW, null) },
-  { name: "get_calendar", schema: calendarOutput, run: (f) => calendarTool(env, {}, f, NOW, null) },
+  { name: "get_power_curve", schema: powerCurveOutput, run: (f) => powerCurveTool(env, {}, f, NOW) },
+  { name: "get_hr_curve", schema: hrCurveOutput, run: (f) => hrCurveTool(env, {}, f, NOW) },
+  { name: "get_run_pace", schema: runPaceOutput, run: (f) => runPaceTool(env, {}, f, NOW) },
+  { name: "find_similar_efforts", schema: similarEffortsOutput, run: (f) => similarEffortsTool(env, {}, f, NOW) },
+  { name: "get_aerobic_efficiency", schema: aerobicOutput, run: (f) => aerobicTool(env, {}, f, NOW) },
+  { name: "get_activity_window", schema: windowOutput, run: (f) => windowTool(env, { id: "i100" }, f, NOW) },
+  { name: "get_calendar", schema: calendarOutput, run: (f) => calendarTool(env, {}, f, NOW) },
 ];
 
 // A tool result is valid if the SDK would accept it: an error result is never checked against the schema; anything else must match exactly.

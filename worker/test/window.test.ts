@@ -1,4 +1,4 @@
-// get_activity_window: both units, normalised power, decoupling sign, errors, missing streams, both response shapes, cache.
+// get_activity_window: both units, normalised power, decoupling sign, errors, missing streams, both response shapes.
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { windowOutput, windowTool, toolDescriptions } from "../src/tools";
@@ -15,9 +15,9 @@ const ride = (over: Record<string, (i: number) => number | undefined> = {}, n = 
   };
   return Object.entries(base).flatMap(([type, f]) => (f === undefined ? [] : [{ type, data: range(n, f as any) }]));
 };
-const call = async (streams: any, args: any, cache: any = null, urls: string[] = []) => {
+const call = async (streams: any, args: any, urls: string[] = []) => {
   const fn = async (url: string) => { urls.push(url); return new Response(JSON.stringify(streams)); };
-  return windowTool(env, { id: "a1", ...args }, fn, NOW, cache) as Promise<any>;
+  return windowTool(env, { id: "a1", ...args }, fn, NOW) as Promise<any>;
 };
 const okc = async (streams: any, args: any = {}) => {
   const res = await call(streams, args);
@@ -30,11 +30,6 @@ const errText = async (streams: any, args: any) => {
   expect(res.isError).toBe(true);
   return res.content[0].text as string;
 };
-const fakeCache = () => {
-  const store = new Map<string, Response>();
-  return { store, match: async (r: Request) => store.get(r.url)?.clone(), put: async (r: Request, res: Response) => { store.set(r.url, res); } } as any;
-};
-
 describe("windows", () => {
   it("seconds: the whole ride by default, and a slice", async () => {
     const all = await okc(ride());
@@ -129,7 +124,7 @@ describe("errors", () => {
     expect(await errText(ride({ distance: undefined as any }), { unit: "metres", start: 0, end: 1000 })).toMatch(/no distance stream/);
   });
   it("intervals.icu errors come through as a tool error", async () => {
-    const res: any = await windowTool(env, { id: "a1" }, async () => new Response("no", { status: 404 }), NOW, null);
+    const res: any = await windowTool(env, { id: "a1" }, async () => new Response("no", { status: 404 }), NOW);
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toContain("404");
   });
@@ -159,7 +154,7 @@ describe("response shapes", () => {
   });
   it("falls back to the streams maths when interval-stats is not usable (this fake answers every URL with streams)", async () => {
     const urls: string[] = [];
-    const r = await call(ride(), {}, null, urls);
+    const r = await call(ride(), {}, urls);
     expect(urls).toEqual([
       "https://intervals.icu/api/v1/activity/a1/streams?types=time,watts,heartrate,distance",
       "https://intervals.icu/api/v1/activity/a1/interval-stats?start_index=0&end_index=599",
@@ -178,7 +173,7 @@ const withStats = (stats: any, status = 200) => {
     if (url.includes("/interval-stats")) return status === 200 ? new Response(JSON.stringify(stats)) : new Response("x", { status });
     return new Response(JSON.stringify(ride()));
   };
-  return { urls, run: (args: any, cache: any = null) => windowTool(env, { id: "a1", ...args }, fn, NOW, cache) as Promise<any> };
+  return { urls, run: (args: any) => windowTool(env, { id: "a1", ...args }, fn, NOW) as Promise<any> };
 };
 const STATS = {
   average_watts: 181, weighted_average_watts: 179.6, max_watts: 640, average_watts_kg: 2.3, intensity: 72, training_load: 41,
@@ -212,38 +207,16 @@ describe("interval-stats source (#46)", () => {
     expect(r).toMatchObject({ source: "interval-stats", avg_power_w: 200, avg_hr: 140, wbal_start: 5 });
     expect("wbal_end" in r).toBe(false);
   });
-  it("HTTP error or odd answer: streams numbers, source says so, nothing cached", async () => {
+  it("HTTP error or odd answer: streams numbers, source says so", async () => {
     for (const f of [withStats({}, 500), withStats([1])]) {
-      const cache = fakeCache();
-      const res = await f.run({ start: 0, end: 300 }, cache);
+      const res = await f.run({ start: 0, end: 300 });
       expect(res.isError).toBeUndefined();
       expect(res.structuredContent).toMatchObject({ source: "streams (fallback)", avg_power_w: 200, normalised_power_w: 200 });
-      expect(cache.store.size).toBe(0);
     }
   });
   it("input errors still come from the streams checks", async () => {
     const res = await withStats(STATS).run({ start: 900, end: 1000 });
     expect(res.isError).toBe(true);
-  });
-});
-
-describe("cache", () => {
-  it("second identical call is served from the cache; a different window is not", async () => {
-    const cache = fakeCache();
-    const f = withStats(STATS);
-    const a = await f.run({ start: 0, end: 300 }, cache);
-    const b = await f.run({ start: 0, end: 300 }, cache);
-    expect(f.urls).toHaveLength(2); // streams + interval-stats, once
-    expect(b.structuredContent.avg_power_w).toBe(a.structuredContent.avg_power_w);
-    await f.run({ start: 0, end: 301 }, cache);
-    await f.run({ start: 0, end: 3000, unit: "metres" }, cache);
-    expect(f.urls).toHaveLength(6);
-    expect(cache.store.size).toBe(3);
-  });
-  it("errors are not cached", async () => {
-    const cache = fakeCache();
-    await call(ride(), { start: 900, end: 1000 }, cache);
-    expect(cache.store.size).toBe(0);
   });
 });
 

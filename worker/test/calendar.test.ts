@@ -30,7 +30,7 @@ function fake(body: any = events, status = 200) {
 describe("get_calendar", () => {
   it("asks for the right dates and categories, and drops WORKOUT and PLAN", async () => {
     const f = fake();
-    const r: any = await getCalendar(env, {}, NOW, f.fn, null);
+    const r: any = await getCalendar(env, {}, NOW, f.fn);
     expect(f.urls).toEqual([
       "https://intervals.icu/api/v1/athlete/i0/events?oldest=2026-11-18&newest=2026-12-30&category=RACE_A,RACE_B,RACE_C,SICK,INJURED,HOLIDAY,NOTE",
     ]);
@@ -39,7 +39,7 @@ describe("get_calendar", () => {
   });
 
   it("keeps uid, external_id and tags, and flags gman-owned entries", async () => {
-    const r: any = await getCalendar(env, {}, NOW, fake().fn, null);
+    const r: any = await getCalendar(env, {}, NOW, fake().fn);
     const big = r.events.find((e: any) => e.id === 3);
     expect(big).toMatchObject({ uid: "gman-x", external_id: "gman-x", tags: ["g-man"], gman_owned: true, category: "RACE_A" });
     expect(r.events.find((e: any) => e.id === 2).gman_owned).toBe(false);
@@ -57,12 +57,12 @@ describe("get_calendar", () => {
   });
 
   it("cuts very long descriptions", async () => {
-    const r: any = await getCalendar(env, {}, NOW, fake().fn, null);
+    const r: any = await getCalendar(env, {}, NOW, fake().fn);
     expect(r.events.find((e: any) => e.id === 6).description).toHaveLength(1001);
   });
 
   it("an empty calendar is events: []", async () => {
-    const res: any = await calendarTool(env, { days_back: 1, days_ahead: 2 }, fake([]).fn, NOW, null);
+    const res: any = await calendarTool(env, { days_back: 1, days_ahead: 2 }, fake([]).fn, NOW);
     expect(res.structuredContent.events).toEqual([]);
     expect(res.structuredContent.calendar_unavailable).toBeUndefined();
     expect(res.structuredContent).toMatchObject({ from: "2026-12-01", to: "2026-12-04" });
@@ -70,7 +70,7 @@ describe("get_calendar", () => {
   });
 
   it("a failed call gives calendar_unavailable and no events key, not an error", async () => {
-    const res: any = await calendarTool(env, {}, fake({}, 500).fn, NOW, null);
+    const res: any = await calendarTool(env, {}, fake({}, 500).fn, NOW);
     expect(res.isError).toBeUndefined();
     expect(res.structuredContent.calendar_unavailable).toBe(true);
     expect("events" in res.structuredContent).toBe(false);
@@ -78,35 +78,15 @@ describe("get_calendar", () => {
 
   it("uses Europe/London dates near midnight (summer)", async () => {
     const f = fake([]);
-    await getCalendar(env, { days_back: 0, days_ahead: 0 }, new Date("2026-06-15T23:30:00Z"), f.fn, null);
+    await getCalendar(env, { days_back: 0, days_ahead: 0 }, new Date("2026-06-15T23:30:00Z"), f.fn);
     expect(f.urls[0]).toContain("oldest=2026-06-16&newest=2026-06-16");
-  });
-
-  it("is cached: a second call makes no request", async () => {
-    const store = new Map<string, string>();
-    const cache: any = {
-      match: async (k: Request) => (store.has(k.url) ? new Response(store.get(k.url)) : undefined),
-      put: async (k: Request, v: Response) => { store.set(k.url, await v.text()); },
-    };
-    const f = fake();
-    await getCalendar(env, {}, NOW, f.fn, cache);
-    const again: any = await getCalendar(env, {}, NOW, f.fn, cache);
-    expect(f.urls).toHaveLength(1);
-    expect(again.events).toHaveLength(4);
-  });
-
-  it("does not cache failures", async () => {
-    const store = new Map<string, string>();
-    const cache: any = { match: async () => undefined, put: async (k: Request, v: Response) => { store.set(k.url, await v.text()); } };
-    await getCalendar(env, {}, NOW, fake({}, 500).fn, cache);
-    expect(store.size).toBe(0);
   });
 });
 
 describe("next race", () => {
   it("picks the earliest race, A before B on the same day, with days_until", async () => {
     const f = fake();
-    const r: any = await getNextRace(env, NOW, f.fn, null);
+    const r: any = await getNextRace(env, NOW, f.fn);
     expect(r).toEqual({ next_race: { name: "Big Race", date: "2026-12-12", category: "RACE_A", days_until: 10 }, days_to_next_race: 10 });
     expect(f.urls[0]).toContain("category=RACE_A,RACE_B,RACE_C");
     expect(f.urls[0]).not.toContain("WORKOUT");
@@ -115,13 +95,13 @@ describe("next race", () => {
   it("a race today counts (0 days), a race yesterday does not", async () => {
     const today = { category: "RACE_C", name: "Parkrun", start_date_local: "2026-12-02T00:00:00" };
     const past = { category: "RACE_A", name: "Old", start_date_local: "2026-12-01T00:00:00" };
-    expect((await getNextRace(env, NOW, fake([past, today]).fn, null) as any).days_to_next_race).toBe(0);
-    expect(await getNextRace(env, NOW, fake([past]).fn, null)).toEqual({});
+    expect((await getNextRace(env, NOW, fake([past, today]).fn) as any).days_to_next_race).toBe(0);
+    expect(await getNextRace(env, NOW, fake([past]).fn)).toEqual({});
   });
 
   it("no races: nothing added; failure: calendar_unavailable", async () => {
-    expect(await getNextRace(env, NOW, fake([]).fn, null)).toEqual({});
-    expect(await getNextRace(env, NOW, fake({}, 503).fn, null)).toEqual({ calendar_unavailable: true });
+    expect(await getNextRace(env, NOW, fake([]).fn)).toEqual({});
+    expect(await getNextRace(env, NOW, fake({}, 503).fn)).toEqual({ calendar_unavailable: true });
   });
 
   it("get_snapshot carries next_race, or calendar_unavailable when the call fails, and still works", async () => {

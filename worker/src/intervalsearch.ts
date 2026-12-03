@@ -5,7 +5,7 @@
 // Read-only. ONE search request to intervals.icu:
 //   GET /athlete/{id}/activities/interval-search?minSecs=&maxSecs=&minIntensity=&maxIntensity=&type=&limit=[&minReps=&maxReps=]
 // The search answer carries NO interval detail (CONFIRMED live), so for the first `detail_limit` matches (default 10, max 15)
-// we also read that activity's intervals (getIntervals from activity.ts: GET /activity/{id}/intervals, cached, with a fallback),
+// we also read that activity's intervals (getIntervals from activity.ts: GET /activity/{id}/intervals, with a fallback),
 // in parallel, and report each match's best matching interval (source "detected_interval"). Total requests: 1 + at most detail_limit.
 // FALLBACK (3 Dec): Intervals sometimes splits a ride into short pieces (a team time trial), so NO detected WORK interval is as long
 // as the searched minutes. Then that row gets its best effort of a TARGET length from the power data instead (source "best_effort"):
@@ -13,8 +13,8 @@
 //   for the heart rate (src/intervalstats.ts). Target = 20 min if 20 is inside the searched minutes, else the midpoint (whole minute).
 // REQUEST BUDGET (free plan: 50): 1 search + 1 intervals read per detailed row + at most 2 per fallback row (best-efforts, interval-stats)
 //   = 1 + 15 + 30 = 46 at the maximum detail_limit of 15. The fallbacks run inside each row's own parallel task.
-// No KV. The whole answer is cached for 1 hour in caches.default, keyed by every input (detail_limit included). The tool never
-// errors on an upstream problem: it answers { interval_search_unavailable: true } (and caches nothing). Bad inputs ARE an error.
+// No KV. The tool never
+// errors on an upstream problem: it answers { interval_search_unavailable: true }). Bad inputs ARE an error.
 import { type FetchFn, type IntervalsEnv, intervalsGet, intervalsGetRoot } from "./intervals";
 import { BEST_EFFORTS_PATH, pickBestEffort } from "./besteffort";
 import { getIntervalDetail } from "./intervalstats";
@@ -35,7 +35,6 @@ export const MAX_MINUTES = 240;
 export const MIN_PCT_FTP = 40;
 export const MAX_PCT_FTP = 200;
 export const SEARCH_TYPES = ["AUTO", "POWER", "HR", "PACE"] as const;
-const CACHE_SECONDS = 60 * 60;
 
 // ---------------------------------------------------------------------------------------------
 // ENDPOINT AND FIELDS USED.
@@ -96,7 +95,6 @@ export interface SimilarEffortsArgs {
   type?: string; min_reps?: number; max_reps?: number; limit?: number; detail_limit?: number;
 }
 
-type CacheLike = Pick<Cache, "match" | "put"> | null;
 
 const num = (v: any): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
@@ -225,12 +223,11 @@ export function rowFromActivity(a: any, minSecs: number, maxSecs: number, minPct
   };
 }
 
-// Never throws for upstream trouble: a failed request gives { interval_search_unavailable: true } (and is not cached).
+// Never throws for upstream trouble: a failed request gives { interval_search_unavailable: true }.
 export async function findSimilarEfforts(
   env: IntervalsEnv,
   args: SimilarEffortsArgs = {},
   fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<SimilarEffortsResult> {
   const q = cleanArgs(args);
   const minSecs = Math.round(q.min_minutes * 60);
@@ -239,14 +236,6 @@ export async function findSimilarEfforts(
   const maxPct = Math.round(q.max_pct_ftp);
   const query = `minSecs=${minSecs}&maxSecs=${maxSecs}&minIntensity=${minPct}&maxIntensity=${maxPct}` +
     `&type=${q.type}${q.min_reps !== undefined ? `&minReps=${q.min_reps}` : ""}${q.max_reps !== undefined ? `&maxReps=${q.max_reps}` : ""}&limit=${q.limit}`;
-  // The cache key adds detail_limit (it changes the answer but is not part of the Intervals request).
-  const keyQuery = `${query}&detail=${q.detail_limit}`;
-
-  const key = new Request(`https://intervalsearch.cache.invalid/?${keyQuery}`);
-  try {
-    const hit = await cache?.match(key);
-    if (hit) return await hit.json();
-  } catch { /* cache trouble: carry on without it */ }
 
   let data: any;
   try {
@@ -270,13 +259,13 @@ export async function findSimilarEfforts(
     }
   } catch { /* leave them unmarked */ }
 
-  // Best interval for the first detail_limit matches, in parallel (getIntervals never throws and caches itself).
+  // Best interval for the first detail_limit matches, in parallel (getIntervals never throws).
   const detailed = efforts.slice(0, q.detail_limit);
   const movingTime = new Map(activities.map((a) => [String(a[INTERVAL_SEARCH.id]), num(a[INTERVAL_SEARCH.secs])]));
   const target = fallbackTargetSecs(q.min_minutes, q.max_minutes);
   await Promise.all(detailed.map(async (e) => {
     try {
-      const d: any = await getIntervals(env, { id: e.id }, fetchFn, cache);
+      const d: any = await getIntervals(env, { id: e.id }, fetchFn);
       if (d?.intervals_unavailable || !Array.isArray(d?.intervals)) { e.best_interval_unavailable = true; return; }
       const best = pickBestInterval(d.intervals, minSecs, maxSecs, minPct, maxPct);
       if (best) { e.best_interval = best; return; }
@@ -290,17 +279,10 @@ export async function findSimilarEfforts(
   const omitted = efforts.length - detailed.length;
   const noDetail = efforts.length > 0 && efforts.every((e) => !e.intervals && !e.best_interval);
 
-  const result: SimilarEffortsResult = {
+  return {
     query: q, efforts,
     ...(efforts.length === 0 ? { note: "No efforts matched this search.", suggestion: widerSuggestion(q) } : {}),
     ...(omitted > 0 ? { detail_omitted: omitted } : {}),
     ...(noDetail ? { intervals_not_returned: true as const } : {}),
   };
-  if (efforts.some((e) => e.best_interval_unavailable)) return result; // a failure is never cached: it may work next time
-  try {
-    await cache?.put(key, new Response(JSON.stringify(result), {
-      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
-    }));
-  } catch { /* not cached this time: fine */ }
-  return result;
 }
