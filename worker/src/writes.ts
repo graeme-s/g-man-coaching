@@ -14,7 +14,7 @@
 //
 // To add a write in a later release: add ONE entry to ALLOWED_WRITES (with its own field list) and a tool
 // that calls guardedWrite(). Nothing else opens up. Entries for later groups are NOT added in this release.
-import { BASE, IntervalsError, authHeaders, errorFromResponse, type FetchFn, type IntervalsEnv } from "./intervals";
+import { BASE, IntervalsError, WRITE_TIMEOUT_MS, authHeaders, errorFromResponse, timedFetch, type FetchFn, type IntervalsEnv } from "./intervals";
 import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, isGmanOwned } from "./calendar";
 import { MAX_SESSIONS, parsePlanKey } from "./planweek";
 import { descriptionProblem } from "./workoutsteps";
@@ -466,11 +466,11 @@ export async function guardedWrite(
 ): Promise<any> {
   const { path } = checkWrite(env, req);
   const q = new URLSearchParams(Object.entries(req.query ?? {}).map(([k, v]) => [k, String(v)])).toString();
-  const res = await fetchFn(`${BASE}/${path}${q ? "?" + q : ""}`, {
+  const res = await timedFetch(fetchFn, `${BASE}/${path}${q ? "?" + q : ""}`, {
     method: req.method,
     headers: authHeaders(env),
     body: req.body === undefined ? undefined : JSON.stringify(req.body),
-  });
+  }, WRITE_TIMEOUT_MS, "intervals.icu did not answer within 20 s; the change may or may not have been made");
   if (!res.ok) throw await errorFromResponse(res, env);
   try { return await res.json(); } catch { return undefined; }
 }

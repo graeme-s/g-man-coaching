@@ -3,6 +3,7 @@
 import { AuthorizationError, authorizationErrorRedirect, CimdFetchError } from "@cloudflare/workers-oauth-provider";
 import type { Env } from "./index";
 import { enabledGroups, type WriteGroup } from "./writes";
+import { GITHUB_TIMEOUT_MS, TimeoutError, timedFetch, type FetchFn } from "./intervals";
 
 // What we remember about a signed-in user (encrypted by the OAuth library, handed to the MCP handler).
 export type AuthProps = { login: string; githubId: string };
@@ -86,8 +87,20 @@ function githubAuthorizeUrl(env: Env, redirectUri: string, state: string): strin
 
 // Swap GitHub's one-time code for the user's GitHub login name and numeric id. Returns undefined on any failure.
 // We only keep those two; the GitHub token is thrown away straight after.
+// A GitHub call that takes longer than 10 s counts as a failure (undefined), so the "Sign-in problem" page shows.
 export async function fetchGithubUser(env: Env, code: string, redirectUri: string): Promise<GithubUser | undefined> {
-  const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+  try {
+    return await lookUpGithubUser(env, code, redirectUri);
+  } catch (err) {
+    if (err instanceof TimeoutError) return undefined;
+    throw err;
+  }
+}
+
+async function lookUpGithubUser(env: Env, code: string, redirectUri: string): Promise<GithubUser | undefined> {
+  const githubFetch: FetchFn = (input, init) => fetch(input, init);
+  const timeoutMessage = "GitHub did not answer within 10 s";
+  const tokenRes = await timedFetch(githubFetch, "https://github.com/login/oauth/access_token", {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
@@ -96,14 +109,14 @@ export async function fetchGithubUser(env: Env, code: string, redirectUri: strin
       code,
       redirect_uri: redirectUri,
     }),
-  });
+  }, GITHUB_TIMEOUT_MS, timeoutMessage);
   if (!tokenRes.ok) return undefined;
   const { access_token } = (await tokenRes.json()) as { access_token?: string };
   if (!access_token) return undefined;
 
-  const userRes = await fetch("https://api.github.com/user", {
+  const userRes = await timedFetch(githubFetch, "https://api.github.com/user", {
     headers: { Authorization: `Bearer ${access_token}`, "User-Agent": "g-man-coaching", Accept: "application/vnd.github+json" },
-  });
+  }, GITHUB_TIMEOUT_MS, timeoutMessage);
   if (!userRes.ok) return undefined;
   const { login, id } = (await userRes.json()) as { login?: unknown; id?: unknown };
   if (typeof login !== "string" || typeof id !== "number" || !Number.isSafeInteger(id)) return undefined;

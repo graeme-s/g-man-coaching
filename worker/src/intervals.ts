@@ -53,6 +53,56 @@ export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
 export const BASE = "https://intervals.icu/api/v1";
 
+// How long to wait for intervals.icu before giving up (reads, writes) and for GitHub sign-in calls.
+export const READ_TIMEOUT_MS = 15_000;
+export const WRITE_TIMEOUT_MS = 20_000;
+export const GITHUB_TIMEOUT_MS = 10_000;
+
+// Thrown when the other side did not answer in time.
+export class TimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TimeoutError";
+  }
+}
+
+// Tests only: use this many milliseconds instead of the real limits, so a timeout test does not wait 15 s.
+let timeoutOverrideMs: number | undefined;
+export function setTimeoutOverrideForTests(ms: number | undefined): void {
+  timeoutOverrideMs = ms;
+}
+
+// Call fetchFn with a time limit. The request is told to abort (merged with any signal already in init), and we also
+// stop waiting at the limit even if the fetch function ignores the signal. On timeout this throws TimeoutError(message).
+export async function timedFetch(
+  fetchFn: FetchFn,
+  url: string,
+  init: RequestInit | undefined,
+  ms: number,
+  message: string,
+): Promise<Response> {
+  const limit = timeoutOverrideMs ?? ms;
+  const controller = new AbortController();
+  const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new TimeoutError(message));
+    }, limit);
+  });
+  try {
+    return await Promise.race([fetchFn(url, { ...init, signal }), timedOut]);
+  } catch (err) {
+    if (controller.signal.aborted && !(err instanceof TimeoutError)) throw new TimeoutError(message);
+    throw err;
+  } finally {
+    clearTimeout(timer as any);
+  }
+}
+
+const READ_TIMEOUT_MESSAGE = "intervals.icu did not answer within 15 s";
+
 // intervals.icu uses Basic auth with the fixed username "API_KEY" and your key as the password.
 export function authHeaders(env: IntervalsEnv): Record<string, string> {
   return {
@@ -68,9 +118,9 @@ export async function intervalsGet(
   path: string,
   fetchFn: FetchFn = (input, init) => fetch(input, init),
 ): Promise<any> {
-  const res = await fetchFn(`${BASE}/athlete/${env.INTERVALS_ATHLETE_ID}/${path}`, {
+  const res = await timedFetch(fetchFn, `${BASE}/athlete/${env.INTERVALS_ATHLETE_ID}/${path}`, {
     headers: authHeaders(env),
-  });
+  }, READ_TIMEOUT_MS, READ_TIMEOUT_MESSAGE);
   if (!res.ok) throw await errorFromResponse(res, env);
   return res.json();
 }
@@ -82,7 +132,7 @@ export async function intervalsGetRoot(
   path: string,
   fetchFn: FetchFn = (input, init) => fetch(input, init),
 ): Promise<any> {
-  const res = await fetchFn(`${BASE}/${path}`, { headers: authHeaders(env) });
+  const res = await timedFetch(fetchFn, `${BASE}/${path}`, { headers: authHeaders(env) }, READ_TIMEOUT_MS, READ_TIMEOUT_MESSAGE);
   if (!res.ok) throw await errorFromResponse(res, env);
   return res.json();
 }
