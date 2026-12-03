@@ -1,6 +1,6 @@
 // Write guardrails and write tools (issue #54). Mocked fetch and a fake KV: nothing here ever calls intervals.icu.
 import { describe, expect, it } from "vitest";
-import { ALLOWED_WRITES, WriteRefused, checkWrite, enabledGroups, guardedWrite, logThenWrite, type UndoEntry, type WriteEnv } from "../src/writes";
+import { ALLOWED_WRITES, PartialUndo, WriteRefused, checkWrite, enabledGroups, guardedWrite, logThenWrite, type UndoEntry, type WriteEnv } from "../src/writes";
 import { IntervalsError, TimeoutError } from "../src/intervals";
 import { registerWriteTools, undoLastWriteTool, updateThresholdTool } from "../src/writetools";
 import { fakeUndoLog } from "./fakeUndoLog";
@@ -387,11 +387,15 @@ describe("an unclear write outcome keeps the undo entry", () => {
     const entry = (): UndoEntry => ({ tool: "add_calendar_event", time: NOW.toISOString(), group: "calendar", endpoint: { method: "POST", path: "x" }, previous: {}, new: {}, undoable: true });
     const kv = fakeKv(), env = mkEnv("calendar", kv);
     await expect(logThenWrite(env, NOW, entry(), async () => { throw new TypeError("fetch failed"); }, "the calendar entry"))
-      .rejects.toThrow(/may or may not have been made.*get_calendar.*undo_last_write can reverse it/);
+      .rejects.toThrow(/may or may not have gone through.*get_calendar.*undo_last_write can reverse it/);
     expect(kv.store.size).toBe(1);
     expect(JSON.parse([...kv.store.values()][0])).toMatchObject({ tool: "add_calendar_event", outcome: "unknown", undoable: true });
     kv.store.clear();
-    await expect(logThenWrite(env, NOW, entry(), async () => { throw new TimeoutError("slow"); }, "x")).rejects.toThrow(/may or may not/);
+    await expect(logThenWrite(env, NOW, entry(), async () => { throw new TimeoutError("slow"); }, "the removal")).rejects.toThrow(/^The removal may or may not have gone through \(slow\)\. Check with get_calendar/);
+    expect(kv.store.size).toBe(1);
+    kv.store.clear();
+    await expect(logThenWrite(env, NOW, entry(), async () => { throw new PartialUndo("Undo is only partly done (1 of 2 steps). Run undo_last_write again"); }, "the undo"))
+      .rejects.toThrow(/^Undo is only partly done \(1 of 2 steps\)\. Run undo_last_write again$/);
     expect(kv.store.size).toBe(1);
     kv.store.clear();
     await expect(logThenWrite(env, NOW, entry(), async () => { throw new IntervalsError(500, "status 500"); }, "the calendar entry")).rejects.toThrow(/nothing was changed/);
@@ -402,7 +406,7 @@ describe("an unclear write outcome keeps the undo entry", () => {
   it("thresholds: connection lost after sending keeps the entry; undo then restores the value that did land", async () => {
     const kv = fakeKv(), env = mkEnv("thresholds", kv), api = dropping(true);
     await expect(updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW))
-      .rejects.toThrow(/may or may not have been made.*get_snapshot.*undo_last_write can reverse it/);
+      .rejects.toThrow(/may or may not have gone through.*get_snapshot.*undo_last_write can reverse it/);
     expect(kv.store.size).toBe(1);
     expect(JSON.parse([...kv.store.values()][0])).toMatchObject({ outcome: "unknown", undoable: true, previous: { ftp: 263 }, new: { ftp: 257 } });
     expect(api.records[0].ftp).toBe(257); // it did land

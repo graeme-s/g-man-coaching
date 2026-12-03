@@ -179,7 +179,7 @@ export async function setActivityFeedbackTool(
   try {
     await guardedWrite(env, req, fetchFn); // ONE attempt. A refusal is reported, never retried.
   } catch (err) {
-    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, `activity ${args.activity_id}`, err);
+    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, `the update to activity ${args.activity_id}`, err);
     await dropUndo(env, key);
     if (err instanceof IntervalsError) {
       throw new Error(`intervals.icu refused the update (${err.statusText}); nothing was changed and it was not retried.`);
@@ -253,7 +253,7 @@ export async function undoActivityFeedback(env: WriteEnv, entry: UndoEntry, dryR
   try {
     await guardedWrite(env, req, fetchFn);
   } catch (err) {
-    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, log, `activity ${id} (the undo)`, err);
+    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, log, `the undo on activity ${id}`, err);
     await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the undo (${err.statusText}); nothing was changed and it was not retried.`);
     throw err;

@@ -284,7 +284,7 @@ describe("set_activity_feedback", () => {
       return r;
     };
     await expect(setActivityFeedbackTool(env, { activity_id: "i100", rpe: 8, dry_run: false }, flaky, NOW))
-      .rejects.toThrow(/may or may not have been made.*get_activity.*undo_last_write can reverse it/);
+      .rejects.toThrow(/may or may not have gone through.*get_activity.*undo_last_write can reverse it/);
     expect(kv.store.size).toBe(1);
     expect(JSON.parse([...kv.store.values()][0])).toMatchObject({ tool: "set_activity_feedback", outcome: "unknown", undoable: true });
     await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, new Date("2026-12-03T09:05:00Z"));

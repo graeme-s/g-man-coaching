@@ -103,7 +103,7 @@ async function writeSportSettings(
   try {
     await guardedWrite(env, req, fetchFn);
   } catch (err) {
-    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, `the ${p.sport} settings`, err);
+    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, `the ${p.sport} threshold settings update`, err);
     await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the update (${err.statusText}); nothing was changed`);
     throw err;

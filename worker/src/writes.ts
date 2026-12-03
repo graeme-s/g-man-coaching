@@ -558,6 +558,10 @@ export async function markUndone(env: WriteEnv, key: string, entry: UndoEntry, n
 
 // Did this failure prove that nothing was changed? Only an error status from intervals.icu (IntervalsError) or our own guard
 // (WriteRefused) does. Anything else (timeout, network failure, an unreadable answer) leaves it open: the write MAY have happened.
+// Thrown by a multi-step write when some steps are DONE and the rest are not (a definite outcome, not an unclear one).
+// logThenWrite keeps the undo entry for it and rethrows it unchanged.
+export class PartialUndo extends Error {}
+
 export const provedNotWritten = (err: unknown) => err instanceof IntervalsError || err instanceof WriteRefused;
 
 // The read tool that shows the current state of what each group of writes changes.
@@ -566,14 +570,15 @@ const READ_TOOL: Record<WriteGroup, string> = {
 };
 
 // A write failed in a way that does not prove nothing was changed: keep its undo entry, mark it outcome "unknown", and throw an
-// error that tells the caller to check before retrying. `what` finishes "The change to ...".
+// error that tells the caller to check before retrying. `what` is a short noun phrase ("the removal", "the undo"); it is capitalised
+// and followed by "may or may not have gone through".
 export async function keepUnknownWrite(env: WriteEnv, key: string, entry: UndoEntry, what: string, cause: unknown): Promise<never> {
   try { await undoLogOf(env).update(key, { ...entry, outcome: "unknown" }); } catch { /* the entry was saved before the write: it stays */ }
   const reason = cause instanceof Error && cause.message ? cause.message : "no clear answer";
   const reverse = entry.tool === "undo_last_write"
     ? "run undo_last_write again if it did not happen (steps already done are skipped)."
     : entry.undoable ? "undo_last_write can reverse it if it did happen." : "it cannot be undone, so only a follow-up change can correct it if it did happen.";
-  throw new Error(`The change to ${what} may or may not have been made (${reason}). Check with ${READ_TOOL[entry.group]} before retrying; ${reverse}`);
+  throw new Error(`${what.charAt(0).toUpperCase()}${what.slice(1)} may or may not have gone through (${reason}). Check with ${READ_TOOL[entry.group]} before retrying; ${reverse}`);
 }
 
 // THE SAFE ORDER for one real write, shared by every tool that writes an event:
@@ -594,6 +599,7 @@ export async function logThenWrite<T>(
   try {
     result = await send();
   } catch (err) {
+    if (err instanceof PartialUndo) { await keepUnknownWrite(env, key, entry, refusedText, err).catch(() => undefined); throw err; }
     if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, refusedText, err);
     await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused ${refusedText} (${err.statusText}); nothing was changed`);
