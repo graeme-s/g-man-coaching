@@ -1,6 +1,7 @@
 // Write guardrails and write tools (issue #54). Mocked fetch and a fake KV: nothing here ever calls intervals.icu.
 import { describe, expect, it } from "vitest";
-import { ALLOWED_WRITES, WriteRefused, checkWrite, enabledGroups, guardedWrite, type WriteEnv } from "../src/writes";
+import { ALLOWED_WRITES, PartialUndo, WriteRefused, checkWrite, enabledGroups, guardedWrite, logThenWrite, type UndoEntry, type WriteEnv } from "../src/writes";
+import { IntervalsError, TimeoutError } from "../src/intervals";
 import { registerWriteTools, undoLastWriteTool, updateThresholdTool } from "../src/writetools";
 import { fakeUndoLog } from "./fakeUndoLog";
 
@@ -343,10 +344,24 @@ describe("undo_last_write", () => {
     await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/changed again/);
   });
 
-  it("refuses an entry marked not undoable", async () => {
+  it("skips an entry marked not undoable and undoes the newest undoable one before it", async () => {
     const kv = fakeKv(), env = mkEnv("thresholds", kv), api = fakeIntervals();
-    await kv.put("2026-12-03T00:00:00.000Z-x", JSON.stringify({ tool: "later_tool", time: "t", group: "notes", endpoint: { method: "PUT", path: "x" }, previous: {}, new: {}, undoable: false }));
-    await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/cannot be undone/);
+    await updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW);
+    await kv.put("9999-12-03T00:00:00.000Z-x", JSON.stringify({ tool: "later_tool", time: "t", group: "notes", endpoint: { method: "PUT", path: "x" }, previous: {}, new: {}, undoable: false }));
+    const out = (await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(out.skipped_non_undoable).toEqual([{ tool: "later_tool", time: "t" }]);
+    expect(out.summary).toMatch(/Skipped 1 write\(s\) that cannot be undone: later_tool \(t\)/);
+    expect(out.nothing_to_undo).toBeUndefined();
+  });
+
+  it("an entry with outcome unknown is still undoable and is not skipped", async () => {
+    const kv = fakeKv(), env = mkEnv("thresholds", kv), api = fakeIntervals();
+    await updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW);
+    const k = [...kv.store.keys()][0];
+    kv.store.set(k, JSON.stringify({ ...JSON.parse(kv.store.get(k)!), outcome: "unknown" }));
+    const out = (await undoLastWriteTool(env, { dry_run: true }, api.fetchFn, NOW)).structuredContent as any;
+    expect(out.skipped_non_undoable).toBeUndefined();
+    expect(out.nothing_to_undo).toBeUndefined();
   });
 
   it("undo log entries carry tool, time, endpoint, previous, new and undoable, with a 30 day TTL", async () => {
@@ -363,4 +378,67 @@ describe("undo_last_write", () => {
     expect(kv.expires.get(key)! - kv.clock()).toBeGreaterThan(29 * 24 * 60 * 60 * 1000);
   });
 
+});
+
+// A write that MAY have happened (network failure, timeout) keeps its undo entry, marked outcome "unknown".
+describe("an unclear write outcome keeps the undo entry", () => {
+  // Like fakeIntervals, but the first PUT is applied (landed) or not, and THEN the connection drops.
+  const dropping = (landed: boolean) => {
+    const api = fakeIntervals();
+    let drop = true;
+    const fetchFn = async (url: string, init?: RequestInit) => {
+      if ((init?.method ?? "GET") === "PUT" && drop) {
+        drop = false;
+        if (landed) await api.fetchFn(url, init);
+        throw new TypeError("network connection lost");
+      }
+      return api.fetchFn(url, init);
+    };
+    return { ...api, fetchFn };
+  };
+
+  it("logThenWrite: a network failure keeps the entry as unknown; IntervalsError and WriteRefused drop it", async () => {
+    const entry = (): UndoEntry => ({ tool: "add_calendar_event", time: NOW.toISOString(), group: "calendar", endpoint: { method: "POST", path: "x" }, previous: {}, new: {}, undoable: true });
+    const kv = fakeKv(), env = mkEnv("calendar", kv);
+    await expect(logThenWrite(env, NOW, entry(), async () => { throw new TypeError("fetch failed"); }, "the calendar entry"))
+      .rejects.toThrow(/may or may not have gone through.*get_calendar.*undo_last_write can reverse it/);
+    expect(kv.store.size).toBe(1);
+    expect(JSON.parse([...kv.store.values()][0])).toMatchObject({ tool: "add_calendar_event", outcome: "unknown", undoable: true });
+    kv.store.clear();
+    await expect(logThenWrite(env, NOW, entry(), async () => { throw new TimeoutError("slow"); }, "the removal")).rejects.toThrow(/^The removal may or may not have gone through \(slow\)\. Check with get_calendar/);
+    expect(kv.store.size).toBe(1);
+    kv.store.clear();
+    await expect(logThenWrite(env, NOW, entry(), async () => { throw new PartialUndo("Undo is only partly done (1 of 2 steps). Run undo_last_write again"); }, "the undo"))
+      .rejects.toThrow(/^Undo is only partly done \(1 of 2 steps\)\. Run undo_last_write again$/);
+    expect(kv.store.size).toBe(1);
+    kv.store.clear();
+    await expect(logThenWrite(env, NOW, entry(), async () => { throw new IntervalsError(500, "status 500"); }, "the calendar entry")).rejects.toThrow(/nothing was changed/);
+    await expect(logThenWrite(env, NOW, entry(), async () => { throw new WriteRefused("no"); }, "x")).rejects.toThrow(/no/);
+    expect(kv.store.size).toBe(0);
+  });
+
+  it("thresholds: connection lost after sending keeps the entry; undo then restores the value that did land", async () => {
+    const kv = fakeKv(), env = mkEnv("thresholds", kv), api = dropping(true);
+    await expect(updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW))
+      .rejects.toThrow(/may or may not have gone through.*get_snapshot.*undo_last_write can reverse it/);
+    expect(kv.store.size).toBe(1);
+    expect(JSON.parse([...kv.store.values()][0])).toMatchObject({ outcome: "unknown", undoable: true, previous: { ftp: 263 }, new: { ftp: 257 } });
+    expect(api.records[0].ftp).toBe(257); // it did land
+    await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, new Date("2026-12-03T09:05:00Z"));
+    expect(api.records[0].ftp).toBe(263);
+  });
+
+  it("thresholds: undo after an unknown write that never landed refuses and changes nothing", async () => {
+    const kv = fakeKv(), env = mkEnv("thresholds", kv), api = dropping(false);
+    await expect(updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/may or may not/);
+    expect(api.records[0].ftp).toBe(263);
+    await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/changed again since|Refused/);
+    expect(api.records[0].ftp).toBe(263);
+  });
+
+  it("thresholds: an error status still drops the entry", async () => {
+    const kv = fakeKv(), bad = fakeIntervals({ failPut: 503 });
+    await expect(updateThresholdTool(mkEnv("thresholds", kv), { sport: "Ride", ftp: 257, dry_run: false }, bad.fetchFn, NOW)).rejects.toThrow(/nothing was changed/);
+    expect(kv.store.size).toBe(0);
+  });
 });

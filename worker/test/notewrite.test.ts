@@ -179,10 +179,15 @@ describe("add_activity_note", () => {
     expect(JSON.stringify(out) + [...kv.store.values()].join()).not.toMatch(/secret-key|Basic /);
   });
 
-  it("undo_last_write refuses after a note, because it cannot be undone", async () => {
+  it("undo_last_write with only a note in the log undoes nothing and says the note was skipped", async () => {
     const kv = fakeKv(), env = mkEnv("notes", kv), api = fakeApi([zwift()]);
     await addActivityNoteTool(env, { activity_id: "i100", text: "Note.", dry_run: false }, api.fetchFn, NOW);
-    for (const dry_run of [true, false]) await expect(undoLastWriteTool(env, { dry_run }, api.fetchFn, NOW)).rejects.toThrow(/cannot be undone/);
+    for (const dry_run of [true, false]) {
+      const out = (await undoLastWriteTool(env, { dry_run }, api.fetchFn, NOW)).structuredContent as any;
+      expect(out.nothing_to_undo).toBe(true);
+      expect(out.skipped_non_undoable).toMatchObject([{ tool: "add_activity_note" }]);
+      expect(out.summary).toMatch(/Skipped 1 write\(s\) that cannot be undone: add_activity_note/);
+    }
     expect(api.writes()).toHaveLength(1); // only the note itself
   });
 
@@ -276,6 +281,28 @@ describe("set_activity_feedback", () => {
     expect(kv.store.size).toBe(0);
   });
 
+  it("a network failure after sending keeps the log entry as unknown; undo then reverses the change that did land", async () => {
+    const kv = fakeKv(), env = mkEnv("notes", kv), api = fakeApi([zwift()]);
+    const flaky = async (url: string, init?: RequestInit) => {
+      const r = await api.fetchFn(url, init);
+      if (init?.method === "PUT") throw new TypeError("connection lost after sending");
+      return r;
+    };
+    await expect(setActivityFeedbackTool(env, { activity_id: "i100", rpe: 8, dry_run: false }, flaky, NOW))
+      .rejects.toThrow(/may or may not have gone through.*get_activity.*undo_last_write can reverse it/);
+    expect(kv.store.size).toBe(1);
+    expect(JSON.parse([...kv.store.values()][0])).toMatchObject({ tool: "set_activity_feedback", outcome: "unknown", undoable: true });
+    await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, new Date("2026-12-03T09:05:00Z"));
+    expect(api.activities[0].icu_rpe).toBe(6);
+  });
+
+  it("a note whose send failed unclearly keeps its (not undoable) entry as unknown", async () => {
+    const kv = fakeKv(), env = mkEnv("notes", kv), api = fakeApi([zwift()]);
+    const flaky = async (url: string, init?: RequestInit) => { if (init?.method === "POST") throw new TypeError("lost"); return api.fetchFn(url, init); };
+    await expect(addActivityNoteTool(env, { activity_id: "i100", text: "hello", dry_run: false }, flaky, NOW)).rejects.toThrow(/may or may not.*get_activity.*cannot be undone/);
+    expect(JSON.parse([...kv.store.values()][0])).toMatchObject({ outcome: "unknown", undoable: false });
+  });
+
   it("reports values that did not stick", async () => {
     const api = fakeApi([zwift()], { ignorePut: true });
     const out = (await setActivityFeedbackTool(mkEnv("notes"), { activity_id: "i100", rpe: 8, add_tags: ["x"], dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
@@ -334,12 +361,14 @@ describe("undo of set_activity_feedback", () => {
     expect(api.writes()).toHaveLength(1);
   });
 
-  it("goes back one write at a time, and a note in between stops the chain (cannot be undone)", async () => {
+  it("skips a note in between and undoes the newest undoable write, saying what it skipped", async () => {
     const kv = fakeKv(), env = mkEnv("notes", kv), api = fakeApi([zwift()]);
     await setActivityFeedbackTool(env, { activity_id: "i100", rpe: 9, dry_run: false }, api.fetchFn, new Date("2026-12-03T09:00:00Z"));
     await addActivityNoteTool(env, { activity_id: "i100", text: "Hard day.", dry_run: false }, api.fetchFn, new Date("2026-12-03T09:05:00Z"));
-    await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, new Date("2026-12-03T09:10:00Z"))).rejects.toThrow(/cannot be undone/);
-    expect(api.activities[0].icu_rpe).toBe(9); // untouched
+    const out = (await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, new Date("2026-12-03T09:10:00Z"))).structuredContent as any;
+    expect(out.skipped_non_undoable).toMatchObject([{ tool: "add_activity_note" }]);
+    expect(out.summary).toMatch(/Skipped 1 write\(s\) that cannot be undone: add_activity_note/);
+    expect(api.activities[0].icu_rpe).not.toBe(9); // the feedback was reverted
   });
 });
 

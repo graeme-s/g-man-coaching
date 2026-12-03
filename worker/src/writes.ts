@@ -14,7 +14,7 @@
 //
 // To add a write in a later release: add ONE entry to ALLOWED_WRITES (with its own field list) and a tool
 // that calls guardedWrite(). Nothing else opens up. Entries for later groups are NOT added in this release.
-import { BASE, IntervalsError, authHeaders, errorFromResponse, type FetchFn, type IntervalsEnv } from "./intervals";
+import { BASE, IntervalsError, WRITE_TIMEOUT_MS, authHeaders, errorFromResponse, timedFetch, type FetchFn, type IntervalsEnv } from "./intervals";
 import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, isGmanOwned } from "./calendar";
 import { MAX_SESSIONS, parsePlanKey } from "./planweek";
 import { descriptionProblem } from "./workoutsteps";
@@ -466,11 +466,11 @@ export async function guardedWrite(
 ): Promise<any> {
   const { path } = checkWrite(env, req);
   const q = new URLSearchParams(Object.entries(req.query ?? {}).map(([k, v]) => [k, String(v)])).toString();
-  const res = await fetchFn(`${BASE}/${path}${q ? "?" + q : ""}`, {
+  const res = await timedFetch(fetchFn, `${BASE}/${path}${q ? "?" + q : ""}`, {
     method: req.method,
     headers: authHeaders(env),
     body: req.body === undefined ? undefined : JSON.stringify(req.body),
-  });
+  }, WRITE_TIMEOUT_MS, "intervals.icu did not answer within 20 s; the change may or may not have been made");
   if (!res.ok) throw await errorFromResponse(res, env);
   try { return await res.json(); } catch { return undefined; }
 }
@@ -525,6 +525,9 @@ export interface UndoEntry {
   result_ids?: { event_id?: number; keys?: Record<string, number> };
   undoable: boolean;
   undone_at?: string; // set once undo_last_write has reversed it
+  // "unknown" = the request was sent but we never got a clear answer (timeout, network failure), so the change may or may not
+  // have happened. The entry is kept so undo_last_write can reverse it if it did.
+  outcome?: "unknown";
 }
 
 // Keys sort by time, so the newest entry has the biggest key.
@@ -553,10 +556,36 @@ export async function markUndone(env: WriteEnv, key: string, entry: UndoEntry, n
   try { await undoLogOf(env).update(key, { ...entry, undone_at: now.toISOString() }); } catch { /* log only */ }
 }
 
+// Thrown by a multi-step write when some steps are DONE and the rest are not (a definite outcome, not an unclear one).
+// logThenWrite keeps the undo entry for it and rethrows it unchanged.
+export class PartialUndo extends Error {}
+
+// Did this failure prove that nothing was changed? Only an error status from intervals.icu (IntervalsError) or our own guard
+// (WriteRefused) does. Anything else (timeout, network failure, an unreadable answer) leaves it open: the write MAY have happened.
+export const provedNotWritten = (err: unknown) => err instanceof IntervalsError || err instanceof WriteRefused;
+
+// The read tool that shows the current state of what each group of writes changes.
+const READ_TOOL: Record<WriteGroup, string> = {
+  thresholds: "get_snapshot", calendar: "get_calendar", plan: "get_calendar or get_weekly_summary", notes: "get_activity", wellness: "get_snapshot",
+};
+
+// A write failed in a way that does not prove nothing was changed: keep its undo entry, mark it outcome "unknown", and throw an
+// error that tells the caller to check before retrying. `what` is a short noun phrase ("the removal", "the undo"); it is capitalised
+// and followed by "may or may not have gone through".
+export async function keepUnknownWrite(env: WriteEnv, key: string, entry: UndoEntry, what: string, cause: unknown): Promise<never> {
+  try { await undoLogOf(env).update(key, { ...entry, outcome: "unknown" }); } catch { /* the entry was saved before the write: it stays */ }
+  const reason = cause instanceof Error && cause.message ? cause.message : "no clear answer";
+  const reverse = entry.tool === "undo_last_write"
+    ? "run undo_last_write again if it did not happen (steps already done are skipped)."
+    : entry.undoable ? "undo_last_write can reverse it if it did happen." : "it cannot be undone, so only a follow-up change can correct it if it did happen.";
+  throw new Error(`${what.charAt(0).toUpperCase()}${what.slice(1)} may or may not have gone through (${reason}). Check with ${READ_TOOL[entry.group]} before retrying; ${reverse}`);
+}
+
 // THE SAFE ORDER for one real write, shared by every tool that writes an event:
 //   1. save the undo record FIRST (if it cannot be saved, NOTHING is written),
 //   2. send the write (`send` must go through guardedWrite),
-//   3. if intervals.icu refuses, remove the undo record again and say "nothing was changed".
+//   3. if intervals.icu refuses, remove the undo record again and say "nothing was changed". If the outcome is unclear (timeout,
+//      network failure), KEEP the record, mark it outcome "unknown" and say the change may have been made (keepUnknownWrite).
 //   4. optional `afterWrite(result)` returns the event ids Intervals gave back; they are stored in the SAME undo entry. If that
 //      second save fails the write still counts as done (undo then falls back to a lookup by external_id).
 // `refusedText` finishes the sentence "intervals.icu refused <refusedText> (status 4xx); nothing was changed".
@@ -570,6 +599,8 @@ export async function logThenWrite<T>(
   try {
     result = await send();
   } catch (err) {
+    if (err instanceof PartialUndo) { await keepUnknownWrite(env, key, entry, refusedText, err).catch(() => undefined); throw err; }
+    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, refusedText, err);
     await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused ${refusedText} (${err.statusText}); nothing was changed`);
     throw err;

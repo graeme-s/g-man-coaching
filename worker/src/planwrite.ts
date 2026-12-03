@@ -63,7 +63,7 @@ import { diffFields, findByKey, getEventById, keepFields } from "./calendarwrite
 import { composeDescription, descriptionProblem, freeTextProblem, isStructured, parseSteps, renderSteps, splitDescription, stepsSchema, totalSeconds } from "./workoutsteps";
 import { MAX_SESSIONS, currentWeek, dayOf, listWeekPlanEvents, ownedPlanEvents, parsePlanKey, planKey, weekMonday, type PlanWeek } from "./planweek";
 import {
-  PLAN_MAX_SECS, PLAN_MIN_SECS, PLAN_TYPES, PLAN_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, logThenWrite, undoLogOf,
+  PLAN_MAX_SECS, PLAN_MIN_SECS, PLAN_TYPES, PLAN_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, logThenWrite, PartialUndo, undoLogOf,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
 
@@ -583,7 +583,7 @@ export async function undoPlan(env: WriteEnv, entry: UndoEntry, dryRun: boolean,
     for (const r of requests) {
       try { await guardedWrite(env, r, fetchFn); } catch (err) {
         if (done === 0) throw err;
-        throw new Error(`Undo is only partly done (${done} of ${requests.length} steps). Run undo_last_write again to finish: steps already done are skipped.`);
+        throw new PartialUndo(`Undo is only partly done (${done} of ${requests.length} steps). Run undo_last_write again to finish: steps already done are skipped.`);
       }
       done++;
     }

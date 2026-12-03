@@ -27,8 +27,22 @@ intervals.icu  ->  Cloudflare Worker "g-man-coaching"  ->  MCP connector "G Man 
 - `get_trends`: which way weight, HRV, resting heart rate, sleep, fitness and other measures are heading.
 - `get_weekly_summary`: sessions, hours, load and time in zone for each week.
 - `get_power_curve`: best power for chosen durations over chosen periods.
+- `get_hr_curve`: best sustained heart rate for chosen durations over chosen periods.
+- `find_similar_efforts`: every activity with an interval of a given length and intensity, to compare like-for-like efforts over time.
+- `get_run_pace`: best 1 km, 5 km and 10 km run times, parkrun progress and threshold pace.
+- `get_aerobic_efficiency`: whether heart rate at the same power is falling (fitter) or rising.
+- `get_calendar`: races, illness, injury, holidays and notes from the intervals.icu calendar.
 
-All tools only read data; nothing is ever written back to intervals.icu.
+Those 12 tools only read data. Nine more tools can change data in intervals.icu, each in a switchable group:
+
+- `thresholds`: `update_threshold_settings` (FTP, indoor FTP, LTHR, max HR).
+- `calendar`: `add_calendar_event`.
+- `notes`: `add_activity_note`, `set_activity_feedback`.
+- `plan`: `write_week_plan`, `update_planned_session`, `remove_planned_session`.
+- `wellness`: `set_wellness_notes`.
+- `undo_last_write`: puts back the most recent write it can undo, skipping notes (available while at least one group is on).
+
+**Write tools are ON for: thresholds, calendar, notes, plan, wellness** (set by `WRITE_GROUPS` in `worker/wrangler.toml`). Every write tool defaults to a dry run that changes nothing until the owner confirms.
 
 ## Where secrets live
 
