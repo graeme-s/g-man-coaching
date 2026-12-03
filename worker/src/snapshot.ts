@@ -6,11 +6,11 @@ import {
   type FetchFn,
   type IntervalsEnv,
   getActivities,
-  getWellnessDay,
   getWellnessRange,
   shiftDate,
   todayFor,
 } from "./intervals";
+import { BASELINE_DAYS } from "./readiness";
 import { canEditFeedback, sourceOf } from "./duplicates";
 import { localHour, toLocalTimestamp } from "./time";
 
@@ -222,18 +222,20 @@ export function wellnessWithFallback(
 }
 
 // Everything the snapshot needs, in one fetch: the basic snapshot (`snapshot`), the raw sorted
-// activities (for MCP tool extras like start time) and the sync freshness. Same 3 requests as before.
+// activities (for MCP tool extras like start time), the sync freshness and the raw 60-day wellness records.
+// Two requests: the 60 days of wellness (today's record and the 14-day window are cut out of it) and 14 days of activities.
 export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
   const { today, ago14 } = window14(env, now);
 
-  // Three requests at once: today's wellness, 14 days of wellness, 14 days of activities.
-  const [w, fd, acts] = await Promise.all([
-    getWellnessDay(env, today, fetchFn),
-    getWellnessRange(env, ago14, today, fetchFn),
+  const [records, acts] = await Promise.all([
+    getWellnessRange(env, shiftDate(today, -(BASELINE_DAYS - 1)), today, fetchFn),
     getActivities(env, ago14, today, fetchFn),
   ]);
 
-  const wellnessDays: any[] = Array.isArray(fd) ? fd : [];
+  const wellnessRecords: any[] = Array.isArray(records) ? records : [];
+  // The records are keyed by day (id = YYYY-MM-DD). A day with no record counts as empty, like a 404 on the single-day call.
+  const w: any = wellnessRecords.find((d) => d?.id === today) ?? {};
+  const wellnessDays: any[] = wellnessRecords.filter((d) => typeof d?.id === "string" && d.id >= ago14);
   // Fitness (ctl/atl/rampRate) comes from the last day that has a ctl value (null or missing both skip).
   const latestFitness = wellnessDays.filter((d) => d.ctl != null).slice(-1)[0] ?? null;
   // If today has no weight, fall back to the most recent weight in the 14 days.
@@ -260,7 +262,7 @@ export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), f
   };
   // Today's record counts too (the range call may not include fresh edits).
   const sync = syncFreshness(rawActivities, [...wellnessDays, ...(w && typeof w === "object" ? [{ id: today, ...w }] : [])]);
-  return { snapshot, rawActivities, sync, wellnessToday: w, wellnessDays };
+  return { snapshot, rawActivities, sync, wellnessToday: w, wellnessDays, wellnessRecords: records };
 }
 
 // The basic snapshot: today's wellness, latest fitness numbers, and the last 14 days of activities

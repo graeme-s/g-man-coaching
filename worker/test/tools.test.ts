@@ -28,8 +28,7 @@ function fake(opts: { acts?: any } = {}) {
   const fn = async (url: string) => {
     urls.push(url);
     let body: any = "acts" in opts ? opts.acts : activities;
-    if (url.includes("/wellness/")) body = { weight: 80, restingHR: 50, hrv4TrainingHRV: 70, steps: 1, sleepSecs: 2 };
-    else if (url.includes("/wellness?")) body = [{ ctl: 40, atl: 45, rampRate: 1 }];
+    if (url.includes("/wellness?")) body = [{ id: "2026-06-10", ctl: 40, atl: 45, rampRate: 1 }, { id: "2026-06-15", weight: 80, restingHR: 50, hrv4TrainingHRV: 70, steps: 1, sleepSecs: 2 }];
     return new Response(JSON.stringify(body));
   };
   return { fn, urls };
@@ -280,8 +279,7 @@ describe("empty fields are stripped from tool output", () => {
 describe("snapshot sync freshness", () => {
   const withWellness = (wellnessRange: any[], acts: any[]) => async (url: string) => {
     let body: any = acts;
-    if (url.includes("/wellness/")) body = { id: "2026-06-15", weight: 80 };
-    else if (url.includes("/wellness?")) body = wellnessRange;
+    if (url.includes("/wellness?")) body = [...wellnessRange, { id: "2026-06-15", weight: 80 }];
     return new Response(JSON.stringify(body));
   };
   it("uses the real sync fields (converted to local) when present", async () => {
@@ -306,7 +304,7 @@ describe("snapshot sync freshness", () => {
     expect(res.structuredContent.sync_source.wellness).toContain("proxy");
   });
   it("omits the sync fields when there is no data at all", async () => {
-    const res: any = await snapshotTool(fakeEnv, async (u: string) => new Response(JSON.stringify(u.includes("/wellness/") ? {} : [])), NOW);
+    const res: any = await snapshotTool(fakeEnv, async (u: string) => new Response(JSON.stringify([])), NOW);
     expectValid(res, snapshotOutput);
     expect(res.structuredContent.last_activity_sync).toBeUndefined();
     expect(res.structuredContent.last_wellness_sync).toBeUndefined();
@@ -316,8 +314,7 @@ describe("snapshot sync freshness", () => {
 describe("get_snapshot wellness: today only, with last-known context", () => {
   const withDays = (today: any, range: any[]) => async (url: string) => {
     let body: any = [];
-    if (url.includes("/wellness/")) body = today;
-    else if (url.includes("/wellness?")) body = range;
+    if (url.includes("/wellness?")) body = [...range.filter((d) => d.id !== today.id), today];
     return new Response(JSON.stringify(body));
   };
   const yesterday = { id: "2026-06-14", hrv: 51.1, restingHR: 52, sleepSecs: 22107, steps: 4000, weight: 79.5 };
@@ -368,7 +365,7 @@ describe("get_snapshot steps: so far today vs yesterday, switching at 12:00 Lond
     const today = { id: day, steps: 121, updated };
     const yest = { id: prev, steps: 9500 };
     const fn = async (url: string) =>
-      new Response(JSON.stringify(url.includes("/wellness/") ? today : url.includes("/wellness?") ? [yest, today] : []));
+      new Response(JSON.stringify(url.includes("/wellness?") ? [yest, today] : []));
     return snapshotTool(fakeEnv, fn, new Date(now)) as Promise<any>;
   };
   // 06:30 and 14:00 London time, in winter (GMT = UTC) and summer (BST = UTC+1).

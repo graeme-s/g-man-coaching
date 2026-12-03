@@ -9,7 +9,7 @@ import { asOf, toLocalTimestamp } from "./time";
 import { getBestEfforts } from "./besteffort";
 import { getActivityData, getIntervals, getSegments, summariseActivity } from "./activity";
 import { buildSettings, getSportSettings } from "./settings";
-import { getReadinessWithRecords } from "./readiness";
+import { readinessFromRecords } from "./readiness";
 import { DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_BACK, MAX_DAYS_AHEAD, MAX_DAYS_BACK, getCalendar, getNextRace } from "./calendar";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "./weekly";
 import { DEFAULT_DURATIONS, DEFAULT_WINDOWS, MAX_DURATIONS, MAX_DURATION_SECS, MAX_WINDOWS, MAX_WINDOW_DAYS, getPowerCurve } from "./powercurve";
@@ -755,16 +755,15 @@ function fail(err: unknown) {
 
 export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
   try {
-    // Readiness is one extra wellness call, fetched alongside the existing ones.
+    // The 60-day wellness fetch inside buildSnapshot feeds today's record, the 14-day window, readiness and the availability report.
     // Sport-settings is one more read; it never throws, it just returns undefined on failure.
     // The next race is one more read; it never throws, it reports calendar_unavailable instead.
-    // The wellness availability report reuses the 60-day wellness records readiness already fetched (no extra call).
-    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays }, { readiness, records }, sportSettings, nextRace] = await Promise.all([
+    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays, wellnessRecords }, sportSettings, nextRace] = await Promise.all([
       buildSnapshot(env, now, fetchFn),
-      getReadinessWithRecords(env, now, fetchFn),
       getSportSettings(env, fetchFn),
       getNextRace(env, now, fetchFn),
     ]);
+    const readiness = readinessFromRecords(env, wellnessRecords, now);
     // Duplicates are hidden here (tool layer only).
     const { kept, duplicates } = splitDuplicates(rawActivities);
     const possible_duplicates = duplicates.map(({ activity: a, original }) => ({
@@ -777,7 +776,7 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
       ...snapshot,
       // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
       ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, env.TIMEZONE || undefined),
-      wellness_fields_available: wellnessFieldsAvailable(records, snapshot.date),
+      wellness_fields_available: wellnessFieldsAvailable(wellnessRecords as any[], snapshot.date),
       ...nextRace,
       readiness,
       settings: buildSettings(rawActivities, sportSettings, env.TIMEZONE || undefined),

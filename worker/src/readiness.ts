@@ -248,14 +248,17 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
 }
 
 // One intervals.icu call: the 60 days ending today (athlete's timezone).
-// Also hands back the raw records, so get_snapshot can build the wellness availability report from the same
-// call (no extra request).
+// Also hands back the raw records.
 export async function getReadinessWithRecords(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
   const today = todayFor(env, now);
   const records = await getWellnessRange(env, shiftDate(today, -(BASELINE_DAYS - 1)), today, fetchFn);
+  return { readiness: readinessFromRecords(env, records, now), records };
+}
+
+// Readiness from 60-day wellness records that were already fetched (no request).
+export function readinessFromRecords(env: IntervalsEnv, records: unknown, now: Date = new Date()): Readiness {
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
-  const readiness = computeReadiness(records, today, parseFormMode(env.FORM_BAND_MODE), overnightPending(now, env.TIMEZONE || undefined));
-  return { readiness, records };
+  return computeReadiness(records, todayFor(env, now), parseFormMode(env.FORM_BAND_MODE), overnightPending(now, env.TIMEZONE || undefined));
 }
 
 export async function getReadiness(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn): Promise<Readiness> {
