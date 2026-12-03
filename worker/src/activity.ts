@@ -3,7 +3,7 @@
 // getActivityData does the fetching (the activity, the duplicate check, optionally segments).
 import { feelWord } from "./writes";
 import {
-  type FetchFn, type IntervalsEnv, getActivities, intervalsGetRoot, localDate, shiftDate, todayFor, DEFAULT_TIMEZONE,
+  type FetchFn, type IntervalsEnv, getActivities, intervalsGetRoot, IntervalsError, localDate, shiftDate, todayFor, DEFAULT_TIMEZONE,
 } from "./intervals";
 import { DUPLICATE_FIELDS, canEditFeedback, findDuplicates, sourceOf } from "./duplicates";
 import { sortNewestFirst } from "./snapshot";
@@ -187,13 +187,21 @@ export async function getActivityData(
     const raw = sortNewestFirst(list.filter((a) => !flagged.has(String(a?.id))))[0];
     return raw && { raw, dup: duplicateInfo(raw, list) };
   }
-  const raw = await intervalsGetRoot(env, `activity/${encodeURIComponent(id)}${withIntervals ? "?intervals=true" : ""}`, fetchFn);
+  const path = `activity/${encodeURIComponent(id)}`;
+  let raw: any;
   let intervals: { icu_intervals: unknown; icu_groups: unknown } | undefined;
-  if (withIntervals && raw && typeof raw === "object") {
-    intervals = { icu_intervals: raw.icu_intervals, icu_groups: raw.icu_groups };
-    delete raw.icu_intervals;
-    delete raw.icu_groups;
+  if (withIntervals) {
+    // Combined GET. If it fails (other than 404 = no such activity) or has no icu_intervals list, the plain GET and the
+    // separate /intervals call (getIntervals) are used instead, as before.
+    try { raw = await intervalsGetRoot(env, `${path}?intervals=true`, fetchFn); }
+    catch (err) { if (err instanceof IntervalsError && err.status === 404) throw err; raw = undefined; }
+    if (raw && typeof raw === "object") {
+      if (Array.isArray(raw.icu_intervals)) intervals = { icu_intervals: raw.icu_intervals, icu_groups: raw.icu_groups };
+      delete raw.icu_intervals;
+      delete raw.icu_groups;
+    }
   }
+  if (raw === undefined) raw = await intervalsGetRoot(env, path, fetchFn);
   const day = typeof raw?.start_date_local === "string" ? raw.start_date_local.slice(0, 10) : localDate(now, env.TIMEZONE || DEFAULT_TIMEZONE);
   const nearby = await getActivities(env, shiftDate(day, -1), shiftDate(day, 1), fetchFn, DUPLICATE_FIELDS);
   return { raw, dup: duplicateInfo(raw, Array.isArray(nearby) ? nearby : []), ...(intervals ? { intervals } : {}) };

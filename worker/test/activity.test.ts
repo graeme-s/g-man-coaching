@@ -400,6 +400,26 @@ describe("get_activity include_intervals", () => {
       expect(a.avg_power_w).toBe(220);
     }
   });
+  it("an ?intervals=true answer without icu_intervals falls back to the separate /intervals call", async () => {
+    const base = fakeIv();
+    const urls: string[] = [];
+    const fn = async (u: string) => { urls.push(u); return u.endsWith("?intervals=true") ? new Response(JSON.stringify(zwift)) : base.fn(u); };
+    const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, fn, NOW)).activity;
+    expect(urls.filter((u) => u.endsWith("/activity/i100/intervals"))).toHaveLength(1);
+    expect(a.intervals.map((i: any) => i.label)).toEqual(["Warm up", "20 min test"]);
+  });
+  it("a failing ?intervals=true GET (500) degrades to plain GET + /intervals, output identical; 404 still errors", async () => {
+    const base = fakeIv();
+    const urls: string[] = [];
+    const mk = (status: number) => async (u: string) => { urls.push(u); return u.endsWith("?intervals=true") ? new Response("x", { status }) : base.fn(u); };
+    const want = valid(await activityTool(env, { id: "i100", include_intervals: true }, base.fn, NOW)).activity;
+    const a = valid(await activityTool(env, { id: "i100", include_intervals: true }, mk(500), NOW)).activity;
+    expect(a).toEqual(want);
+    expect(urls).toContain("https://intervals.icu/api/v1/activity/i100");
+    expect(urls).toContain("https://intervals.icu/api/v1/activity/i100/intervals");
+    const nf: any = await activityTool(env, { id: "i100", include_intervals: true }, mk(404), NOW);
+    expect(nf.isError).toBe(true);
+  });
   it("detail full does not ask for intervals and returns the record as it is", async () => {
     const f = fakeIv();
     await activityTool(env, { id: "i100", detail: "full", include_intervals: true }, f.fn, NOW);
