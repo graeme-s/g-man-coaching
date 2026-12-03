@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type FetchFn, type IntervalsEnv } from "../intervals";
 import { DEFAULT_DAYS_FOR_5K, DEFAULT_WINDOWS as PACE_DEFAULT_WINDOWS, MAX_DAYS_FOR_5K, MAX_WINDOWS as PACE_MAX_WINDOWS, MAX_WINDOW_DAYS as PACE_MAX_WINDOW_DAYS, getRunPace } from "../pace";
 import { AS_OF, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail } from "./shared";
+import { ok, withErrors } from "./shared";
 
 export const runPaceInput = {
   windows: z.array(z.number().int().min(1).max(PACE_MAX_WINDOW_DAYS)).max(PACE_MAX_WINDOWS).optional()
@@ -52,15 +52,12 @@ export const runPaceDescription = () =>
   "pace_curve_unavailable / efforts_5k_unavailable / threshold_pace_unavailable mean that part could not be read: say so rather than guessing, the other parts still stand. Race pace guidance is a rough guide from threshold pace and recent bests, not a rule. " +
   "Read-only. For cycling use get_power_curve. " + GLOSSARY_POINTER;
 
-export async function runPaceTool(
+async function runPaceRun(
   env: IntervalsEnv,
   args: { windows?: number[]; days_for_5k?: number },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
-  try {
-    return ok(env, now, await getRunPace(env, args, now, fetchFn));
-  } catch (err) {
-    return fail(err);
-  }
+  return ok(env, now, await getRunPace(env, args, now, fetchFn));
 }
+export const runPaceTool = withErrors(runPaceRun);

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type FetchFn, type IntervalsEnv } from "../intervals";
 import { DEFAULT_DAYS_AHEAD, DEFAULT_DAYS_BACK, MAX_DAYS_AHEAD, MAX_DAYS_BACK, getCalendar } from "../calendar";
 import { AS_OF, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail } from "./shared";
+import { ok, withErrors } from "./shared";
 
 export const calendarInput = {
   days_back: z.number().int().min(0).max(MAX_DAYS_BACK).optional().describe(`Days before today to include (default ${DEFAULT_DAYS_BACK}, max ${MAX_DAYS_BACK})`),
@@ -39,15 +39,12 @@ export const calendarDescription = (tz: string) =>
   "Each event has id, uid (intervals.icu's own opaque id, never relied on), external_id and its copy `key`, start_date_local, end_date_local (EXCLUSIVE: the entry ends at the start of that day, so 2026-09-20T00:00:00 means it covers up to and including 19 Sep; intervals.icu also adds it to single-day entries as start + 1 day), last_day (the last day the entry covers, YYYY-MM-DD = end_date_local minus 1 day; present whenever end_date_local is: tell the athlete this date, never end_date_local), category, name, description, type, tags and gman_owned (true for entries created by this connector: key / external_id starting `gman-` AND tag `g-man`; everything else is the athlete's own and must not be changed). " +
   "Planned workouts and training-plan entries are never included. `events: []` means nothing is on the calendar for those dates; `calendar_unavailable: true` means it could not be read (say so, do not assume it is empty). " + GLOSSARY_POINTER;
 
-export async function calendarTool(
+async function calendarRun(
   env: IntervalsEnv,
   args: { days_back?: number; days_ahead?: number },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
-  try {
-    return ok(env, now, await getCalendar(env, args, now, fetchFn));
-  } catch (err) {
-    return fail(err);
-  }
+  return ok(env, now, await getCalendar(env, args, now, fetchFn));
 }
+export const calendarTool = withErrors(calendarRun);

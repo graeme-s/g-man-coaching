@@ -8,7 +8,7 @@ import { buildSettings, getSportSettings } from "../settings";
 import { readinessFromRecords } from "../readiness";
 import { getNextRace } from "../calendar";
 import { num, AS_OF, activitySchema, formZoneSchema, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail, toolActivity } from "./shared";
+import { ok, withErrors, toolActivity } from "./shared";
 
 const flag = z.boolean().optional();
 
@@ -215,44 +215,41 @@ export const snapshotDescription = (tz: string) =>
   "`wellness_fields_available` reports, for each of those fields, on how many of the last 30 days it has data (`days_with_data`, out of `days_with_record`). It is information only and does not change `readiness`. " +
   GLOSSARY_POINTER;
 
-export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
-  try {
-    // The 60-day wellness fetch inside buildSnapshot feeds today's record, the 14-day window, readiness and the availability report.
-    // Sport-settings is one more read; it never throws, it just returns undefined on failure.
-    // The next race is one more read; it never throws, it reports calendar_unavailable instead.
-    const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays, wellnessRecords }, sportSettings, nextRace] = await Promise.all([
-      buildSnapshot(env, now, fetchFn),
-      getSportSettings(env, fetchFn),
-      getNextRace(env, now, fetchFn),
-    ]);
-    const readiness = readinessFromRecords(env, wellnessRecords, now);
-    // Duplicates are hidden here (tool layer only).
-    const { kept, duplicates } = splitDuplicates(rawActivities);
-    const possible_duplicates = duplicates.map(({ activity: a, original }) => ({
-      id: a.id, name: a.name, date: a.start_date_local?.split("T")[0], source: sourceOf(a), load: loadOf(a), duplicate_of: original.id,
-    }));
-    // Last 7 days = today and the 6 days before, by local date.
-    const since = shiftDate(snapshot.date, -6);
-    const duplicate_load_7d = possible_duplicates.reduce((t, d) => (d.date && d.date >= since ? t + (d.load ?? 0) : t), 0);
-    return ok(env, now, {
-      ...snapshot,
-      // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
-      ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, env.TIMEZONE || undefined),
-      wellness_fields_available: wellnessFieldsAvailable(wellnessRecords as any[], snapshot.date),
-      ...nextRace,
-      readiness,
-      settings: buildSettings(rawActivities, sportSettings, env.TIMEZONE || undefined),
-      recentActivities: kept.map(toolActivity),
-      possible_duplicates,
-      duplicate_load_7d,
-      // Real sync stamps are UTC and get converted. Proxy values (start_date_local, a plain date) are already local.
-      last_activity_sync: sync.sync_source.activity?.includes("proxy")
-        ? sync.last_activity_sync
-        : toLocalTimestamp(sync.last_activity_sync, env.TIMEZONE),
-      last_wellness_sync: toLocalTimestamp(sync.last_wellness_sync, env.TIMEZONE),
-      sync_source: sync.sync_source,
-    });
-  } catch (err) {
-    return fail(err);
-  }
+async function snapshotRun(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new Date()) {
+  // The 60-day wellness fetch inside buildSnapshot feeds today's record, the 14-day window, readiness and the availability report.
+  // Sport-settings is one more read; it never throws, it just returns undefined on failure.
+  // The next race is one more read; it never throws, it reports calendar_unavailable instead.
+  const [{ snapshot, rawActivities, sync, wellnessToday, wellnessDays, wellnessRecords }, sportSettings, nextRace] = await Promise.all([
+    buildSnapshot(env, now, fetchFn),
+    getSportSettings(env, fetchFn),
+    getNextRace(env, now, fetchFn),
+  ]);
+  const readiness = readinessFromRecords(env, wellnessRecords, now);
+  // Duplicates are hidden here (tool layer only).
+  const { kept, duplicates } = splitDuplicates(rawActivities);
+  const possible_duplicates = duplicates.map(({ activity: a, original }) => ({
+    id: a.id, name: a.name, date: a.start_date_local?.split("T")[0], source: sourceOf(a), load: loadOf(a), duplicate_of: original.id,
+  }));
+  // Last 7 days = today and the 6 days before, by local date.
+  const since = shiftDate(snapshot.date, -6);
+  const duplicate_load_7d = possible_duplicates.reduce((t, d) => (d.date && d.date >= since ? t + (d.load ?? 0) : t), 0);
+  return ok(env, now, {
+    ...snapshot,
+    // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
+    ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, env.TIMEZONE || undefined),
+    wellness_fields_available: wellnessFieldsAvailable(wellnessRecords as any[], snapshot.date),
+    ...nextRace,
+    readiness,
+    settings: buildSettings(rawActivities, sportSettings, env.TIMEZONE || undefined),
+    recentActivities: kept.map(toolActivity),
+    possible_duplicates,
+    duplicate_load_7d,
+    // Real sync stamps are UTC and get converted. Proxy values (start_date_local, a plain date) are already local.
+    last_activity_sync: sync.sync_source.activity?.includes("proxy")
+      ? sync.last_activity_sync
+      : toLocalTimestamp(sync.last_activity_sync, env.TIMEZONE),
+    last_wellness_sync: toLocalTimestamp(sync.last_wellness_sync, env.TIMEZONE),
+    sync_source: sync.sync_source,
+  });
 }
+export const snapshotTool = withErrors(snapshotRun);

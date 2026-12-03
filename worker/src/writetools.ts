@@ -22,6 +22,8 @@
 import { z } from "zod";
 import { IntervalsError, type FetchFn } from "./intervals";
 import { addCalendarEventTool, calendarEventInput, undoCalendarEvent } from "./calendarwrite";
+import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import type { ZodRawShape } from "zod";
 import {
   removePlannedInput, removePlannedSessionTool, undoPlan, updatePlannedInput, updatePlannedSessionTool, weekPlanInput, writeWeekPlanTool,
 } from "./planwrite";
@@ -443,7 +445,13 @@ export const WRITE_TOOLS: WriteToolDef[] = [
 ];
 
 // The bit of McpServer we use (so tests can pass a fake).
-export interface ToolRegistrar { registerTool: (name: string, config: any, cb: (args: any) => any) => unknown }
+export interface ToolRegistrar {
+  registerTool(
+    name: string,
+    config: { description?: string; inputSchema?: ZodRawShape; outputSchema?: ZodRawShape; annotations?: ToolAnnotations; _meta?: Record<string, unknown> },
+    cb: (args: any) => CallToolResult | Promise<CallToolResult>,
+  ): unknown;
+}
 
 // Register the write tools whose group is switched on. With WRITE_GROUPS empty this registers NOTHING.
 export function registerWriteTools(server: ToolRegistrar, env: WriteEnv, fetchFn?: FetchFn): string[] {

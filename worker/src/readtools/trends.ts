@@ -3,7 +3,7 @@ import { z } from "zod";
 import { DEFAULT_TREND_DAYS, MAX_TREND_DAYS, METRICS, getTrends } from "../trends";
 import { type FetchFn, type IntervalsEnv } from "../intervals";
 import { AS_OF, formZoneSchema, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail } from "./shared";
+import { ok, withErrors } from "./shared";
 
 const point = z.object({ date: z.string(), value: z.number().optional() });
 const metricTrend = z.object({
@@ -71,15 +71,12 @@ export const trendsDescription = () =>
   "steps EXCLUDES TODAY from rolling7, avg7, change7d and change28d, because today's count is still partial; today's raw value stays in `series` (and `current`). " +
   "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " + GLOSSARY_POINTER;
 
-export async function trendsTool(
+async function trendsRun(
   env: IntervalsEnv,
   args: { days?: number; metrics?: string[] },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
-  try {
-    return ok(env, now, await getTrends(env, args, now, fetchFn));
-  } catch (err) {
-    return fail(err);
-  }
+  return ok(env, now, await getTrends(env, args, now, fetchFn));
 }
+export const trendsTool = withErrors(trendsRun);

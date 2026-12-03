@@ -22,3 +22,14 @@ export const toolActivity = (a: any) => ({ ...mapActivity(a), startLocal: a.star
 export function fail(err: unknown) {
   return { isError: true, content: [{ type: "text" as const, text: `Error: ${(err as Error).message}` }] };
 }
+
+// The one error wrapper for read tools: runs the handler and turns anything it throws into an MCP tool error.
+export function withErrors<A extends unknown[], R>(run: (...args: A) => Promise<R>) {
+  return async (...args: A): Promise<R | ReturnType<typeof fail>> => {
+    try {
+      return await run(...args);
+    } catch (err) {
+      return fail(err);
+    }
+  };
+}

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type FetchFn, type IntervalsEnv } from "../intervals";
 import { DEFAULT_DURATIONS as HR_DEFAULT_DURATIONS, DEFAULT_WINDOWS as HR_DEFAULT_WINDOWS, HR_TYPES, MAX_DURATIONS as HR_MAX_DURATIONS, MAX_DURATION_SECS as HR_MAX_DURATION_SECS, MAX_WINDOWS as HR_MAX_WINDOWS, MAX_WINDOW_DAYS as HR_MAX_WINDOW_DAYS, getHrCurve } from "../hrcurve";
 import { AS_OF, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail } from "./shared";
+import { ok, withErrors } from "./shared";
 
 export const hrCurveInput = {
   windows: z.array(z.number().int().min(1).max(HR_MAX_WINDOW_DAYS)).max(HR_MAX_WINDOWS).optional()
@@ -38,15 +38,12 @@ export const hrCurveDescription = () =>
   "A duration with no data is left out of bests. `hr_curve_unavailable: true` means intervals.icu could not be read: say so rather than guessing. " +
   "Read-only, one request. For power use get_power_curve. " + GLOSSARY_POINTER;
 
-export async function hrCurveTool(
+async function hrCurveRun(
   env: IntervalsEnv,
   args: { windows?: number[]; durations?: number[]; type?: string },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
-  try {
-    return ok(env, now, await getHrCurve(env, args, now, fetchFn));
-  } catch (err) {
-    return fail(err);
-  }
+  return ok(env, now, await getHrCurve(env, args, now, fetchFn));
 }
+export const hrCurveTool = withErrors(hrCurveRun);

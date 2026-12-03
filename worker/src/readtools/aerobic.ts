@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type FetchFn, type IntervalsEnv } from "../intervals";
 import { BUCKET_WATTS, DEFAULT_WINDOW_DAYS, FLAT_BPM, MAX_WINDOW_DAYS as MAX_AEROBIC_DAYS, MIN_MINUTES, getAerobicEfficiency } from "../aerobic";
 import { AS_OF, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail } from "./shared";
+import { ok, withErrors } from "./shared";
 
 export const aerobicInput = {
   window_days: z.number().int().min(1).max(MAX_AEROBIC_DAYS).optional()
@@ -36,15 +36,12 @@ export const aerobicDescription = (tz: string) =>
   "Use it for 'is my Z2 getting easier?' questions; get_trends z2_efficiency gives the per-ride view. " +
   "`aerobic_efficiency_unavailable: true` means intervals.icu could not be read (no buckets): say so rather than guessing. Two requests. " + GLOSSARY_POINTER;
 
-export async function aerobicTool(
+async function aerobicRun(
   env: IntervalsEnv,
   args: { window_days?: number },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
-  try {
-    return ok(env, now, await getAerobicEfficiency(env, args, now, fetchFn));
-  } catch (err) {
-    return fail(err);
-  }
+  return ok(env, now, await getAerobicEfficiency(env, args, now, fetchFn));
 }
+export const aerobicTool = withErrors(aerobicRun);

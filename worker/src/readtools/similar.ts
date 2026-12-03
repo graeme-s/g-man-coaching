@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type FetchFn, type IntervalsEnv } from "../intervals";
 import { DEFAULT_LIMIT as SIM_DEFAULT_LIMIT, DEFAULT_MAX_MINUTES, DEFAULT_MAX_PCT_FTP, DEFAULT_MIN_MINUTES, DEFAULT_MIN_PCT_FTP, MAX_LIMIT as SIM_MAX_LIMIT, DEFAULT_TYPE as SIM_DEFAULT_TYPE, DEFAULT_DETAIL_LIMIT as SIM_DEFAULT_DETAIL, MAX_DETAIL_LIMIT as SIM_MAX_DETAIL, MAX_MINUTES, MAX_PCT_FTP, MIN_MINUTES as SIM_MIN_MINUTES, MIN_PCT_FTP, SEARCH_TYPES, findSimilarEfforts } from "../intervalsearch";
 import { AS_OF, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail } from "./shared";
+import { ok, withErrors } from "./shared";
 
 export const similarEffortsInput = {
   min_minutes: z.number().min(SIM_MIN_MINUTES).max(MAX_MINUTES).optional().describe(`Shortest interval in minutes (default ${DEFAULT_MIN_MINUTES}; ${SIM_MIN_MINUTES} to ${MAX_MINUTES})`),
@@ -56,15 +56,12 @@ export const similarEffortsDescription = () =>
   "`probable_duplicate_of` marks a row that probably copies another row (HealthFit etc.); it is only checked among the rows returned, so a copy may go unmarked. " +
   "`interval_search_unavailable: true` means intervals.icu could not be searched: say so rather than guessing. Read-only, at most 2 + 2 x detail_limit requests (32 at the maximum). " + GLOSSARY_POINTER;
 
-export async function similarEffortsTool(
+async function similarEffortsRun(
   env: IntervalsEnv,
   args: Parameters<typeof findSimilarEfforts>[1],
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
-  try {
-    return ok(env, now, await findSimilarEfforts(env, args, fetchFn));
-  } catch (err) {
-    return fail(err);
-  }
+  return ok(env, now, await findSimilarEfforts(env, args, fetchFn));
 }
+export const similarEffortsTool = withErrors(similarEffortsRun);

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type FetchFn, type IntervalsEnv } from "../intervals";
 import { DEFAULT_TARGET, DEFAULT_WEEKS, MAX_WEEKS, getWeeklySummary } from "../weekly";
 import { AS_OF, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail } from "./shared";
+import { ok, withErrors } from "./shared";
 
 export const weeklyInput = {
   weeks: z.number().int().min(1).max(MAX_WEEKS).optional().describe(`How many ISO weeks (Monday to Sunday), the current one included (default ${DEFAULT_WEEKS}, max ${MAX_WEEKS})`),
@@ -63,15 +63,12 @@ export const weeklyDescription = (tz: string) =>
   "done is true when an activity happened the SAME DAY in the SAME SPORT FAMILY (any ride type for Ride or VirtualRide, Run, WeightTraining of 15+ minutes); it does not judge whether the workout was followed. done left out = cannot tell (no sport on the planned session, e.g. a bonus note). " +
   "planned is empty when nothing is planned; planned_unavailable true means the calendar could not be read (the rest is unaffected). " + GLOSSARY_POINTER;
 
-export async function weeklyTool(
+async function weeklyRun(
   env: IntervalsEnv,
   args: { weeks?: number; target?: number },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
-  try {
-    return ok(env, now, await getWeeklySummary(env, args, now, fetchFn));
-  } catch (err) {
-    return fail(err);
-  }
+  return ok(env, now, await getWeeklySummary(env, args, now, fetchFn));
 }
+export const weeklyTool = withErrors(weeklyRun);

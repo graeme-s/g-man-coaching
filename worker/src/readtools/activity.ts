@@ -6,7 +6,7 @@ import { toLocalTimestamp } from "../time";
 import { getBestEfforts } from "../besteffort";
 import { getActivityData, getIntervals, getSegments, summariseActivity } from "../activity";
 import { AS_OF, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail } from "./shared";
+import { ok, withErrors } from "./shared";
 
 export const activityInput = {
   id: z.string().describe('intervals.icu activity id (e.g. "i12345678"), or "latest" for the newest non-duplicate activity in the last 14 days'),
@@ -60,26 +60,23 @@ export const activityDescription = () =>
   'is_race (the name contains "Race:" or "Zwift Racing League"); rpe (1 = very easy to 10 = maximal), feel (stored 1 = strong, 2 = good, 3 = normal, 4 = poor, 5 = weak; LOW is GOOD) with feel_word giving the word, and notes, when logged; can_edit_feedback (false for Strava-imported activities, which the API cannot update: do not try set_activity_feedback on those). Missing fields are left out. ' +
   GLOSSARY_POINTER;
 
-export async function activityTool(
+async function activityRun(
   env: IntervalsEnv,
   args: { id: string; detail?: "summary" | "full"; include_intervals?: boolean; include_segments?: boolean; best_efforts?: number[] },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
-  try {
-    const detail = args.detail ?? "summary";
-    const found = await getActivityData(env, args.id, now, fetchFn, detail === "summary" && !!args.include_intervals);
-    if (!found) return ok(env, now, { detail });
-    // Full: the raw record as it is (segment numbers are only worked out for the summary).
-    if (detail === "full") return ok(env, now, { detail, activity: { ...localiseRawActivity(found.raw, env), can_edit_feedback: canEditFeedback(found.raw) } });
-    const summary = summariseActivity(found.raw, found.dup);
-    return ok(env, now, { detail, activity: {
-      ...summary,
-      ...(args.include_segments ? await getSegments(env, found.raw, fetchFn) : {}),
-      ...(args.include_intervals ? await getIntervals(env, found.raw, fetchFn, found.intervals) : {}),
-      ...(args.best_efforts?.length ? await getBestEfforts(env, found.raw, args.best_efforts, fetchFn) : {}),
-    } });
-  } catch (err) {
-    return fail(err);
-  }
+  const detail = args.detail ?? "summary";
+  const found = await getActivityData(env, args.id, now, fetchFn, detail === "summary" && !!args.include_intervals);
+  if (!found) return ok(env, now, { detail });
+  // Full: the raw record as it is (segment numbers are only worked out for the summary).
+  if (detail === "full") return ok(env, now, { detail, activity: { ...localiseRawActivity(found.raw, env), can_edit_feedback: canEditFeedback(found.raw) } });
+  const summary = summariseActivity(found.raw, found.dup);
+  return ok(env, now, { detail, activity: {
+    ...summary,
+    ...(args.include_segments ? await getSegments(env, found.raw, fetchFn) : {}),
+    ...(args.include_intervals ? await getIntervals(env, found.raw, fetchFn, found.intervals) : {}),
+    ...(args.best_efforts?.length ? await getBestEfforts(env, found.raw, args.best_efforts, fetchFn) : {}),
+  } });
 }
+export const activityTool = withErrors(activityRun);

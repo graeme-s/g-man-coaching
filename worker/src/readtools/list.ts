@@ -4,7 +4,7 @@ import { type FetchFn, type IntervalsEnv, getActivities, shiftDate, todayFor } f
 import { MAP_ACTIVITY_FIELDS, sortNewestFirst } from "../snapshot";
 import { DUPLICATE_FIELDS, splitDuplicates } from "../duplicates";
 import { AS_OF, activitySchema, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail, toolActivity } from "./shared";
+import { ok, withErrors, toolActivity } from "./shared";
 
 export const DEFAULT_DAYS = 14;
 export const MAX_DAYS = 90;
@@ -43,27 +43,24 @@ export const listActivitiesDescription = () =>
   'Optional `type` keeps only that intervals.icu activity type (exact name, case-insensitive, e.g. "Ride", "VirtualRide", "Run"; a list of types also works). ' +
   GLOSSARY_POINTER;
 
-export async function listActivitiesTool(
+async function listActivitiesRun(
   env: IntervalsEnv,
   args: { days?: number; type?: string | string[]; include_duplicates?: boolean },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
-  try {
-    const days = Math.min(Math.max(Math.floor(args.days ?? DEFAULT_DAYS), 1), MAX_DAYS);
-    const to = todayFor(env, now);
-    const from = shiftDate(to, -days);
-    const data = await getActivities(env, from, to, fetchFn, LIST_ACTIVITY_FIELDS);
-    if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
-    const { kept, duplicates } = args.include_duplicates ? { kept: data, duplicates: [] } : splitDuplicates(data);
-    // Duplicates are found on the full list first (a copy can carry a different type), then the type filter applies.
-    const wanted = (Array.isArray(args.type) ? args.type : args.type ? [args.type] : []).map((t) => t.trim().toLowerCase()).filter(Boolean);
-    const shown = wanted.length ? kept.filter((a: any) => wanted.includes(String(a?.type ?? "").toLowerCase())) : kept;
-    return ok(env, now, {
-      days, from, to, count: shown.length, duplicates_excluded: duplicates.length,
-      activities: sortNewestFirst(shown).map(toolActivity),
-    });
-  } catch (err) {
-    return fail(err);
-  }
+  const days = Math.min(Math.max(Math.floor(args.days ?? DEFAULT_DAYS), 1), MAX_DAYS);
+  const to = todayFor(env, now);
+  const from = shiftDate(to, -days);
+  const data = await getActivities(env, from, to, fetchFn, LIST_ACTIVITY_FIELDS);
+  if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
+  const { kept, duplicates } = args.include_duplicates ? { kept: data, duplicates: [] } : splitDuplicates(data);
+  // Duplicates are found on the full list first (a copy can carry a different type), then the type filter applies.
+  const wanted = (Array.isArray(args.type) ? args.type : args.type ? [args.type] : []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+  const shown = wanted.length ? kept.filter((a: any) => wanted.includes(String(a?.type ?? "").toLowerCase())) : kept;
+  return ok(env, now, {
+    days, from, to, count: shown.length, duplicates_excluded: duplicates.length,
+    activities: sortNewestFirst(shown).map(toolActivity),
+  });
 }
+export const listActivitiesTool = withErrors(listActivitiesRun);

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type FetchFn, type IntervalsEnv } from "../intervals";
 import { getActivityWindow } from "../window";
 import { AS_OF, GLOSSARY_POINTER } from "./schemas";
-import { ok, fail } from "./shared";
+import { ok, withErrors } from "./shared";
 
 export const windowInput = {
   id: z.string().describe("Activity id (get_activity with \"latest\" or list_activities gives it)"),
@@ -60,15 +60,12 @@ export const windowDescription = () =>
   "Power fields are left out if the ride has no power; a window in metres needs a distance stream. " +
   "Errors: window outside the ride, end not after start, or shorter than 60 s. " + GLOSSARY_POINTER;
 
-export async function windowTool(
+async function windowRun(
   env: IntervalsEnv,
   args: { id: string; start?: number; end?: number; unit?: "seconds" | "metres" },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
-  try {
-    return ok(env, now, await getActivityWindow(env, args, fetchFn));
-  } catch (err) {
-    return fail(err);
-  }
+  return ok(env, now, await getActivityWindow(env, args, fetchFn));
 }
+export const windowTool = withErrors(windowRun);
