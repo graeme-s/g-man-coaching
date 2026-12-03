@@ -21,7 +21,7 @@ import { removePlannedSessionTool, updatePlannedSessionTool, writeWeekPlanTool }
 import { setWellnessNotesTool } from "../src/wellnesswrite";
 import { registerWriteTools, undoLastWriteTool, updateThresholdTool } from "../src/writetools";
 import { writeOutput } from "../src/writeoutput";
-import { PINNED, SNAPSHOT_NEXT_RACE } from "./contractpins";
+import { PINNED, SNAPSHOT_NEXT_RACE, SNAPSHOT_RIDE_SETTINGS, TRENDS_LOW_DATA, TRENDS_VALUES, WEEKLY_PLANNED_SESSIONS } from "./contractpins";
 import { liveCalendar } from "./liveCalendar";
 import { fakeUndoLog } from "./fakeUndoLog";
 
@@ -136,6 +136,13 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
     expectContract(sc, SNAPSHOT_NEXT_RACE);
   });
 
+  it("get_snapshot settings from a combined Ride / VirtualRide record", async () => {
+    const withRide = async (url: string) => url.includes("sport-settings")
+      ? new Response(JSON.stringify([{ types: ["Ride", "VirtualRide"], ftp: 250, indoor_ftp: 240, lthr: 170, max_hr: 190, updated: "2026-11-20T10:00:00Z" }]))
+      : fakeFetch(url);
+    expectContract(content(await snapshotTool(env, withRide as any, NOW)), SNAPSHOT_RIDE_SETTINGS);
+  });
+
   it("list_activities", async () => {
     expectContract(content(await listActivitiesTool(env, {}, fakeFetch, NOW)), PINNED.list_activities);
   });
@@ -149,6 +156,25 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
     expectContract(sc, PINNED.get_weekly_summary);
     const busy = sc.weeks.find((w: any) => w.week_start === "2026-11-23"); // the week of the fixture ride
     expectContract(busy, PINNED.get_weekly_summary_busy_week);
+  });
+
+  it("get_trends point values, and low_data when one side of the change has under 3 values", async () => {
+    const sc = content(await trendsTool(env, {}, fakeFetch, NOW));
+    const withValues = (pts: any[]) => pts.filter((p) => p.value != null);
+    const trimmed = { metrics: { weight: { series: withValues(sc.metrics.weight.series), rolling7: withValues(sc.metrics.weight.rolling7) } } };
+    expectContract(trimmed, TRENDS_VALUES);
+    const sparse = async (url: string) => { // weight on the last 7 days and on only 2 days of the comparison week
+      if (!url.includes("/wellness")) return fakeFetch(url);
+      return new Response(JSON.stringify(wellnessDays.map((d, i) => ({ ...d, weight: i >= 33 || i === 0 || i === 1 ? 80 : null }))));
+    };
+    expectContract(content(await trendsTool(env, {}, sparse as any, NOW)), TRENDS_LOW_DATA);
+  });
+
+  it("get_weekly_summary planned sessions", async () => {
+    const withPlan = async (url: string) => url.includes("/events?")
+      ? new Response(JSON.stringify([{ id: 11, uid: "u1", external_id: "gman-2026W49-tue-ftp-test", category: "WORKOUT", type: "VirtualRide", name: "FTP test", start_date_local: "2026-12-01T00:00:00", tags: ["g-man"] }]))
+      : fakeFetch(url);
+    expectContract(content(await weeklyTool(env, {}, withPlan as any, NOW)), WEEKLY_PLANNED_SESSIONS);
   });
 
   it("get_power_curve", async () => {

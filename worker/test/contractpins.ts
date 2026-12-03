@@ -22,6 +22,9 @@ export const PINNED: Record<string, string[]> = {
     "readiness.restingHR: object", "readiness.restingHR.mean: number", "readiness.restingHR.today: number", "readiness.restingHR.status: string",
     "readiness.sleep: object", "readiness.sleep.status: string", "readiness.sleep.last_night_hours: number", "readiness.sleep.recorded_last_night: boolean",
     "readiness.form: object", "readiness.form.value: number", "readiness.form.zone: string", "readiness.form.mode: string",
+    "readiness.form.percent: number", "readiness.hrv.low: number", "readiness.hrv.high: number",
+    "readiness.hrv.last_known.value: number", "readiness.hrv.last_known.date: string", "readiness.restingHR.last_known.value: number", "readiness.restingHR.last_known.date: string",
+    "readiness.sleep.last_known.hours: number", "readiness.sleep.last_known.date: string",
     "readiness.form.bands: array", "readiness.form.bands[].zone: string", // from / to are left out at the open ends, and pins cannot be optional, so they are not pinned
     "readiness.flags_total: number", "readiness.thresholds: object", "readiness.thresholds.rhr_up_bpm: number", "readiness.thresholds.rhr_up_days: number",
     "readiness.thresholds.short_sleep_hours: number", "readiness.thresholds.form_high_risk_below: number",
@@ -55,7 +58,7 @@ export const PINNED: Record<string, string[]> = {
     "metrics.weight.rolling7: array", "metrics.weight.change28d_basis: object", "metrics.weight.change28d_basis.now_n: number",
     "metrics.form.zone: string", "metrics.form_pct.zone: string",
     "metrics.eftp.series: array", "metrics.eftp.current: number", "metrics.eftp.source: string",
-    "metrics.weight.series[].date: string",
+    "metrics.weight.series[].date: string", "metrics.weight.rolling7[].date: string", "metrics.weight.change28d_basis.then_n: number",
   ],
 
   get_weekly_summary: [
@@ -63,7 +66,7 @@ export const PINNED: Record<string, string[]> = {
     "this_week.sessions: number", "this_week.target: number", "this_week.remaining: number",
     "weeks[].week_start: string", "weeks[].in_progress: boolean", "weeks[].sessions: number", "weeks[].target: number", "weeks[].hit: boolean",
     "weeks[].strength_sessions: number", "weeks[].total_load: number",
-    "planned: object", "planned.week: string", "planned.anchors_planned: number", "planned.anchors_done: number", "anchors_planned: number", "anchors_done: number", // added by #56
+    "planned: object", "planned.week: string", "planned.bonus_planned: number", "planned.bonus_done: number", "planned.anchors_planned: number", "planned.anchors_done: number", "anchors_planned: number", "anchors_done: number", // added by #56
     ...["ride", "run", "strength"].flatMap((s) => ["hours", "distance_km", "load"].map((f) => `weeks[].by_sport.${s}.${f}: number`)),
   ],
   // Only on a week that has a session (checked on the week of the fixture ride, not on every week).
@@ -109,7 +112,7 @@ export const PINNED: Record<string, string[]> = {
     "as_of: string", "window_days: number", "min_minutes: number", "current_window.from: string", "current_window.to: string",
     "previous_window.from: string", "previous_window.to: string", "buckets: array",
     "buckets[].watts: number", "buckets[].current.bpm: number", "buckets[].current.minutes: number",
-    "buckets[].previous.bpm: number", "buckets[].change_bpm: number", "buckets[].direction: string",
+    "buckets[].previous.bpm: number", "buckets[].previous.minutes: number", "buckets[].change_bpm: number", "buckets[].direction: string",
   ],
 
   get_activity: [ // detail "summary" (the default)
@@ -153,3 +156,17 @@ export const PINNED: Record<string, string[]> = {
     "source: string",
   ],
 };
+
+// Fields that only appear in a situation the main fixture does not have. contract.test.ts runs each list on a second small fixture.
+// Sport settings with a combined Ride / VirtualRide record (get_snapshot).
+export const SNAPSHOT_RIDE_SETTINGS = [
+  ...["Ride", "VirtualRide"].flatMap((s) => [`settings.sports.${s}.ftp: number`, `settings.sports.${s}.indoor_ftp: number`, `settings.sports.${s}.lthr: number`, `settings.sports.${s}.updated: string`]),
+];
+// Points of a metric that have a value (the 90-day series starts with days that have none, so only the points with values are checked).
+export const TRENDS_VALUES = ["metrics.weight.series[].value: number", "metrics.weight.rolling7[].value: number"];
+// A noisy metric with fewer than 3 values on one side of its 28-day change.
+export const TRENDS_LOW_DATA = ["metrics.weight.low_data: boolean"];
+// This week's planned sessions (calendar events written by the connector for the current week).
+export const WEEKLY_PLANNED_SESSIONS = [
+  "planned.sessions: array", "planned.sessions[].date: string", "planned.sessions[].kind: string", "planned.sessions[].name: string", "planned.sessions[].type: string", "planned.sessions[].done: boolean",
+];

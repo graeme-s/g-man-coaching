@@ -6,34 +6,25 @@ import { describe, expect, it } from "vitest";
 import indexHtml from "../../dashboard/index.html?raw";
 // @ts-ignore: vite's ?raw import gives the file text
 import datasetsText from "../../dashboard/datasets.json?raw";
-import { PINNED, SNAPSHOT_NEXT_RACE } from "./contractpins";
+import { PINNED, SNAPSHOT_NEXT_RACE, SNAPSHOT_RIDE_SETTINGS, TRENDS_LOW_DATA, TRENDS_VALUES, WEEKLY_PLANNED_SESSIONS } from "./contractpins";
 
 type Loader = (input: { answer: unknown }) => unknown;
+
+// Pins that contract.test.ts checks on a second fixture; they count as pinned here too.
+const EXTRA_PINS: Record<string, string[]> = {
+  get_snapshot: [...SNAPSHOT_NEXT_RACE, ...SNAPSHOT_RIDE_SETTINGS],
+  get_trends: [...TRENDS_VALUES, ...TRENDS_LOW_DATA],
+  get_weekly_summary: WEEKLY_PLANNED_SESSIONS,
+};
 
 // Fields the dashboard reads that are deliberately not pinned. Each needs a reason.
 const ALLOWED: Record<string, string[]> = {
   get_snapshot: [
-    // The loader stores form bands as JSON without reading into them (from/to are left out at open ends, so they are not pinned).
-    // Older-Worker fallbacks and optional values (absent when intervals.icu has no data for them).
-    "readiness.form.percent", "readiness.hrv.low", "readiness.hrv.high", "readiness.hrv.date",
-    "readiness.hrv.last_known.value", "readiness.hrv.last_known.date", "readiness.restingHR.last_known.value", "readiness.restingHR.last_known.date",
-    "readiness.sleep.last_known.hours", "readiness.sleep.last_known.date",
-    "settings.sports.Ride", "settings.sports.Ride.ftp", "settings.sports.Ride.lthr", "settings.sports.Ride.updated",
-    "settings.sports.VirtualRide.indoor_ftp",
-    "calendar_unavailable", // only present when the calendar could not be read
+    "readiness.hrv.date", // the dashboard reads it but the Worker never sends it (always empty): nothing to pin
+    "calendar_unavailable", // an error signal: only present when the calendar could not be read
   ],
-  list_activities: [],
-  get_trends: [
-    "metrics.*.series[].value", "metrics.*.rolling7[].date", "metrics.*.rolling7[].value", // series items are only pinned for weight; values may be null
-    "metrics.*.change28d_basis.then_n", "metrics.*.low_data", // present only where there is a basis / too little data
-  ],
-  get_weekly_summary: [
-    "planned_unavailable", "planned.bonus_planned", "planned.bonus_done", // optional: only when the plan was read / the Worker is new enough
-    "planned.sessions", "planned.sessions[]", "planned.sessions[].date", "planned.sessions[].kind", "planned.sessions[].name",
-    "planned.sessions[].type", "planned.sessions[].done",
-  ],
-  get_aerobic_efficiency: ["buckets[].previous.minutes", "aerobic_efficiency_unavailable"], // previous may be empty; flag only on failure
-  get_power_curve: [],
+  get_weekly_summary: ["planned_unavailable"], // an error signal: only present when the planned sessions could not be read
+  get_aerobic_efficiency: ["aerobic_efficiency_unavailable"], // an error signal: only present when the aerobic data could not be read
 };
 
 // Every field read, as a path (a.b, a[].b, metrics.* for "any key of a map").
@@ -79,7 +70,7 @@ function loadersOf(html: string): Map<string, Loader> {
 
 const datasets: Record<string, { source: { tool: string } }> = JSON.parse(datasetsText);
 const loaders = loadersOf(indexHtml);
-const pinsFor = (tool: string) => [...(PINNED[tool] ?? []), ...(tool === "get_snapshot" ? SNAPSHOT_NEXT_RACE : [])].map((l) => l.split(": ")[0]);
+const pinsFor = (tool: string) => [...(PINNED[tool] ?? []), ...(EXTRA_PINS[tool] ?? [])].map((l) => l.split(": ")[0]);
 
 describe("dashboard loaders read only pinned fields", () => {
   it("every dataset in datasets.json has a loader and the other way round", () => {
