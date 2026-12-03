@@ -20,29 +20,9 @@ intervals.icu  ->  Cloudflare Worker "g-man-coaching"  ->  MCP connector "G Man 
 
 ## What Claude can ask for (the tools)
 
-- `get_snapshot`: today's fitness, wellness, readiness for hard sessions, and the last 14 days of activities.
-- `get_activity`: one activity in detail (or the latest).
-- `get_activity_window`: stats for part of one ride, by time or distance.
-- `list_activities`: activities over the last few days, optionally of one type.
-- `get_trends`: which way weight, HRV, resting heart rate, sleep, fitness and other measures are heading.
-- `get_weekly_summary`: sessions, hours, load and time in zone for each week.
-- `get_power_curve`: best power for chosen durations over chosen periods.
-- `get_hr_curve`: best sustained heart rate for chosen durations over chosen periods.
-- `find_similar_efforts`: every activity with an interval of a given length and intensity, to compare like-for-like efforts over time.
-- `get_run_pace`: best 1 km, 5 km and 10 km run times, parkrun progress and threshold pace.
-- `get_aerobic_efficiency`: whether heart rate at the same power is falling (fitter) or rising.
-- `get_calendar`: races, illness, injury, holidays and notes from the intervals.icu calendar.
+The connector offers read tools (fitness, wellness, activities, trends, power and heart-rate curves, calendar) and write tools (thresholds, calendar, notes, planned sessions, wellness notes). The full list, with what each tool takes and returns, is in [docs/tools.md](docs/tools.md), which is generated from the code.
 
-Those 12 tools only read data. Nine more tools can change data in intervals.icu, each in a switchable group:
-
-- `thresholds`: `update_threshold_settings` (FTP, indoor FTP, LTHR, max HR).
-- `calendar`: `add_calendar_event`.
-- `notes`: `add_activity_note`, `set_activity_feedback`.
-- `plan`: `write_week_plan`, `update_planned_session`, `remove_planned_session`.
-- `wellness`: `set_wellness_notes`.
-- `undo_last_write`: puts back the most recent write it can undo, skipping notes (available while at least one group is on).
-
-**Write tools are ON for: thresholds, calendar, notes, plan, wellness** (set by `WRITE_GROUPS` in `worker/wrangler.toml`). Every write tool defaults to a dry run that changes nothing until the owner confirms.
+**Write tools are ON for: thresholds, calendar, notes, plan, wellness** (set by `WRITE_GROUPS` in `worker/wrangler.toml`). Every write tool dry-runs by default, and `undo_last_write` can reverse writes (except notes).
 
 ## Where secrets live
 
@@ -63,6 +43,8 @@ The `main` branch is production, so nothing is committed to it directly.
 
 ## More detail
 
+- [docs/tools.md](docs/tools.md): every tool the connector offers (generated from the code).
 - [worker/README.md](worker/README.md): how the Worker works, sign-in set-up, deployment and local development.
 - [docs/claude-connector.md](docs/claude-connector.md): adding the connector to Claude and fixing problems.
 - [docs/coach-spec.md](docs/coach-spec.md): what the coach needs from the data.
+- [docs/archive/](docs/archive/): delivered planning documents, kept for reference.

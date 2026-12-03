@@ -7,8 +7,7 @@
 //   mood                        1 GREAT   2 GOOD    3 OK      4 GRUMPY
 //   motivation                  1 EXTREME 2 HIGH    3 AVG     4 LOW
 //   injury                      1 NONE    2 NIGGLE  3 POOR    4 INJURED
-// The words are the screen's own words, so Claude uses exactly what the athlete sees. (The earlier guess, 1 to 5 with a
-// higher number = more, would have stored mood and motivation back to front.)
+// The words are the screen's own words, so Claude uses exactly what the athlete sees.
 // This file is the only thing that has to change if Intervals ever changes its scale; the guard and the tool follow it.
 
 export const SUBJECTIVE_FIELDS = ["soreness", "fatigue", "stress", "mood", "motivation", "injury"] as const;

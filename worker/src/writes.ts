@@ -12,8 +12,8 @@
 //   5. QUERY ALLOWLIST: only the query parameters listed for that endpoint.
 // Only then is the request sent, with the same API-key login as the reads.
 //
-// To add a write in a later release: add ONE entry to ALLOWED_WRITES (with its own field list) and a tool
-// that calls guardedWrite(). Nothing else opens up. Entries for later groups are NOT added in this release.
+// To add a write: add ONE entry to ALLOWED_WRITES (with its own field list) and a tool
+// that calls guardedWrite(). Nothing else opens up.
 import { BASE, IntervalsError, WRITE_TIMEOUT_MS, authHeaders, errorFromResponse, timedFetch, type FetchFn, type IntervalsEnv } from "./intervals";
 import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, isGmanOwned } from "./calendar";
 import { MAX_SESSIONS, parsePlanKey } from "./planweek";
@@ -21,7 +21,7 @@ import { descriptionProblem } from "./workoutsteps";
 import { SCALE_MAX, SCALE_MIN, SUBJECTIVE_FIELDS } from "./wellnessscale";
 
 // ---------------------------------------------------------------------------------------------
-// GROUPS (per-group switches). WRITE_GROUPS in wrangler.toml is a comma list of these. It ships EMPTY.
+// GROUPS (per-group switches). WRITE_GROUPS in wrangler.toml is a comma list of these. Production enables all five (see wrangler.toml).
 // ---------------------------------------------------------------------------------------------
 export const WRITE_GROUP_NAMES = ["thresholds", "calendar", "notes", "plan", "wellness"] as const;
 export type WriteGroup = (typeof WRITE_GROUP_NAMES)[number];
@@ -92,9 +92,8 @@ function banReason(method: Method, path: string, body?: Record<string, unknown> 
 
 // ---------------------------------------------------------------------------------------------
 // 2. THE ALLOWLIST. Each entry = one method + endpoint shape, its group, its allowed body fields and query.
-//    THIS RELEASE: ONLY the single-sport sport-settings PUT (group "thresholds").
-//    LATER RELEASES add (each with its own field list): events (calendar/plan), activity PUT (notes),
-//    activity messages (notes), wellness PUT (wellness). They are deliberately NOT here yet.
+//    Nothing else may be written: only the endpoints listed here (sport-settings PUT, events, activity PUT and
+//    messages, wellness PUT), each with its own field list.
 // ---------------------------------------------------------------------------------------------
 export interface AllowedWrite {
   name: string;
@@ -173,9 +172,7 @@ export const THRESHOLD_SPORTS = ["Ride", "VirtualRide", "Run"] as const;
 
 // ---------------------------------------------------------------------------------------------
 // ACTIVITY NOTES AND FEEDBACK (issue #63, group "notes"). Activity ids are letters and digits (e.g. "i12345678").
-// SCALES ARE UNCONFIRMED (to be read back from real data before the group is switched on): RPE is assumed 1 to 10,
-// feel 1 to 5 (the Intervals.icu screen), and which end of feel is "good" is NOT known. `null` is allowed only so undo
-// can put back "not set".
+// RPE is 1 to 10 and feel 1 to 5 (see the CONFIRMED note below). `null` is allowed only so undo can put back "not set".
 // ---------------------------------------------------------------------------------------------
 export const ACTIVITY_FEEDBACK_FIELDS = ["icu_rpe", "feel", "tags"] as const;
 export const RPE_RANGE = { min: 1, max: 10 } as const;
@@ -252,7 +249,7 @@ const planBulkCheck = (body: Record<string, unknown>, query: Record<string, stri
 // ---------------------------------------------------------------------------------------------
 // SUBJECTIVE WELLNESS (issue #64, group "wellness"). Only the six subjective fields and the comments text may be sent;
 // every device field (weight, restingHR, hrv, sleep*, steps, spO2, respiration...) is refused, twice: by the ban list above
-// and by this entry's field list. The numbers must be whole and inside the (UNCONFIRMED) scale in wellnessscale.ts.
+// and by this entry's field list. The numbers must be whole and inside the scale in wellnessscale.ts.
 // `null` is accepted only so undo can put back "not set". The date window (today, up to 7 days back) needs the clock,
 // so the tool checks that; here the path must be a real calendar date.
 // ---------------------------------------------------------------------------------------------

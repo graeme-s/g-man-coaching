@@ -4,7 +4,7 @@
 // 14-day fetch. A sport with no activity in that window is listed in `missing_sports` (settings come from
 // recent activities, so they can lag a change made today until the next activity of that sport).
 //
-// Issue #45 (release R1): the PRIMARY source is now the athlete's real sport settings,
+// The PRIMARY source is the athlete's real sport settings,
 // GET /api/v1/athlete/{id}/sport-settings (one extra read, no KV).
 // That is what intervals.icu itself uses, so it shows today's FTP / indoor FTP / LTHR even before the next ride.
 // The activity-derived settings above are kept as the FALLBACK (and still supply resting HR, weight and
@@ -40,8 +40,8 @@ export const SETTINGS_FIELDS = {
 export const SETTINGS_ACTIVITY_FIELDS: readonly string[] = [...Object.values(SETTINGS_FIELDS), "id", "type", "start_date_local", "start_date"];
 
 // ---------------------------------------------------------------------------------------------
-// SPORT-SETTINGS FIELDS (issue #45). Names are from the SportSettings schema in docs/intervals-openapi.json.
-// "SCHEMA" = named in the OpenAPI spec; NOT yet seen in a live response (the owner checks after release).
+// SPORT-SETTINGS FIELDS. Names are from the SportSettings schema in docs/intervals-openapi.json.
+// "SCHEMA" = named in the OpenAPI spec (CONFIRMED names); NOT yet seen in a live response, so the units and readings marked ASSUMPTION are kept.
 // ---------------------------------------------------------------------------------------------
 export const SPORT_SETTINGS_FIELDS = {
   types: "types", // SCHEMA, array of sport names this entry covers, e.g. ["Ride","VirtualRide"]. Used to match a sport.
@@ -51,15 +51,16 @@ export const SPORT_SETTINGS_FIELDS = {
   pMax: "p_max", // SCHEMA, watts
   lthr: "lthr", // SCHEMA, bpm
   maxHr: "max_hr", // SCHEMA, bpm
-  // ASSUMPTION: same reading as the activity fields: power zones are % of FTP upper bounds (last one 999 = no limit);
+  // Same reading as the activity fields (CONFIRMED live 1 Dec 2026 for icu_power_zones / icu_hr_zones; CONFIRMED live 3 Dec 2026 that
+  // sport-settings power zones end open-ended, consistent with upper bounds and a 999 cap): power zones are % of FTP upper bounds (last one 999 = no limit);
   // hr zones are bpm upper bounds. The OpenAPI spec only says "array of integers".
   powerZones: "power_zones",
   powerZoneNames: "power_zone_names", // SCHEMA, array of text
   hrZones: "hr_zones",
   hrZoneNames: "hr_zone_names", // SCHEMA, array of text
-  sweetSpotMin: "sweet_spot_min", // SCHEMA, ASSUMPTION: % of FTP
-  sweetSpotMax: "sweet_spot_max", // SCHEMA, ASSUMPTION: % of FTP
-  thresholdPace: "threshold_pace", // SCHEMA, number. ASSUMPTION: metres per second (the spec gives no unit; `pace_units` names the display unit)
+  sweetSpotMin: "sweet_spot_min", // SCHEMA, CONFIRMED live 3 Dec 2026: % of FTP (84)
+  sweetSpotMax: "sweet_spot_max", // SCHEMA, CONFIRMED live 3 Dec 2026: % of FTP (97)
+  thresholdPace: "threshold_pace", // SCHEMA, number. KEPT ASSUMPTION (cannot be checked: no Run threshold_pace is set): metres per second (the spec gives no unit; `pace_units` names the display unit)
   paceUnits: "pace_units", // SCHEMA, text
   updated: "updated", // SCHEMA, timestamp of the last edit (shown in local time)
 } as const;

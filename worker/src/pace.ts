@@ -35,25 +35,27 @@ const MAX_SECS_PER_KM = 1200;
 // ENDPOINTS AND FIELDS USED. From docs/intervals-openapi.json; none seen in a real response yet.
 //
 // A) listAthletePaceCurves  GET pace-curves  (ext empty = JSON), query `type=Run`, `curves` ("42d,365d"; "42d" = past 42
-//    days is CONFIRMED in the spec text for power-curves, "ending today" is an ASSUMPTION; if it gets a 4xx the date-range
-//    form "r.<from>.<to>" is tried).
+//    days is CONFIRMED in the spec text, which uses the same curve syntax as power-curves; CONFIRMED live 3 Dec 2026 that
+//    power-curves accepts `curves=42d,90d` (HTTP 200). If a pace-curves call gets a 4xx the date-range form "r.<from>.<to>" is tried).
 //    Answer DataCurveSetPaceCurve { list: [DataCurve], activities: { <id>: Activity } }, one list entry per curve in request
-//    order (ASSUMPTION, same as power-curves). Each curve has distance[] (metres, CONFIRMED name, float), values[]
+//    order (CONFIRMED live 3 Dec 2026: 42d and 365d give different, consistent bests, longer >= shorter). Each curve has distance[] (metres, CONFIRMED name, float), values[]
 //    (CONFIRMED name, int32) and activity_id[] (CONFIRMED name), lined up by index.
-//    UNCONFIRMED: the spec does not say what `values` MEANS for a pace curve. We ASSUME it is the best TIME in SECONDS for
-//    distance[i] (pace = time / distance). Guard: if that gives a pace outside 1:40 to 20:00 per km the point is dropped,
+//    The spec does not say what `values` MEANS for a pace curve (int32 only). CONFIRMED live 3 Dec 2026: it is the best TIME in SECONDS for
+//    distance[i] (31 Oct 2026 parkrun: 1652 s moving over 5003 m, 5 km best reported 1648 s) (pace = time / distance). Guard: if that gives a pace outside 1:40 to 20:00 per km the point is dropped,
 //    so a wrong guess (e.g. values really being speed) shows as "no data" and not as a wrong time.
-//    Date of a best: activities[<id>].start_date_local, first 10 characters (ASSUMPTION that `activities` is filled in).
+//    Date of a best: activities[<id>].start_date_local, first 10 characters (CONFIRMED live 3 Dec 2026: `activities` is filled in,
+//    each best carries a matching date and activity id).
 //
 // B) activity-pace-curves  GET activity-pace-curves  query oldest, newest (both REQUIRED in the spec), type=Run, distances=5000.
-//    The spec gives NO response schema ("OK" only). ASSUMPTION, by analogy with ActivityPowerCurvePayload:
+//    The spec gives NO response schema ("OK" only). Shape CONFIRMED live 3 Dec 2026 (per-run 5 km bests with dates and ids; 8 runs in 365 days), as read by this parser; it follows ActivityPowerCurvePayload:
 //    { distances: [5000], curves: [ { id, start_date_local, secs: [<best time in seconds per distance>] } ] }.
 //    To be forgiving we accept the distance list under `distances` or `distance` and the times under `secs`, `values` or `times`;
-//    with no distance list at all and one distance requested, index 0 is used. Time in seconds, same unit ASSUMPTION and guard as A.
+//    with no distance list at all and one distance requested, index 0 is used. Time in seconds (CONFIRMED, as A), same guard as A.
 //
 // C) Run sport settings, via getSportSettings (settings.ts, shared with get_snapshot): `threshold_pace` (number,
 //    SCHEMA says only "float") and `pace_units` (SCHEMA enum: SECS_100M, SECS_100Y, MINS_KM, MINS_MILE, SECS_500M, SECS_400M,
-//    SECS_250M, NONE). ASSUMPTION (the same as get_snapshot): threshold_pace is METRES PER SECOND whatever pace_units says;
+//    SECS_250M, NONE). Field names CONFIRMED by the spec. KEPT as an assumption, cannot be checked (the athlete has no Run threshold_pace set; the spec gives no unit):
+//    threshold_pace is METRES PER SECOND whatever pace_units says;
 //    pace_units is only the unit intervals.icu DISPLAYS. We convert m/s to min/km (1000 / v seconds per km). If the number is
 //    not a plausible running speed (0.5 to 12 m/s) we do not guess: we return it raw, unformatted.
 // ---------------------------------------------------------------------------------------------

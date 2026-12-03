@@ -21,15 +21,16 @@ export const MIN_MINUTES = 10; // a bucket with less data than this is ignored
 
 // ---------------------------------------------------------------------------------------------
 // ENDPOINT AND FIELDS USED.
-// CONFIRMED from the OpenAPI spec (docs/intervals-openapi.json, getPowerHRCurve, schema PowerHRCurve); NOT yet seen
-// in a real response, so the ASSUMPTIONS below are what to check first if a bucket comes back empty.
+// CONFIRMED from the OpenAPI spec (docs/intervals-openapi.json, getPowerHRCurve, schema PowerHRCurve: names, `start`, `end` inclusive, `type`);
+// NOT yet seen in a real response, so the kept ASSUMPTIONS below are what to check first if a bucket comes back empty.
 //   GET /athlete/{id}/power-hr-curve?start=<local date>&end=<local date, inclusive>&type=VirtualRide
 //   Answer: { minWatts, maxWatts, bucketSize, bpm[], cadence[], minutes[], lthr, max_hr, ftp }
-//   ASSUMPTION: bpm[i] and minutes[i] describe the power bucket that STARTS at minWatts + i * bucketSize
+//   (Live 3 Dec 2026: bpm rises with watts, 175 W 136 bpm, 200 W 150 bpm; `minutes` are whole numbers.)
+//   KEPT ASSUMPTION (the spec does not say): bpm[i] and minutes[i] describe the power bucket that STARTS at minWatts + i * bucketSize
 //               (so with minWatts 0 and bucketSize 25, index 6 = 150 to 174 W). The bucket used for a target of
 //               175 W is the one that contains 175 W: index floor((175 - minWatts) / bucketSize).
-//   ASSUMPTION: `minutes` is whole minutes spent in that bucket; an empty bucket has bpm 0 or null or minutes 0.
-//   ASSUMPTION: the "flat" band (FLAT_BPM, 2 bpm) is ours, not agreed with the coach.
+//   KEPT ASSUMPTION (spec: integer array, no meaning given): `minutes` is whole minutes spent in that bucket; an empty bucket has bpm 0 or null or minutes 0.
+//   Not an API question: the "flat" band (FLAT_BPM, 2 bpm) is our own choice, not agreed with the coach.
 // ---------------------------------------------------------------------------------------------
 export const CURVE = {
   path: "power-hr-curve",
@@ -40,7 +41,7 @@ export const CURVE = {
   minutes: "minutes",
 } as const;
 
-// A change of this many bpm or less (either way) is "flat". ASSUMPTION (not agreed with the coach): 2 bpm.
+// A change of this many bpm or less (either way) is "flat". Our own choice (not agreed with the coach): 2 bpm.
 export const FLAT_BPM = 2;
 
 export type Direction = "down" | "up" | "flat";

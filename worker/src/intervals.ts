@@ -1,4 +1,4 @@
-// Small client for the intervals.icu API. Reusable by the page endpoints and later by MCP tools.
+// Small client for the intervals.icu API. Used by the MCP tools.
 
 export interface IntervalsEnv {
   INTERVALS_API_KEY: string;
@@ -10,8 +10,7 @@ export interface IntervalsEnv {
 }
 
 // HRV field names in wellness records, in priority order. Used by BOTH the snapshot and trends,
-// so the page and Claude's trends always show the same HRV. (Issue #14: field names not yet
-// confirmed against real data; change the order or names here if the HRV tile is empty.)
+// so the snapshot and trends always report the same HRV. Change the order or names here if HRV comes back empty.
 export const HRV_FIELDS = ["hrv", "hrv4TrainingHRV", "hrvSDNN"] as const;
 
 // Thrown when intervals.icu answers with an error status (401, 500...). Carries the status code and, when intervals.icu
@@ -112,7 +111,7 @@ export function authHeaders(env: IntervalsEnv): Record<string, string> {
 }
 
 // GET a path under /athlete/<id>/ and return the parsed JSON.
-// A non-OK HTTP status throws an IntervalsError (the val used to ignore it and return blank data).
+// A non-OK HTTP status throws an IntervalsError.
 export async function intervalsGet(
   env: IntervalsEnv,
   path: string,
@@ -177,7 +176,7 @@ export function weekStartOf(date: string): string {
 
 // Wellness record for one day.
 // If there is no record yet for that day (e.g. early morning), intervals.icu may answer 404:
-// treat that as an empty day, not an error, so the page still loads.
+// treat that as an empty day, not an error, so the snapshot still works.
 export async function getWellnessDay(env: IntervalsEnv, date: string, f?: FetchFn): Promise<any> {
   try {
     return await intervalsGet(env, `wellness/${date}`, f);

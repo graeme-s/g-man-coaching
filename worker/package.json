@@ -8,6 +8,7 @@
     "deploy": "wrangler deploy",
     "test": "vitest run",
     "bench": "BENCH=1 vitest run --reporter=verbose",
+    "docs:tools": "vitest run test/toolsdoc.test.ts -u",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

@@ -12,7 +12,7 @@
 //   - comments is text (spec: string). We read the current text, append ONE new line `[Claude 2 Dec] <text>` (the date of
 //     writing in Europe/London, not the date of the record) and send the WHOLE merged text. Existing text is never replaced.
 //     Writing the identical line twice in a row is skipped.
-//   - UNCONFIRMED: that sending null clears a field. Used only by undo, for a field that was not set before.
+//   - KEPT UNCONFIRMED (the spec does not say; needs a live write): that sending null clears a field. Used only by undo, for a field that was not set before.
 //   - The wellness record also holds device data (weight, HRV, sleep, ...). We read it but keep only the subjective fields
 //     and comments in the undo log, and never send anything else.
 //   - Private: wellness comments are visible only to the athlete, unlike activity notes. Personal context belongs here.

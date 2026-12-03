@@ -19,7 +19,7 @@
 //                       change the text, length, indoor flag or sport): PUT /api/v1/athlete/{id}/events/{eventId}. A move changes the day
 //                       in the key: the PUT carries the new external_id and the answer is checked to have kept it.
 //   remove_planned_session (tier "tell")  Deletes ONE gman- session by `key`: DELETE /api/v1/athlete/{id}/events/{eventId} (never the range delete).
-//   All three need the group "plan" to be switched on. It ships OFF.
+//   All three need the group "plan" to be switched on. Enable it through WRITE_GROUPS.
 //   The undo log is written BEFORE the write, so it cannot hold the ids Intervals hands back. After a successful write the same log entry
 //   is updated with `result_ids` (the event id of every session written). Undo uses those ids (GET events/{eventId}); an entry without them
 //   is found again by external_id on the session's day.
@@ -35,26 +35,26 @@
 //   - Undo (undo_last_write) restores or deletes exactly what the last write changed, and refuses if it was changed again since.
 //
 // ASSUMPTIONS TABLE (names from the OpenAPI Event / EventEx schemas)
-//   - CONFIRMED (live, 2 Dec 2026, on a calendar NOTE; the plan group is not live yet): Intervals replaces a non-UUID uid with its own
+//   - CONFIRMED (live, 2 Dec 2026, on a calendar NOTE): Intervals replaces a non-UUID uid with its own
 //     UUID; external_id and tags are kept; a single-day event gets end_date_local = start + 1 day.
 //   - POST events/bulk takes a list of EventEx and returns a list of Event (in the same order, with numeric `id`). The query
 //     parameters `upsertOnUid` and `updatePlanApplied` are both REQUIRED by the spec; we send false and false.
 //   - Body fields we send: category, start_date_local, name, description, type, moving_time (seconds), indoor, external_id, tags. NEVER uid.
 //   - GET events/{eventId} returns one event; 404 means gone, any other error is an error (never read as "gone").
-//   - UNCONFIRMED: whether a PUT replaces the whole event or only the fields we send. A PUT sends the full allowed
+//   - KEPT UNCONFIRMED (the spec does not say; needs a live write to see): whether a PUT replaces the whole event or only the fields we send. A PUT sends the full allowed
 //     record every time (so external_id and the g-man tag can never be lost) and the answer is compared with the event before: any other
 //     field that moved comes back as `unexpected_changes`. The full before-record is kept in the undo log.
-//   - UNCONFIRMED: whether a PUT may change `external_id` (a move to another day changes the day in the key). If not, the answer shows an
+//   - KEPT UNCONFIRMED (the spec does not say; needs a live write): whether a PUT may change `external_id` (a move to another day changes the day in the key). If not, the answer shows an
 //     old key and `warnings` says so.
 //   - CONFIRMED live (2 Dec 2026): a description made of step lines (`- 10m 55%`, `- 30m 65%`, `- 5m 50%`) is parsed into a structured
 //     workout and reaches BOTH Zwift and Garmin when upload is switched on in Intervals > Connections. A plain-text description does NOT
 //     reach either. So a WORKOUT without steps is calendar-only (the result says so in `calendar_only`).
-//   - UNCONFIRMED (only `- Nm P%` is proven): the ramp `- 10m ramp 50-75%`, cadence `- 5m 65% 90rpm`, label `- Warmup 10m 55%`, seconds
+//   - KEPT UNCONFIRMED (only `- Nm P%` is proven; needs a live write of a test workout): the ramp `- 10m ramp 50-75%`, cadence `- 5m 65% 90rpm`, label `- Warmup 10m 55%`, seconds
 //     `- 90s 120%` (used for half minutes) and the `3x` repeat block. All are listed in workoutsteps.ts. If Intervals does not parse
 //     them, the read-back says `structured: false` and the summary warns.
 //   - READ-BACK: `structured` = the answer's `workout_doc` is present and has steps. `sessions_structured` lists it per session. A session
 //     sent with steps that comes back unstructured is warned about. `push_errors` is still reported.
-//   - UNCONFIRMED: whether a plain-text description on a WORKOUT is accepted without `push_errors`. The result lists push_errors
+//   - KEPT UNCONFIRMED (push_errors is a spec field of Event, but no live answer has shown its content): whether a plain-text description on a WORKOUT is accepted without `push_errors`. The result lists push_errors
 //     when the answer carries any.
 import { z } from "zod";
 import { type FetchFn, IntervalsError, intervalsGet, shiftDate } from "./intervals";
