@@ -22,6 +22,8 @@
 import { z } from "zod";
 import { IntervalsError, type FetchFn } from "./intervals";
 import { addCalendarEventTool, calendarEventInput, undoCalendarEvent } from "./calendarwrite";
+import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import type { ZodRawShape } from "zod";
 import {
   removePlannedInput, removePlannedSessionTool, undoPlan, updatePlannedInput, updatePlannedSessionTool, weekPlanInput, writeWeekPlanTool,
 } from "./planwrite";
@@ -31,9 +33,10 @@ import { writeOutput } from "./writeoutput";
 import { getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
   ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
-  asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, dropUndo, keepUnknownWrite, listUndo, markUndone, newUndoKey, provedNotWritten, putUndo, undoLogOf,
+  asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, listUndo, logThenWrite, markUndone, undoLogOf,
   type Tier, type UndoEntry, type WriteEnv, type WriteGroup, type WriteRequest,
 } from "./writes";
+import { finiteOrUndefined } from "./util";
 
 // The largest change accepted in one step, as a fraction of the current value (a bigger one is probably a typo).
 export const MAX_CHANGE = 0.15;
@@ -47,7 +50,6 @@ const REMINDER =
 // ---------------------------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------------------------
-const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 // Deep equality for JSON values.
 function same(a: unknown, b: unknown): boolean {
@@ -62,7 +64,7 @@ function same(a: unknown, b: unknown): boolean {
 // The four threshold fields of a record (only those present).
 const thresholdView = (rec: any, fields: readonly string[] = SPORT_SETTINGS_WRITE_FIELDS) => {
   const out: Record<string, number> = {};
-  for (const f of fields) { const v = num(rec?.[f]); if (v !== undefined) out[f] = v; }
+  for (const f of fields) { const v = finiteOrUndefined(rec?.[f]); if (v !== undefined) out[f] = v; }
   return out;
 };
 
@@ -94,27 +96,18 @@ async function writeSportSettings(
     body: p.sent,
   };
   const { path } = checkWrite(env, req); // all checks BEFORE touching the log
-  const key = newUndoKey(now);
   const entry: UndoEntry = {
     tool: p.tool, time: now.toISOString(), group: "thresholds",
     endpoint: { method: "PUT", path, query: req.query },
     previous: p.previous, new: p.sent, before_record: p.beforeRecord, undoable: p.undoable,
   };
-  await putUndo(env, key, entry);
-  try {
-    await guardedWrite(env, req, fetchFn);
-  } catch (err) {
-    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, `the ${p.sport} threshold settings update`, err);
-    await dropUndo(env, key);
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the update (${err.statusText}); nothing was changed`);
-    throw err;
-  }
+  await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the update", undefined, { unknownText: `the ${p.sport} threshold settings update` });
   // Re-read and compare. Zones may legitimately move when recalcHrZones is true.
   const afterRec = await readRecord(env, p.sport, fetchFn, p.beforeRecord?.id);
   const expectedMoves = new Set<string>([...Object.keys(p.sent), "updated", ...(recalc ? [SPORT_SETTINGS_FIELDS.hrZones] : [])]);
   const unexpected: { field: string; before?: unknown; after?: unknown }[] = [];
   if (!afterRec) {
-    return { afterRec: undefined, unexpected, verification_failed: true, key };
+    return { afterRec: undefined, unexpected, verification_failed: true };
   }
   for (const f of Object.keys(p.sent)) {
     if (afterRec[f] !== (p.sent as any)[f]) unexpected.push({ field: f, before: (p.sent as any)[f], after: afterRec[f] }); // sent value did not stick
@@ -124,7 +117,7 @@ async function writeSportSettings(
     if (expectedMoves.has(f)) continue;
     if (!same(p.beforeRecord?.[f], afterRec[f])) unexpected.push({ field: f, before: p.beforeRecord?.[f], after: afterRec[f] });
   }
-  return { afterRec, unexpected, verification_failed: false, key };
+  return { afterRec, unexpected, verification_failed: false };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -443,7 +436,13 @@ export const WRITE_TOOLS: WriteToolDef[] = [
 ];
 
 // The bit of McpServer we use (so tests can pass a fake).
-export interface ToolRegistrar { registerTool: (name: string, config: any, cb: (args: any) => any) => unknown }
+export interface ToolRegistrar {
+  registerTool(
+    name: string,
+    config: { description?: string; inputSchema?: ZodRawShape; outputSchema?: ZodRawShape; annotations?: ToolAnnotations; _meta?: Record<string, unknown> },
+    cb: (args: any) => CallToolResult | Promise<CallToolResult>,
+  ): unknown;
+}
 
 // Register the write tools whose group is switched on. With WRITE_GROUPS empty this registers NOTHING.
 export function registerWriteTools(server: ToolRegistrar, env: WriteEnv, fetchFn?: FetchFn): string[] {

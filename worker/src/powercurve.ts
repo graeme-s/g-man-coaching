@@ -18,7 +18,7 @@
 //         from step 1: a best set by an activity that is not a candidate (a duplicate, or a ride without power)
 //         is left out and counted in `excluded_efforts`, instead of being shown as if it were fine. A HealthFit copy has
 //         no power data, and neither does an outdoor ride, so in practice nothing is excluded.
-import { type FetchFn, type IntervalsEnv, getActivities, intervalsGet, shiftDate, todayFor, DEFAULT_TIMEZONE } from "./intervals";
+import { type FetchFn, type IntervalsEnv, getActivities, intervalsGet, shiftDate, todayFor, timezoneOf } from "./intervals";
 import { DUPLICATE_FIELDS, hasPower, splitDuplicates } from "./duplicates";
 import { activityDate } from "./weekly";
 
@@ -216,7 +216,7 @@ export async function getPowerCurve(
   const windows = cleanList(args.windows, DEFAULT_WINDOWS, 1, MAX_WINDOW_DAYS, MAX_WINDOWS);
   const durations = cleanList(args.durations, DEFAULT_DURATIONS, 1, MAX_DURATION_SECS, MAX_DURATIONS);
   const today = todayFor(env, now);
-  const timeZone = env.TIMEZONE || DEFAULT_TIMEZONE;
+  const timeZone = timezoneOf(env);
 
   // Request 1: all activities of the longest window (one extra day each side, as the weekly summary does).
   const longest = windows[windows.length - 1];

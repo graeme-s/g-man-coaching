@@ -22,7 +22,7 @@ export const STEPS_SWITCH_HOUR = 12;
 
 // Which steps figure is the headline right now: "yesterday" before the cut-off, "today" from it.
 export function stepsDisplay(now: Date, timeZone?: string): "today" | "yesterday" {
-  return localHour(now, timeZone || undefined) < STEPS_SWITCH_HOUR ? "yesterday" : "today";
+  return localHour(now, timeZone) < STEPS_SWITCH_HOUR ? "yesterday" : "today";
 }
 
 // Today (athlete's timezone) and the date 14 days before, as YYYY-MM-DD.
@@ -284,10 +284,4 @@ export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), f
   // wellnessDays already includes today's record (same range), so it is the whole wellness input.
   const sync = syncFreshness(rawActivities, wellnessDays);
   return { snapshot, rawActivities, sync, wellnessToday: w, wellnessDays, wellnessRecords: records };
-}
-
-// The basic snapshot: today's wellness, latest fitness numbers, and the last 14 days of activities
-// (recentActivities is sorted newest first).
-export async function getSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
-  return (await buildSnapshot(env, now, fetchFn)).snapshot;
 }

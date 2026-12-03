@@ -1,5 +1,7 @@
 // Form (TSB) bands. Form = CTL - ATL. Bands can be read as an absolute number or as a percentage of CTL.
 // Percent is the default; switch with the FORM_BAND_MODE var in wrangler.toml ("percent" | "absolute").
+import { round2 } from "./util";
+
 
 export type FormMode = "percent" | "absolute";
 export type FormZone = "transition" | "fresh" | "grey" | "optimal" | "high_risk";
@@ -17,7 +19,6 @@ export const FORM_EDGES = { transition: 20, fresh: 5, grey: -10, optimal: -30 } 
 export const parseFormMode = (v: unknown): FormMode =>
   typeof v === "string" && v.trim().toLowerCase() === "absolute" ? "absolute" : DEFAULT_FORM_MODE;
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 // (CTL - ATL) / CTL * 100; null if either is missing or CTL <= 0.
 export function formPercent(ctl: number | null | undefined, atl: number | null | undefined): number | null {

@@ -21,6 +21,7 @@
 //   name, description, type       - free text; `type` is the sport for races (e.g. Ride).
 //   tags                          - list of strings. The Worker adds the tag "g-man" to what it writes.
 import { type FetchFn, type IntervalsEnv, intervalsGet, shiftDate, todayFor } from "./intervals";
+import { clampDays } from "./util";
 
 // The only categories this feature asks for or shows. WORKOUT and PLAN are deliberately NOT here.
 export const CALENDAR_CATEGORIES = ["RACE_A", "RACE_B", "RACE_C", "SICK", "INJURED", "HOLIDAY", "NOTE"] as const;
@@ -114,8 +115,6 @@ async function fetchEvents(
     .sort((a, b) => a.start_date_local.localeCompare(b.start_date_local));
 }
 
-const clampDays = (v: number | undefined, fallback: number, max: number) =>
-  Math.min(Math.max(Math.floor(Number.isFinite(v as number) ? (v as number) : fallback), 0), max);
 
 // The get_calendar tool. Never throws: on failure it returns { calendar_unavailable: true } (no events key,
 // so "could not read" is never mistaken for "nothing there").
@@ -125,8 +124,8 @@ export async function getCalendar(
   now: Date = new Date(),
   fetchFn?: FetchFn,
 ) {
-  const days_back = clampDays(args.days_back, DEFAULT_DAYS_BACK, MAX_DAYS_BACK);
-  const days_ahead = clampDays(args.days_ahead, DEFAULT_DAYS_AHEAD, MAX_DAYS_AHEAD);
+  const days_back = clampDays(args.days_back, DEFAULT_DAYS_BACK, 0, MAX_DAYS_BACK);
+  const days_ahead = clampDays(args.days_ahead, DEFAULT_DAYS_AHEAD, 0, MAX_DAYS_AHEAD);
   const today = todayFor(env, now);
   const from = shiftDate(today, -days_back);
   const to = shiftDate(today, days_ahead);

@@ -14,6 +14,7 @@ import { sortNewestFirst } from "./snapshot";
 import { splitDuplicates } from "./duplicates";
 import { intervalsGet, type FetchFn, type IntervalsEnv } from "./intervals";
 import { toLocalTimestamp } from "./time";
+import { finiteOrUndefined, round1 } from "./util";
 
 // Sport types we report. Others (e.g. WeightTraining) are ignored.
 export const SETTINGS_SPORTS = ["VirtualRide", "Ride", "Run"] as const;
@@ -66,13 +67,11 @@ export const SPORT_SETTINGS_FIELDS = {
 // Numbers at or above this in the last power zone mean "open ended" (intervals.icu uses 999).
 const OPEN_ENDED = 900;
 
-const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-const round1 = (n: number) => Math.round(n * 10) / 10;
 
 // Upper bounds [129, 146, 160] -> [{zone:1, from:0, to:129}, {zone:2, from:129, to:146}, ...].
 // Returns undefined unless it is a non-empty list of numbers.
 function toZones(bounds: unknown) {
-  if (!Array.isArray(bounds) || bounds.length === 0 || !bounds.every((b) => num(b) !== undefined)) return undefined;
+  if (!Array.isArray(bounds) || bounds.length === 0 || !bounds.every((b) => finiteOrUndefined(b) !== undefined)) return undefined;
   let from = 0;
   return (bounds as number[]).map((to, i) => {
     const zone = { zone: i + 1, from, to: to >= OPEN_ENDED ? undefined : to };
@@ -98,13 +97,13 @@ function toPowerZones(bounds: unknown, ftp: number | undefined) {
 // Settings of one activity (fields that are missing are simply left undefined).
 function settingsOf(a: any) {
   const f = SETTINGS_FIELDS;
-  const ftp = num(a[f.ftp]);
+  const ftp = finiteOrUndefined(a[f.ftp]);
   return {
     ftp,
-    lthr: num(a[f.lthr]),
-    max_hr: num(a[f.maxHr]),
-    resting_hr: num(a[f.restingHr]),
-    weight: num(a[f.weight]),
+    lthr: finiteOrUndefined(a[f.lthr]),
+    max_hr: finiteOrUndefined(a[f.maxHr]),
+    resting_hr: finiteOrUndefined(a[f.restingHr]),
+    weight: finiteOrUndefined(a[f.weight]),
     hr_zones: toZones(a[f.hrZones]),
     power_zones: toPowerZones(a[f.powerZones], ftp),
     source_activity: { id: a.id, date: a.start_date_local?.split("T")[0] },
@@ -128,7 +127,7 @@ export function settingsFromActivities(activities: any[]) {
   // Top-level weight: icu_weight of the most recent of those source activities that has one.
   const sources = SETTINGS_SPORTS.filter((s) => bySport[s]).map((s) => kept.find((a) => a.type === s)!);
   for (const a of sortNewestFirst(sources)) {
-    weight = num(a[SETTINGS_FIELDS.weight]);
+    weight = finiteOrUndefined(a[SETTINGS_FIELDS.weight]);
     if (weight !== undefined) break;
   }
   return { weight: weight === undefined ? undefined : round1(weight), sports: bySport, missing_sports };
@@ -162,8 +161,8 @@ export async function getSportSettings(
 // is set we also give the watts from `indoor_ftp` (from_watts_indoor / to_watts_indoor).
 function fromEntry(e: any, timeZone?: string) {
   const f = SPORT_SETTINGS_FIELDS;
-  const ftp = num(e[f.ftp]);
-  const indoorRaw = num(e[f.indoorFtp]);
+  const ftp = finiteOrUndefined(e[f.ftp]);
+  const indoorRaw = finiteOrUndefined(e[f.indoorFtp]);
   const indoor_ftp = indoorRaw && indoorRaw > 0 ? indoorRaw : undefined; // 0 / missing = not set
   const zones = toPowerZones(e[f.powerZones], ftp);
   const indoorZones = indoor_ftp ? toPowerZones(e[f.powerZones], indoor_ftp) : undefined;
@@ -177,17 +176,17 @@ function fromEntry(e: any, timeZone?: string) {
     types: strList(e[f.types]),
     ftp,
     indoor_ftp,
-    w_prime: num(e[f.wPrime]),
-    p_max: num(e[f.pMax]),
-    lthr: num(e[f.lthr]),
-    max_hr: num(e[f.maxHr]),
+    w_prime: finiteOrUndefined(e[f.wPrime]),
+    p_max: finiteOrUndefined(e[f.pMax]),
+    lthr: finiteOrUndefined(e[f.lthr]),
+    max_hr: finiteOrUndefined(e[f.maxHr]),
     hr_zones: toZones(e[f.hrZones]),
     hr_zone_names: strList(e[f.hrZoneNames]),
     power_zones,
     power_zone_names: strList(e[f.powerZoneNames]),
-    sweet_spot_min: num(e[f.sweetSpotMin]),
-    sweet_spot_max: num(e[f.sweetSpotMax]),
-    threshold_pace: num(e[f.thresholdPace]),
+    sweet_spot_min: finiteOrUndefined(e[f.sweetSpotMin]),
+    sweet_spot_max: finiteOrUndefined(e[f.sweetSpotMax]),
+    threshold_pace: finiteOrUndefined(e[f.thresholdPace]),
     pace_units: typeof e[f.paceUnits] === "string" ? (e[f.paceUnits] as string) : undefined,
     updated: typeof updated === "string" ? updated : undefined,
   };

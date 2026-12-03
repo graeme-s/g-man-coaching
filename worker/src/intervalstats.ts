@@ -9,6 +9,7 @@
 // ASSUMPTION: end_index is INCLUDED, like segment efforts (CONFIRMED live: indices 10 to 69 = 60 s at 1 Hz).
 // ASSUMPTION: a stream index is one second (Zwift data is 1 Hz, CONFIRMED). With the time stream the conversion is exact.
 import { type FetchFn, type IntervalsEnv, intervalsGetRoot } from "./intervals";
+import { finiteOrUndefined, round1Opt, round2Opt } from "./util";
 
 export const INTERVAL_STATS_PATH = (id: string | number, startIndex: number, endIndex: number) =>
   `activity/${encodeURIComponent(String(id))}/interval-stats?start_index=${startIndex}&end_index=${endIndex}`;
@@ -29,32 +30,23 @@ export function secondsToIndices(startSecs: number, endSecs: number, time?: numb
   return lo < time.length ? { start_index: lo, end_index: e } : undefined;
 }
 
-const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-const r1 = (v: number | undefined) => (v === undefined ? undefined : Math.round(v * 10) / 10);
 
 // Pure mapper: the raw Interval object in, tidy numbers out. Throws if the answer is not an object.
 // An HR of 0 means "no heart rate" and is left out.
 export function mapIntervalStats(data: any): IntervalStats {
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("unexpected interval-stats response");
-  const hr = num(data.average_heartrate), max = num(data.max_heartrate);
+  const hr = finiteOrUndefined(data.average_heartrate), max = finiteOrUndefined(data.max_heartrate);
   return {
-    avg_hr: hr && hr > 0 ? r1(hr) : undefined,
-    max_hr: max && max > 0 ? r1(max) : undefined,
-    decoupling_pct: r1(num(data.decoupling)),
-    avg_power_w: r1(num(data.average_watts)),
+    avg_hr: hr && hr > 0 ? round1Opt(hr) : undefined,
+    max_hr: max && max > 0 ? round1Opt(max) : undefined,
+    decoupling_pct: round1Opt(finiteOrUndefined(data.decoupling)),
+    avg_power_w: round1Opt(finiteOrUndefined(data.average_watts)),
   };
 }
 
 // By stream index. Throws on any HTTP error or odd answer (callers decide the fallback).
 export async function getIntervalStats(env: IntervalsEnv, id: string | number, startIndex: number, endIndex: number, fetchFn?: FetchFn): Promise<IntervalStats> {
   return mapIntervalStats(await intervalsGetRoot(env, INTERVAL_STATS_PATH(id, startIndex, endIndex), fetchFn));
-}
-
-// By seconds from the ride start (the convenient form for #46 and anything that thinks in time).
-export async function getIntervalStatsSecs(env: IntervalsEnv, id: string | number, startSecs: number, endSecs: number, fetchFn?: FetchFn, time?: number[]): Promise<IntervalStats> {
-  const idx = secondsToIndices(startSecs, endSecs, time);
-  if (!idx) throw new Error("window is not usable");
-  return getIntervalStats(env, id, idx.start_index, idx.end_index, fetchFn);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -78,33 +70,32 @@ export interface IntervalDetail {
   distance_metres?: number; duration_secs?: number;
 }
 
-const r2 = (v: number | undefined) => (v === undefined ? undefined : Math.round(v * 100) / 100);
 const positive = (v: number | undefined) => (v !== undefined && v > 0 ? v : undefined);
 
 // Pure mapper: raw Interval object in, tidy numbers out. Throws if the answer is not an object.
 export function mapIntervalDetail(data: any): IntervalDetail {
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("unexpected interval-stats response");
   return {
-    avg_power_w: r1(num(data.average_watts)),
-    normalised_power_w: r1(num(data.weighted_average_watts)),
-    avg_hr: r1(positive(num(data.average_heartrate))),
-    max_hr: r1(positive(num(data.max_heartrate))),
-    decoupling_pct: r1(num(data.decoupling)),
-    max_watts: num(data.max_watts),
-    average_watts_kg: r2(num(data.average_watts_kg)),
-    intensity: r1(num(data.intensity)),
-    training_load: r1(num(data.training_load)),
-    joules: num(data.joules),
-    joules_above_ftp: num(data.joules_above_ftp),
-    min_heartrate: positive(num(data.min_heartrate)),
-    wbal_start: num(data.wbal_start),
-    wbal_end: num(data.wbal_end),
-    average_cadence: r1(num(data.average_cadence)),
-    zone: num(data.zone),
-    average_gradient: r1(num(data.average_gradient)),
-    total_elevation_gain: r1(num(data.total_elevation_gain)),
-    distance_metres: r1(num(data.distance)),
-    duration_secs: num(data.elapsed_time) ?? num(data.moving_time),
+    avg_power_w: round1Opt(finiteOrUndefined(data.average_watts)),
+    normalised_power_w: round1Opt(finiteOrUndefined(data.weighted_average_watts)),
+    avg_hr: round1Opt(positive(finiteOrUndefined(data.average_heartrate))),
+    max_hr: round1Opt(positive(finiteOrUndefined(data.max_heartrate))),
+    decoupling_pct: round1Opt(finiteOrUndefined(data.decoupling)),
+    max_watts: finiteOrUndefined(data.max_watts),
+    average_watts_kg: round2Opt(finiteOrUndefined(data.average_watts_kg)),
+    intensity: round1Opt(finiteOrUndefined(data.intensity)),
+    training_load: round1Opt(finiteOrUndefined(data.training_load)),
+    joules: finiteOrUndefined(data.joules),
+    joules_above_ftp: finiteOrUndefined(data.joules_above_ftp),
+    min_heartrate: positive(finiteOrUndefined(data.min_heartrate)),
+    wbal_start: finiteOrUndefined(data.wbal_start),
+    wbal_end: finiteOrUndefined(data.wbal_end),
+    average_cadence: round1Opt(finiteOrUndefined(data.average_cadence)),
+    zone: finiteOrUndefined(data.zone),
+    average_gradient: round1Opt(finiteOrUndefined(data.average_gradient)),
+    total_elevation_gain: round1Opt(finiteOrUndefined(data.total_elevation_gain)),
+    distance_metres: round1Opt(finiteOrUndefined(data.distance)),
+    duration_secs: finiteOrUndefined(data.elapsed_time) ?? finiteOrUndefined(data.moving_time),
   };
 }
 

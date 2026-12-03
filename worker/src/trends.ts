@@ -9,9 +9,11 @@ import {
   localDate,
   shiftDate,
   todayFor,
+  timezoneOf,
 } from "./intervals";
 import { DUPLICATE_FIELDS, hasPower, splitDuplicates } from "./duplicates";
 import { type FormMode, type FormZone, formPercent, parseFormMode, zoneFor } from "./form";
+import { clampDays, finiteOrNull, round2 } from "./util";
 
 export const DEFAULT_TREND_DAYS = 90;
 export const MAX_TREND_DAYS = 365;
@@ -145,8 +147,6 @@ export class TrendsInputError extends Error {}
 
 // ---------- pure functions ----------
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
-const asNum = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 // Rolling 7-day average. Each day averages the available values of that day and the 6 before it;
 // needs at least 4 of the 7, otherwise null (never 0).
@@ -234,8 +234,8 @@ export function z2FromActivities(activities: any[], dates: string[]): (number | 
   const { kept } = splitDuplicates(activities);
   const perDay = new Map<string, number[]>();
   for (const a of kept) {
-    const value = asNum(a?.[Z2_ACTIVITY.value]);
-    const mins = asNum(a?.[Z2_ACTIVITY.minutes]);
+    const value = finiteOrNull(a?.[Z2_ACTIVITY.value]);
+    const mins = finiteOrNull(a?.[Z2_ACTIVITY.minutes]);
     const start = a?.[Z2_ACTIVITY.date];
     if (value === null || value <= 0 || mins === null || mins < Z2_MIN_MINUTES || typeof start !== "string") continue;
     if (!hasPower(a)) continue; // indoor = has power; type and trainer are never used
@@ -254,7 +254,7 @@ export const computeForm = (ctl: number | null, atl: number | null) => (ctl === 
 // First numeric field from a record, in the order given (used for the hrv fallback).
 export function firstNumber(rec: any, names: readonly string[]): number | null {
   for (const n of names) {
-    const v = asNum(rec?.[n]);
+    const v = finiteOrNull(rec?.[n]);
     if (v !== null) return v;
   }
   return null;
@@ -263,7 +263,7 @@ export function firstNumber(rec: any, names: readonly string[]): number | null {
 // eFTP from a wellness record's sportInfo list: prefer "Ride", else any entry with a numeric eftp.
 export function extractEftp(sportInfo: unknown): number | null {
   if (!Array.isArray(sportInfo)) return null;
-  const withEftp = sportInfo.filter((s) => asNum(s?.eftp) !== null);
+  const withEftp = sportInfo.filter((s) => finiteOrNull(s?.eftp) !== null);
   const pick = withEftp.find((s) => s.type === EFTP_PREFERRED_TYPE) ?? withEftp[0];
   return pick ? (pick.eftp as number) : null;
 }
@@ -274,7 +274,7 @@ export function eftpFromActivities(activities: any[], dates: string[]): { values
   const { kept } = splitDuplicates(activities);
   const best = new Map<string, { start: string; value: number }>(); // date -> latest activity that day
   for (const a of kept) {
-    const value = asNum(a?.[EFTP_ACTIVITY.field]);
+    const value = finiteOrNull(a?.[EFTP_ACTIVITY.field]);
     const start = a?.[EFTP_ACTIVITY.date];
     if (value === null || typeof start !== "string") continue;
     if (!(EFTP_ACTIVITY.types as readonly string[]).includes(String(a.type))) continue;
@@ -360,10 +360,7 @@ export function parseMetrics(input: string[] | undefined): Metric[] {
 }
 
 // Whole number of days, kept between 1 and 365.
-export const clampDays = (d: unknown) => {
-  const n = typeof d === "number" && Number.isFinite(d) ? Math.floor(d) : DEFAULT_TREND_DAYS;
-  return Math.min(Math.max(n, 1), MAX_TREND_DAYS);
-};
+export const clampTrendDays = (d: unknown) => clampDays(d, DEFAULT_TREND_DAYS, 1, MAX_TREND_DAYS);
 
 // Turn raw wellness records into trends. `now` and the records are passed in, so this is easy to test.
 // Dates are counted back from "today" in the athlete's timezone.
@@ -422,7 +419,7 @@ export async function getTrends(
   now: Date = new Date(),
   fetchFn?: FetchFn,
 ): Promise<TrendsResult> {
-  const days = clampDays(args.days);
+  const days = clampTrendDays(args.days);
   const metrics = parseMetrics(args.metrics);
   const mode = parseFormMode(env.FORM_BAND_MODE);
 
@@ -434,5 +431,5 @@ export async function getTrends(
   ]);
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
   if (activities !== null && !Array.isArray(activities)) throw new Error("Unexpected response from intervals.icu");
-  return computeTrends(records, days, metrics, now, env.TIMEZONE || undefined, mode, activities);
+  return computeTrends(records, days, metrics, now, timezoneOf(env), mode, activities);
 }

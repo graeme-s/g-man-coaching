@@ -153,8 +153,14 @@ export function localDate(now: Date, timeZone: string = DEFAULT_TIMEZONE): strin
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
+// THE timezone rule: a TIMEZONE value that is unset or empty means the default.
+export const resolveTimezone = (timeZone?: string): string => timeZone || DEFAULT_TIMEZONE;
+
+// The athlete's timezone from the env setting.
+export const timezoneOf = (env: Pick<IntervalsEnv, "TIMEZONE">): string => resolveTimezone(env.TIMEZONE);
+
 // Today in the athlete's timezone, from the env setting.
-export const todayFor = (env: IntervalsEnv, now: Date) => localDate(now, env.TIMEZONE || DEFAULT_TIMEZONE);
+export const todayFor = (env: IntervalsEnv, now: Date) => localDate(now, timezoneOf(env));
 
 // Move a YYYY-MM-DD date by a number of whole days (calendar maths, so no daylight-saving surprises).
 export function shiftDate(date: string, days: number): string {

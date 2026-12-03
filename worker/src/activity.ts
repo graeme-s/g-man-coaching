@@ -3,7 +3,7 @@
 // getActivityData does the fetching (the activity, the duplicate check, optionally segments).
 import { feelWord } from "./writes";
 import {
-  type FetchFn, type IntervalsEnv, getActivities, intervalsGetRoot, IntervalsError, localDate, shiftDate, todayFor, DEFAULT_TIMEZONE,
+  type FetchFn, type IntervalsEnv, getActivities, intervalsGetRoot, IntervalsError, localDate, shiftDate, todayFor, timezoneOf,
 } from "./intervals";
 import { DUPLICATE_FIELDS, canEditFeedback, findDuplicates, sourceOf } from "./duplicates";
 import { sortNewestFirst } from "./snapshot";
@@ -137,11 +137,6 @@ function segmentFromStreams(seg: MappedSegment, streams: Streams): SegmentSummar
   };
 }
 
-// Turn mapped segments + the activity's streams into the numbers. Pure (no fetching).
-export function segmentStats(segments: ReturnType<typeof mapSegments>, streams: Streams): SegmentSummary[] {
-  return segments.slice(0, MAX_SEGMENTS).map((seg) => segmentFromStreams(seg, streams));
-}
-
 // Put intervals.icu's own numbers over a segment (only where it has a value). `base` is the streams version if there
 // is one (it keeps exact start, duration and distance). Without streams the start is start_index (1 Hz, CONFIRMED for
 // Zwift) and the length is the index count (end included). Decoupling only for segments of 10 minutes or more.
@@ -202,7 +197,7 @@ export async function getActivityData(
     }
   }
   if (raw === undefined) raw = await intervalsGetRoot(env, path, fetchFn);
-  const day = typeof raw?.start_date_local === "string" ? raw.start_date_local.slice(0, 10) : localDate(now, env.TIMEZONE || DEFAULT_TIMEZONE);
+  const day = typeof raw?.start_date_local === "string" ? raw.start_date_local.slice(0, 10) : localDate(now, timezoneOf(env));
   const nearby = await getActivities(env, shiftDate(day, -1), shiftDate(day, 1), fetchFn, DUPLICATE_FIELDS);
   return { raw, dup: duplicateInfo(raw, Array.isArray(nearby) ? nearby : []), ...(intervals ? { intervals } : {}) };
 }

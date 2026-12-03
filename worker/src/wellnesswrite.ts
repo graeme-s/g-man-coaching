@@ -23,6 +23,7 @@ import {
   WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, logThenWrite,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
+import { finiteOrNull } from "./util";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 export const MAX_BACK_DAYS = 7; // today and up to 7 days back; never a future date
@@ -48,13 +49,12 @@ export const wellnessInput = {
 type Args = { date: string; comments?: string; include_raw?: boolean; dry_run?: boolean } & Partial<Record<SubjectiveField, string>>;
 
 const validDate = (d: string) => DATE.test(d) && shiftDate(d, 0) === d;
-const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const textOrNull = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v : null);
 
 // The subjective numbers and comments of a record, as stored (null = not set).
 function subjectiveView(rec: any): Record<string, number | string | null> {
   const out: Record<string, number | string | null> = {};
-  for (const f of SUBJECTIVE_FIELDS) out[f] = numOrNull(rec?.[f]);
+  for (const f of SUBJECTIVE_FIELDS) out[f] = finiteOrNull(rec?.[f]);
   out.comments = textOrNull(rec?.comments);
   return out;
 }

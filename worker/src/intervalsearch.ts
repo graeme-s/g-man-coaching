@@ -20,6 +20,7 @@ import { BEST_EFFORTS_PATH, pickBestEffort } from "./besteffort";
 import { getIntervalDetail } from "./intervalstats";
 import { findDuplicates } from "./duplicates";
 import { mapIntervals } from "./activity";
+import { finiteOrUndefined } from "./util";
 
 export const DEFAULT_MIN_MINUTES = 15;
 export const DEFAULT_MAX_MINUTES = 30;
@@ -96,7 +97,6 @@ export interface SimilarEffortsArgs {
 }
 
 
-const num = (v: any): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 // Checks the inputs and fills in the defaults. Throws a plain Error (shown to Claude) when something is off.
 export function cleanArgs(a: SimilarEffortsArgs) {
@@ -130,13 +130,13 @@ export function cleanArgs(a: SimilarEffortsArgs) {
 // 2) If none fits, the longest one whose duration is inside the asked minutes. 3) If none even by length: nothing (undefined).
 export function pickBestInterval(intervals: any[], minSecs: number, maxSecs: number, minPct: number, maxPct: number): BestInterval | undefined {
   const work = (Array.isArray(intervals) ? intervals : []).filter((i) => i && typeof i === "object" && String(i.type ?? "WORK").toUpperCase() !== "RECOVERY");
-  const inLength = work.filter((i) => { const s = num(i[INTERVAL_SEARCH.secs]); return s !== undefined && s >= minSecs && s <= maxSecs; });
-  const fits = inLength.filter((i) => { const p = num(i[INTERVAL_SEARCH.intensity]); return p === undefined || (p >= minPct && p <= maxPct); });
+  const inLength = work.filter((i) => { const s = finiteOrUndefined(i[INTERVAL_SEARCH.secs]); return s !== undefined && s >= minSecs && s <= maxSecs; });
+  const fits = inLength.filter((i) => { const p = finiteOrUndefined(i[INTERVAL_SEARCH.intensity]); return p === undefined || (p >= minPct && p <= maxPct); });
   const best = fits.length
-    ? fits.reduce((a, b) => ((num(b[INTERVAL_SEARCH.watts]) ?? -1) > (num(a[INTERVAL_SEARCH.watts]) ?? -1) ? b : a))
+    ? fits.reduce((a, b) => ((finiteOrUndefined(b[INTERVAL_SEARCH.watts]) ?? -1) > (finiteOrUndefined(a[INTERVAL_SEARCH.watts]) ?? -1) ? b : a))
     : inLength.length ? inLength.reduce((a, b) => (b[INTERVAL_SEARCH.secs] > a[INTERVAL_SEARCH.secs] ? b : a)) : undefined;
   if (!best) return undefined;
-  const at = (k: string) => num(best[k]);
+  const at = (k: string) => finiteOrUndefined(best[k]);
   return {
     source: SOURCE_DETECTED,
     ...(typeof best.label === "string" && best.label ? { label: best.label } : {}),
@@ -203,14 +203,14 @@ export function rowFromActivity(a: any, minSecs: number, maxSecs: number, minPct
   const raw = a?.[INTERVAL_SEARCH.intervals];
   const intervals: EffortInterval[] | undefined = Array.isArray(raw)
     ? raw.filter((iv) => {
-        const s = num(iv?.[INTERVAL_SEARCH.secs]);
-        const p = num(iv?.[INTERVAL_SEARCH.intensity]);
+        const s = finiteOrUndefined(iv?.[INTERVAL_SEARCH.secs]);
+        const p = finiteOrUndefined(iv?.[INTERVAL_SEARCH.intensity]);
         return (s === undefined || (s >= minSecs && s <= maxSecs)) && (p === undefined || (p >= minPct && p <= maxPct));
       }).map((iv) => ({
-        ...(num(iv[INTERVAL_SEARCH.secs]) !== undefined ? { duration_secs: iv[INTERVAL_SEARCH.secs] } : {}),
-        ...(num(iv[INTERVAL_SEARCH.watts]) !== undefined ? { avg_watts: iv[INTERVAL_SEARCH.watts] } : {}),
-        ...(num(iv[INTERVAL_SEARCH.intensity]) !== undefined ? { intensity_pct: iv[INTERVAL_SEARCH.intensity] } : {}),
-        ...(num(iv[INTERVAL_SEARCH.hr]) !== undefined ? { avg_hr: iv[INTERVAL_SEARCH.hr] } : {}),
+        ...(finiteOrUndefined(iv[INTERVAL_SEARCH.secs]) !== undefined ? { duration_secs: iv[INTERVAL_SEARCH.secs] } : {}),
+        ...(finiteOrUndefined(iv[INTERVAL_SEARCH.watts]) !== undefined ? { avg_watts: iv[INTERVAL_SEARCH.watts] } : {}),
+        ...(finiteOrUndefined(iv[INTERVAL_SEARCH.intensity]) !== undefined ? { intensity_pct: iv[INTERVAL_SEARCH.intensity] } : {}),
+        ...(finiteOrUndefined(iv[INTERVAL_SEARCH.hr]) !== undefined ? { avg_hr: iv[INTERVAL_SEARCH.hr] } : {}),
       }))
     : undefined;
   return {
@@ -218,7 +218,7 @@ export function rowFromActivity(a: any, minSecs: number, maxSecs: number, minPct
     ...(typeof date === "string" && date.length >= 10 ? { date: date.slice(0, 10) } : {}),
     ...(typeof a.name === "string" ? { name: a.name } : {}),
     ...(typeof a.type === "string" ? { type: a.type } : {}),
-    ...(num(a[INTERVAL_SEARCH.ftp]) !== undefined ? { ftp: a[INTERVAL_SEARCH.ftp] } : {}),
+    ...(finiteOrUndefined(a[INTERVAL_SEARCH.ftp]) !== undefined ? { ftp: a[INTERVAL_SEARCH.ftp] } : {}),
     ...(intervals && intervals.length ? { intervals } : {}),
   };
 }
@@ -273,7 +273,7 @@ export async function findSimilarEfforts(
 
   // Best interval for the first detail_limit matches, in parallel (getIntervalsBatch never throws).
   const detailed = efforts.slice(0, q.detail_limit);
-  const movingTime = new Map(activities.map((a) => [String(a[INTERVAL_SEARCH.id]), num(a[INTERVAL_SEARCH.secs])]));
+  const movingTime = new Map(activities.map((a) => [String(a[INTERVAL_SEARCH.id]), finiteOrUndefined(a[INTERVAL_SEARCH.secs])]));
   const target = fallbackTargetSecs(q.min_minutes, q.max_minutes);
   // ONE request for all the detail rows' intervals (instead of one per row). If it fails, every detailed row is marked unavailable.
   const batch = detailed.length ? await getIntervalsBatch(env, detailed.map((e) => e.id), fetchFn) : new Map<string, any>();

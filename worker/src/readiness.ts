@@ -1,10 +1,11 @@
 // Readiness: should a test or hard session go ahead today? (spec "Readiness", issue #20)
 // Computed on the fly from ONE 60-day wellness fetch. Nothing is stored.
-// The maths is in the pure function computeReadiness() (easy to test); getReadiness() does the fetch.
-import { type FetchFn, type IntervalsEnv, getWellnessRange, shiftDate, todayFor } from "./intervals";
+// The maths is in the pure function computeReadiness() (easy to test); readinessFromRecords() applies it to wellness records the caller already fetched.
+import { type IntervalsEnv, shiftDate, todayFor, timezoneOf } from "./intervals";
 import { type FormMode, type FormZone, formPercent, formZone, parseFormMode } from "./form";
 import { FIELDS, computeForm, firstNumber } from "./trends";
 import { isoWithOffset } from "./time";
+import { mean, round1, round2 } from "./util";
 
 export const BASELINE_DAYS = 60;
 export const MIN_BASELINE_DAYS = 14; // fewer days of data than this: no baseline (null + a reason)
@@ -39,7 +40,7 @@ export const OVERNIGHT_PENDING_UNTIL = "10:00";
 
 // True while overnight values may still be on their way: local time of day (HH:MM) is before OVERNIGHT_PENDING_UNTIL.
 export function overnightPending(now: Date, timeZone?: string): boolean {
-  return isoWithOffset(now, timeZone || undefined).slice(11, 16) < OVERNIGHT_PENDING_UNTIL; // "07:05" < "10:00"
+  return isoWithOffset(now, timeZone).slice(11, 16) < OVERNIGHT_PENDING_UNTIL; // "07:05" < "10:00"
 }
 // The cut-off as people say it: "10:00" -> "10am", "13:30" -> "1:30pm".
 function cutoffText(): string {
@@ -91,8 +92,6 @@ export interface Readiness {
   form: { value: number | null; date: string | null; percent: number | null; zone: FormZone | null; mode: FormMode };
 }
 
-const round1 = (n: number) => Math.round(n * 10) / 10;
-const round2 = (n: number) => Math.round(n * 100) / 100;
 // The most recent usable value in the last 14 days (today included) from a daily series whose last item is today.
 // `usable` lets a caller treat some values (a sleep of 0) as missing. Context only: never feeds a flag.
 function lastKnown(values: (number | null)[], dates: string[], usable: (v: number) => boolean = () => true) {
@@ -102,7 +101,6 @@ function lastKnown(values: (number | null)[], dates: string[], usable: (v: numbe
   }
   return undefined;
 }
-const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
 
 // Sample standard deviation (divides by n - 1).
 function sampleSd(v: number[]): number {
@@ -247,20 +245,8 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   };
 }
 
-// One intervals.icu call: the 60 days ending today (athlete's timezone).
-// Also hands back the raw records.
-export async function getReadinessWithRecords(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
-  const today = todayFor(env, now);
-  const records = await getWellnessRange(env, shiftDate(today, -(BASELINE_DAYS - 1)), today, fetchFn);
-  return { readiness: readinessFromRecords(env, records, now), records };
-}
-
 // Readiness from 60-day wellness records that were already fetched (no request).
 export function readinessFromRecords(env: IntervalsEnv, records: unknown, now: Date = new Date()): Readiness {
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
-  return computeReadiness(records, todayFor(env, now), parseFormMode(env.FORM_BAND_MODE), overnightPending(now, env.TIMEZONE || undefined));
-}
-
-export async function getReadiness(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn): Promise<Readiness> {
-  return (await getReadinessWithRecords(env, now, fetchFn)).readiness;
+  return computeReadiness(records, todayFor(env, now), parseFormMode(env.FORM_BAND_MODE), overnightPending(now, timezoneOf(env)));
 }

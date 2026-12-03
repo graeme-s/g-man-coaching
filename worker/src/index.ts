@@ -3,20 +3,13 @@ import OAuthProvider, { type OAuthHelpers } from "@cloudflare/workers-oauth-prov
 import { handleAuthRoutes } from "./auth";
 import { GManMCP } from "./mcp";
 import { UndoLog } from "./undolog";
+import type { WriteEnv } from "./writes";
 
 // The Durable Object class must be exported from the Worker entry point.
 export { GManMCP, UndoLog };
 
-export interface Env {
-  // Secrets, set with `wrangler secret put` (never stored in the repo).
-  INTERVALS_API_KEY: string;
-  INTERVALS_ATHLETE_ID: string;
-  // Athlete's timezone for "today" (plain var in wrangler.toml; defaults to Europe/London).
-  TIMEZONE?: string;
-  // How form bands are read: "percent" of CTL (default) or "absolute" points (plain var in wrangler.toml).
-  FORM_BAND_MODE?: string;
-  // Which write groups are switched on: comma list of thresholds, calendar, notes, plan, wellness. Ships empty (plain var in wrangler.toml).
-  WRITE_GROUPS?: string;
+export interface Env extends WriteEnv {
+  // Secrets (INTERVALS_*), TIMEZONE, FORM_BAND_MODE, WRITE_GROUPS and the undo log binding come from WriteEnv (writes.ts).
   // Durable Object namespace for MCP sessions (see wrangler.toml).
   MCP_OBJECT: DurableObjectNamespace;
   // Durable Object namespace for the undo log (class UndoLog, SQLite-backed; see undolog.ts and wrangler.toml).

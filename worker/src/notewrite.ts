@@ -18,12 +18,13 @@
 //     read the activity back and report anything that did not stick in `not_applied`.
 //   - icu_athlete_id on the activity = whose activity it is; we refuse if it is present and is not the configured athlete.
 import { z } from "zod";
-import { IntervalsError, intervalsGetRoot, type FetchFn } from "./intervals";
+import { intervalsGetRoot, type FetchFn } from "./intervals";
 import { isStravaSource } from "./duplicates";
 import {
-  FEEL_RANGE, FEEL_WORDS, MAX_NOTE_CHARS, feelNumber, feelWord, type FeelWord, RPE_RANGE, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, dropUndo, keepUnknownWrite, newUndoKey, provedNotWritten, putUndo, undoLogOf,
+  FEEL_RANGE, FEEL_WORDS, MAX_NOTE_CHARS, feelNumber, feelWord, type FeelWord, RPE_RANGE, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, logThenWrite, undoLogOf,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
+import { finiteOrNull } from "./util";
 
 const ID = /^[A-Za-z0-9]+$/;
 const MAX_NEW_TAGS = 10;
@@ -66,7 +67,6 @@ const stravaMessage = (id: string) =>
   `RPE, feel and tags cannot be set on it. Nothing was written. (A note can still be added with add_activity_note.)`;
 
 const tagsOf = (raw: any): string[] => (Array.isArray(raw?.tags) ? raw.tags.filter((t: unknown): t is string => typeof t === "string") : []);
-const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 // ---------------------------------------------------------------------------------------------
 // add_activity_note
@@ -88,21 +88,12 @@ export async function addActivityNoteTool(
 
   undoLogOf(env); // refuses when the undo log is missing
   // Logged BEFORE the write like every write, so the log shows the note even though it cannot be undone.
-  const key = newUndoKey(now);
   const entry: UndoEntry = {
     tool: "add_activity_note", time: now.toISOString(), group: "notes", endpoint: { method: "POST", path },
     previous: {}, new: { content: text }, undoable: false,
   };
-  await putUndo(env, key, entry);
-  let saved: any;
-  try {
-    saved = await guardedWrite(env, req, fetchFn);
-  } catch (err) {
-    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, "the activity note", err);
-    await dropUndo(env, key);
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the note (${err.statusText}); nothing was written and it was not retried.`);
-    throw err;
-  }
+  const saved: any = await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the note", undefined,
+    { unknownText: "the activity note", refusedEnd: "nothing was written and it was not retried." });
   return asResult({ ...base, dry_run: false, message_id: saved?.id, warning, summary: `Note added to ${args.activity_id}. It cannot be undone; correct a mistake with a follow-up note.` });
 }
 
@@ -140,7 +131,7 @@ export async function setActivityFeedbackTool(
 
   // What is there now (the "previous values" we return and log).
   const currentTags = tagsOf(raw);
-  const previous = { icu_rpe: numOrNull(raw.icu_rpe), feel: numOrNull(raw.feel), tags: currentTags };
+  const previous = { icu_rpe: finiteOrNull(raw.icu_rpe), feel: finiteOrNull(raw.feel), tags: currentTags };
 
   // Work out what really changes. Tags: existing + new ones (a tag that is already there, ignoring case, is not added twice).
   const lower = new Set(currentTags.map((t) => t.toLowerCase()));
@@ -165,7 +156,6 @@ export async function setActivityFeedbackTool(
   if (dryRun) return asResult({ ...base, sent: body, dry_run: true, request: describeRequest(req, path), summary: `${line} (dry run, nothing written)` });
 
   undoLogOf(env); // refuses when the undo log is missing
-  const key = newUndoKey(now);
   const entry: UndoEntry = {
     tool: "set_activity_feedback", time: now.toISOString(), group: "notes", endpoint: { method: "PUT", path },
     // previous: old RPE and feel (only those changed) and the old tag list; new: what we sent; added_tags: what undo may remove.
@@ -175,17 +165,9 @@ export async function setActivityFeedbackTool(
     },
     new: body, before_record: raw, undoable: true,
   };
-  await putUndo(env, key, entry);
-  try {
-    await guardedWrite(env, req, fetchFn); // ONE attempt. A refusal is reported, never retried.
-  } catch (err) {
-    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, `the update to activity ${args.activity_id}`, err);
-    await dropUndo(env, key);
-    if (err instanceof IntervalsError) {
-      throw new Error(`intervals.icu refused the update (${err.statusText}); nothing was changed and it was not retried.`);
-    }
-    throw err;
-  }
+  // ONE attempt. A refusal is reported, never retried.
+  await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the update", undefined,
+    { unknownText: `the update to activity ${args.activity_id}`, refusedEnd: "nothing was changed and it was not retried." });
   // Read back: did the values stick?
   const notApplied: string[] = [];
   let verified = true;
@@ -220,7 +202,7 @@ export async function undoActivityFeedback(env: WriteEnv, entry: UndoEntry, dryR
   const drifted: string[] = [];
   for (const f of ["icu_rpe", "feel"]) {
     if (!(f in entry.new)) continue;
-    if (numOrNull(raw[f]) !== entry.new[f]) drifted.push(f);
+    if (finiteOrNull(raw[f]) !== entry.new[f]) drifted.push(f);
     body[f] = (entry.previous as any)[f] ?? null; // null = it was not set before
   }
   if (drifted.length > 0) {
@@ -244,19 +226,11 @@ export async function undoActivityFeedback(env: WriteEnv, entry: UndoEntry, dryR
   ].join(", ")}`;
   if (dryRun) return { markUndone: false, data: { ...base, sent: body, request: describeRequest(req, path), dry_run: true, undoable: false, summary: `${line} (dry run, nothing written)` } };
 
-  const key = newUndoKey(now);
   const log: UndoEntry = {
     tool: "undo_last_write", time: now.toISOString(), group: "notes", endpoint: { method: "PUT", path },
-    previous: { icu_rpe: numOrNull(raw.icu_rpe), feel: numOrNull(raw.feel), tags: current }, new: body, before_record: raw, undoable: false,
+    previous: { icu_rpe: finiteOrNull(raw.icu_rpe), feel: finiteOrNull(raw.feel), tags: current }, new: body, before_record: raw, undoable: false,
   };
-  await putUndo(env, key, log);
-  try {
-    await guardedWrite(env, req, fetchFn);
-  } catch (err) {
-    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, log, `the undo on activity ${id}`, err);
-    await dropUndo(env, key);
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the undo (${err.statusText}); nothing was changed and it was not retried.`);
-    throw err;
-  }
+  await logThenWrite(env, now, log, () => guardedWrite(env, req, fetchFn), "the undo", undefined,
+    { unknownText: `the undo on activity ${id}`, refusedEnd: "nothing was changed and it was not retried." });
   return { markUndone: true, data: { ...base, sent: body, dry_run: false, undoable: false, summary: `${line} (written)` } };
 }

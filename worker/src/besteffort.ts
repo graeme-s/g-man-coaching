@@ -16,6 +16,7 @@ import { type FetchFn, type IntervalsEnv, intervalsGetRoot } from "./intervals";
 import { MIN_DECOUPLING_SECS } from "./activity";
 import { type IntervalStats, getIntervalStats } from "./intervalstats";
 import { STREAMS, type Streams, parseStreams, sliceByIndex, statsForSlice } from "./window";
+import { round1 } from "./util";
 
 export const MAX_BEST_EFFORTS = 5;            // durations per call (keeps requests and CPU small)
 export const BEST_EFFORTS_PATH = (id: string | number, secs: number) =>
@@ -45,7 +46,6 @@ export function addSecondsLocal(local: unknown, secs: number): string | undefine
   return new Date(d.getTime() + secs * 1000).toISOString().slice(0, 19);
 }
 
-const r1 = (v: number) => Math.round(v * 10) / 10;
 
 // Pure: the best effort (highest average) from a best-efforts answer, or undefined if there is none.
 // Throws if the answer is not shaped like BestEfforts.
@@ -95,7 +95,7 @@ export async function getBestEfforts(
         time = s?.time;
       }
       const startSecs = time?.[effort.start_index] ?? effort.start_index;
-      const out: BestEffort = { secs, watts: r1(effort.average), start_secs: startSecs, start_local: addSecondsLocal(raw.start_date_local, startSecs) };
+      const out: BestEffort = { secs, watts: round1(effort.average), start_secs: startSecs, start_local: addSecondsLocal(raw.start_date_local, startSecs) };
       if (!stats) return { ...out, hr_unavailable: true };
       out.avg_hr = stats.avg_hr;
       out.max_hr = stats.max_hr;

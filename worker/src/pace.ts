@@ -14,6 +14,7 @@
 import { type FetchFn, type IntervalsEnv, intervalsGet, shiftDate, todayFor } from "./intervals";
 import { cleanList } from "./powercurve";
 import { SPORT_SETTINGS_FIELDS, getSportSettings } from "./settings";
+import { clampDays } from "./util";
 
 export const DEFAULT_WINDOWS = [42, 365];
 export const MAX_WINDOW_DAYS = 730;
@@ -212,7 +213,7 @@ export async function getRunPace(
   fetchFn?: FetchFn,
 ): Promise<RunPaceResult> {
   const windows = cleanList(args.windows, DEFAULT_WINDOWS, 1, MAX_WINDOW_DAYS, MAX_WINDOWS);
-  const days5k = Number.isFinite(args.days_for_5k) ? Math.min(MAX_DAYS_FOR_5K, Math.max(1, Math.floor(args.days_for_5k!))) : DEFAULT_DAYS_FOR_5K;
+  const days5k = clampDays(args.days_for_5k, DEFAULT_DAYS_FOR_5K, 1, MAX_DAYS_FOR_5K);
   const today = todayFor(env, now);
   const ranges = windows.map((days) => ({ days, from: shiftDate(today, -(days - 1)), to: today }));
   const oldest = shiftDate(today, -(days5k - 1));

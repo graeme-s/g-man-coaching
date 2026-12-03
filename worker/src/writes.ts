@@ -485,7 +485,6 @@ export type Tier = "confirm" | "tell";
 // UNDO LOG (a SQLite-backed Durable Object, class UndoLog in undolog.ts; entries kept about 30 days).
 // One log write per REAL write. Never on reads, dry runs or "no change" answers. Strongly consistent, unlike KV.
 // ---------------------------------------------------------------------------------------------
-export const UNDO_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const UNDO_LATEST_LIMIT = 25; // only the newest few are ever needed
 
 // What the Durable Object offers (called over RPC). The test fake offers the same five methods.
@@ -589,20 +588,24 @@ export async function keepUnknownWrite(env: WriteEnv, key: string, entry: UndoEn
 //   4. optional `afterWrite(result)` returns the event ids Intervals gave back; they are stored in the SAME undo entry. If that
 //      second save fails the write still counts as done (undo then falls back to a lookup by external_id).
 // `refusedText` finishes the sentence "intervals.icu refused <refusedText> (status 4xx); nothing was changed".
+// `wording` lets a tool keep its own text: `unknownText` replaces refusedText in the "may or may not have gone through" message,
+// and `refusedEnd` replaces "nothing was changed" at the end of the refusal message.
 export async function logThenWrite<T>(
   env: WriteEnv, now: Date, entry: UndoEntry, send: () => Promise<T>, refusedText: string,
   afterWrite?: (result: T) => UndoEntry["result_ids"],
+  wording: { unknownText?: string; refusedEnd?: string } = {},
 ): Promise<T> {
+  const unknownText = wording.unknownText ?? refusedText;
   const key = newUndoKey(now);
   await putUndo(env, key, entry); // throws WriteRefused when the log is missing or cannot be saved: nothing is written then
   let result: T;
   try {
     result = await send();
   } catch (err) {
-    if (err instanceof PartialUndo) { await keepUnknownWrite(env, key, entry, refusedText, err).catch(() => undefined); throw err; }
-    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, refusedText, err);
+    if (err instanceof PartialUndo) { await keepUnknownWrite(env, key, entry, unknownText, err).catch(() => undefined); throw err; }
+    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, unknownText, err);
     await dropUndo(env, key);
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused ${refusedText} (${err.statusText}); nothing was changed`);
+    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused ${refusedText} (${err.statusText}); ${wording.refusedEnd ?? "nothing was changed"}`);
     throw err;
   }
   if (afterWrite) {

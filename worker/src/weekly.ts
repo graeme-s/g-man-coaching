@@ -1,9 +1,10 @@
 // get_weekly_summary (issue #24): sessions, hours, load and time in zone for each ISO week (Monday-Sunday,
 // athlete's timezone). Read-only: ONE getActivities call for the whole range, no KV, nothing stored.
 // Flagged duplicates (src/duplicates.ts) are left out of everything.
-import { type FetchFn, type IntervalsEnv, getActivities, localDate, shiftDate, todayFor, weekStartOf, DEFAULT_TIMEZONE } from "./intervals";
+import { type FetchFn, type IntervalsEnv, getActivities, localDate, shiftDate, todayFor, weekStartOf, timezoneOf } from "./intervals";
 import { DUPLICATE_FIELDS, splitDuplicates, hasPower } from "./duplicates";
 import { currentWeek, dayOf, listWeekPlanEvents, ownedPlanEvents, type PlanWeek } from "./planweek";
+import { roundTo } from "./util";
 
 export const DEFAULT_WEEKS = 8;
 export const MAX_WEEKS = 26;
@@ -68,12 +69,11 @@ export function activityDate(a: any, timeZone: string): string | undefined {
 // Monday of the ISO week that holds a date (the helper lives in intervals.ts; re-exported for the existing imports).
 export { weekStartOf };
 
-const round = (n: number, dp: number) => Math.round(n * 10 ** dp) / 10 ** dp;
 const add = (arr: number[], i: number, v: number) => { while (arr.length <= i) arr.push(0); arr[i] += v; };
 
 interface Totals { secs: number; metres: number; load: number }
 const emptyTotals = (): Totals => ({ secs: 0, metres: 0, load: 0 });
-const sportOut = (t: Totals) => ({ hours: round(t.secs / 3600, 2), distance_km: round(t.metres / 1000, 1), load: round(t.load, 1) });
+const sportOut = (t: Totals) => ({ hours: roundTo(t.secs / 3600, 2), distance_km: roundTo(t.metres / 1000, 1), load: roundTo(t.load, 1) });
 
 interface WeekAcc {
   week_start: string;
@@ -139,7 +139,7 @@ export function buildWeeks(activities: any[], firstWeek: string, lastWeek: strin
     counts_by_type: w.counts,
     by_sport: { ride: sportOut(w.sports.ride), run: sportOut(w.sports.run), strength: sportOut(w.sports.strength) },
     strength_sessions: w.strengthCount,
-    time_in_zone: { power_secs: w.power.map((s) => round(s, 0)), hr_secs: w.hr.map((s) => round(s, 0)) },
+    time_in_zone: { power_secs: w.power.map((s) => roundTo(s, 0)), hr_secs: w.hr.map((s) => roundTo(s, 0)) },
   }));
   return list;
 }
@@ -205,7 +205,7 @@ export async function getWeeklySummary(
 ) {
   const weeks = Math.min(Math.max(Math.floor(args.weeks ?? DEFAULT_WEEKS), 1), MAX_WEEKS);
   const target = args.target ?? DEFAULT_TARGET;
-  const timeZone = env.TIMEZONE || DEFAULT_TIMEZONE;
+  const timeZone = timezoneOf(env);
   const today = todayFor(env, now);
   const lastWeek = weekStartOf(today);
   const firstWeek = shiftDate(lastWeek, -7 * (weeks - 1));

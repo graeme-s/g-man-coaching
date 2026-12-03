@@ -12,6 +12,7 @@
 // HealthFit copy of a ride has no watts stream and therefore adds nothing. The athlete has no outdoor power meter, so
 // "has power" means indoor. `type` and `trainer` are never used to DECIDE indoor beyond that request parameter.
 import { type FetchFn, type IntervalsEnv, intervalsGet, shiftDate, todayFor } from "./intervals";
+import { clampDays, finiteOrNull } from "./util";
 
 export const DEFAULT_WINDOW_DAYS = 28;
 export const MAX_WINDOW_DAYS = 180;
@@ -61,20 +62,19 @@ export interface AerobicResult {
   aerobic_efficiency_unavailable?: true;
 }
 
-const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 // Heart rate and minutes of the bucket that contains `watts`, or undefined when there is not enough data
 // (no such bucket, an empty bucket, or under MIN_MINUTES minutes).
 export function readBucket(curve: any, watts: number): Reading | undefined {
-  const minW = num(curve?.[CURVE.minWatts]);
-  const size = num(curve?.[CURVE.bucketSize]);
+  const minW = finiteOrNull(curve?.[CURVE.minWatts]);
+  const size = finiteOrNull(curve?.[CURVE.bucketSize]);
   const bpm = curve?.[CURVE.bpm];
   const minutes = curve?.[CURVE.minutes];
   if (minW === null || size === null || size <= 0 || !Array.isArray(bpm) || !Array.isArray(minutes)) return undefined;
   const i = Math.floor((watts - minW) / size);
   if (i < 0) return undefined;
-  const hr = num(bpm[i]);
-  const mins = num(minutes[i]);
+  const hr = finiteOrNull(bpm[i]);
+  const mins = finiteOrNull(minutes[i]);
   if (hr === null || hr <= 0 || mins === null || mins < MIN_MINUTES) return undefined;
   return { bpm: Math.round(hr), minutes: Math.round(mins) };
 }
@@ -95,10 +95,7 @@ export function buildBuckets(current: any, previous: any): Bucket[] {
   });
 }
 
-export const cleanWindowDays = (v: unknown) => {
-  const n = typeof v === "number" && Number.isFinite(v) ? Math.floor(v) : DEFAULT_WINDOW_DAYS;
-  return Math.min(Math.max(n, 1), MAX_WINDOW_DAYS);
-};
+export const cleanWindowDays = (v: unknown) => clampDays(v, DEFAULT_WINDOW_DAYS, 1, MAX_WINDOW_DAYS);
 
 // Never throws: a failed request gives { aerobic_efficiency_unavailable: true }.
 export async function getAerobicEfficiency(

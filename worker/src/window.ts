@@ -9,6 +9,7 @@
 //      the streams numbers are returned with `source` "streams (fallback)".
 import { type FetchFn, type IntervalsEnv, intervalsGetRoot } from "./intervals";
 import { type IntervalDetail, getIntervalDetail } from "./intervalstats";
+import { mean, round1Opt, round2Opt } from "./util";
 
 // ---------------------------------------------------------------------------------------------
 // FIELD TABLE. CONFIRMED by a live call (1 Dec 2026): the streams call and the single-activity endpoint /activity/{id}
@@ -117,7 +118,6 @@ function oneHz(time: number[], values: number[], lo: number, hi: number, startSe
   return out;
 }
 
-const mean = (a: number[]) => a.reduce((t, v) => t + v, 0) / a.length;
 
 // Normalised power: 30 s rolling average of power, each value to the 4th power, averaged, then the 4th root.
 // With fewer than 30 s of data it is just the average power.
@@ -135,8 +135,6 @@ export function normalisedPower(watts: number[]): number {
 // Average of heart-rate samples above 0 (0 = sensor dropout, left out). Undefined when there is no HR.
 const avgHr = (hr: number[]) => { const v = hr.filter((x) => x > 0); return v.length ? mean(v) : undefined; };
 
-const r1 = (v: number | undefined) => (v === undefined ? undefined : Math.round(v * 10) / 10);
-const r2 = (v: number | undefined) => (v === undefined ? undefined : Math.round(v * 100) / 100);
 
 export interface WindowResult {
   unit: Unit;
@@ -183,29 +181,29 @@ export function statsForSlice(s: Streams, unit: Unit, slice: Slice, opts: { deco
   const { lo, hi, time, startSecs, endSecs, ride } = slice;
   const out: WindowResult = {
     unit, start_secs: startSecs, end_secs: endSecs, duration_secs: endSecs - startSecs,
-    ride_duration_secs: ride.secs, ride_distance_metres: r1(ride.metres),
+    ride_duration_secs: ride.secs, ride_distance_metres: round1Opt(ride.metres),
   };
   if (s.distance && s.distance.length >= hi) {
-    out.start_metres = r1(s.distance[lo]);
-    out.end_metres = r1(s.distance[hi - 1]);
-    out.distance_metres = r1(s.distance[hi - 1] - s.distance[lo]);
+    out.start_metres = round1Opt(s.distance[lo]);
+    out.end_metres = round1Opt(s.distance[hi - 1]);
+    out.distance_metres = round1Opt(s.distance[hi - 1] - s.distance[lo]);
   }
   const watts = s.watts?.length ? oneHz(time, s.watts, lo, hi, startSecs, endSecs) : undefined;
   const hr = s.heartrate?.length ? oneHz(time, s.heartrate, lo, hi, startSecs, endSecs) : undefined;
   // Power:HR = average power / average HR.
-  if (watts) { out.avg_power_w = r1(mean(watts)); out.normalised_power_w = r1(normalisedPower(watts)); }
-  if (hr) { out.avg_hr = r1(avgHr(hr)); out.max_hr = hr.length ? Math.max(...hr) || undefined : undefined; }
+  if (watts) { out.avg_power_w = round1Opt(mean(watts)); out.normalised_power_w = round1Opt(normalisedPower(watts)); }
+  if (hr) { out.avg_hr = round1Opt(avgHr(hr)); out.max_hr = hr.length ? Math.max(...hr) || undefined : undefined; }
   if (watts && hr) {
     const efOf = (w: number[], h: number[]) => { const a = avgHr(h); return a ? mean(w) / a : undefined; };
-    out.power_hr = r2(efOf(watts, hr));
+    out.power_hr = round2Opt(efOf(watts, hr));
     // Decoupling: Pw:HR of the first half vs the second half. Positive = drift (HR rising for the same power).
     const mid = Math.floor(watts.length / 2);
     const ef1 = efOf(watts.slice(0, mid), hr.slice(0, mid));
     const ef2 = efOf(watts.slice(mid), hr.slice(mid));
     if (opts.decoupling !== false && ef1 && ef2) {
-      out.first_half_power_hr = r2(ef1);
-      out.second_half_power_hr = r2(ef2);
-      out.decoupling_pct = r1(((ef1 - ef2) / ef1) * 100);
+      out.first_half_power_hr = round2Opt(ef1);
+      out.second_half_power_hr = round2Opt(ef2);
+      out.decoupling_pct = round1Opt(((ef1 - ef2) / ef1) * 100);
     }
   }
   return out;

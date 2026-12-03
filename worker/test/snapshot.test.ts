@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { IntervalsError } from "../src/intervals";
-import { getSnapshot, mapActivity } from "../src/snapshot";
+import { buildSnapshot, mapActivity } from "../src/snapshot";
+
+const getSnapshot = async (...args: Parameters<typeof buildSnapshot>) => (await buildSnapshot(...args)).snapshot;
 
 // Fixed "now": 2026-06-15 12:00 UTC, so the 14-day window starts 2026-06-01.
 const NOW = new Date("2026-06-15T12:00:00Z");
