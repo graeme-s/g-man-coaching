@@ -2,6 +2,7 @@
 // Flow: Claude -> /authorize (consent page) -> GitHub -> /callback (allow-list check) -> token for Claude.
 import { AuthorizationError, authorizationErrorRedirect, CimdFetchError } from "@cloudflare/workers-oauth-provider";
 import type { Env } from "./index";
+import { enabledGroups, type WriteGroup } from "./writes";
 
 // What we remember about a signed-in user (encrypted by the OAuth library, handed to the MCP handler).
 export type AuthProps = { login: string; githubId: string };
@@ -34,7 +35,11 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 function page(title: string, body: string, status = 200, headers?: Headers): Response {
   const h = new Headers(headers);
   h.set("Content-Type", "text/html; charset=utf-8");
-  h.set("Content-Security-Policy", "frame-ancestors 'none'");
+  // No form-action on purpose: Chrome applies it to the redirects after a form submit, and Allow/Deny
+  // redirects to github.com or the client's own redirect address, which it would block.
+  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+  h.set("Referrer-Policy", "no-referrer");
+  h.set("X-Content-Type-Options", "nosniff");
   h.set("Cache-Control", "no-store");
   const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
@@ -42,6 +47,22 @@ function page(title: string, body: string, status = 200, headers?: Headers): Res
 button{font:inherit;padding:.6rem 1.2rem;margin-right:.5rem;cursor:pointer}</style>
 <h1>${esc(title)}</h1>${body}`;
   return new Response(html, { status, headers: h });
+}
+
+// Plain-English names for the write groups, shown on the consent page.
+const GROUP_LABELS: Record<WriteGroup, string> = {
+  thresholds: "threshold settings (FTP, LTHR, max HR)",
+  calendar: "calendar entries",
+  notes: "activity notes and feedback",
+  plan: "this week's planned sessions",
+  wellness: "wellness notes",
+};
+
+// What the app is asking for: read access always, plus whichever write groups are switched on.
+function consentWording(env: Env): string {
+  const labels = [...enabledGroups(env)].map((g) => GROUP_LABELS[g]);
+  if (labels.length === 0) return "wants to read your training data.";
+  return `wants to read your training data and make changes in intervals.icu: ${esc(labels.join(", "))}.`;
 }
 
 const notAuthorised = (login: string | undefined, headers?: Headers) =>
@@ -109,7 +130,7 @@ async function showConsent(request: Request, env: Env): Promise<Response> {
   const consent = await oauth.beginConsent(authRequest);
   return page(
     "Connect to G Man Coaching",
-    `<p><strong>${esc(details.clientName)}</strong> wants to read your training data.</p>
+    `<p><strong>${esc(details.clientName)}</strong> ${consentWording(env)}</p>
 <p>After you allow, you will sign in with GitHub. Access will be sent to <strong>${esc(details.redirectHost)}</strong>.</p>
 ${details.redirectIsLoopback ? "<p><strong>Warning:</strong> this sends access to an app on your own computer.</p>" : ""}
 <form method="post">

@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchGithubUser, handleCallback, isAllowedGithubId, isAllowedLogin } from "../src/auth";
+import { fetchGithubUser, handleAuthRoutes, handleCallback, isAllowedGithubId, isAllowedLogin } from "../src/auth";
 import worker from "../src/index";
 
 const call = (path: string, init?: RequestInit) =>
@@ -94,6 +94,49 @@ describe("login pages", () => {
   it("/callback without a matching login attempt is refused", async () => {
     const res = await call("/callback?code=abc&state=nope");
     expect(res.status).toBe(400);
+  });
+});
+
+describe("consent page", () => {
+  const consent = async (writeGroups?: string) => {
+    const fakeEnv = {
+      ...env,
+      WRITE_GROUPS: writeGroups,
+      OAUTH_PROVIDER: {
+        parseAuthRequest: async () => ({}),
+        describeConsent: async () => ({ clientName: "Test <client>", redirectHost: "claude.ai", redirectIsLoopback: false }),
+        beginConsent: async () => ({ handle: "h1", headers: new Headers() }),
+      },
+    };
+    return (await handleAuthRoutes(new Request("https://example.com/authorize"), fakeEnv as any))!;
+  };
+  const expectHardening = (res: Response) => {
+    const csp = res.headers.get("Content-Security-Policy")!;
+    expect(csp).toBe("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+    expect(csp).not.toContain("form-action");
+    expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  };
+
+  it("says read-only when no write groups are on", async () => {
+    const res = await consent("");
+    const html = await res.text();
+    expect(html).toContain("wants to read your training data.");
+    expect(html).not.toContain("make changes");
+    expect(html).toContain("Test &#60;client&#62;");
+  });
+  it("lists the enabled write groups in plain English", async () => {
+    const html = await (await consent("calendar, thresholds")).text();
+    expect(html).toContain("wants to read your training data and make changes in intervals.icu: threshold settings (FTP, LTHR, max HR), calendar entries.");
+    expect(html).not.toContain("wellness notes");
+  });
+  it("sets the CSP and the two extra headers on the consent page", async () => {
+    expectHardening(await consent(""));
+  });
+  it("sets them on an error page too", async () => {
+    const res = await call("/authorize");
+    expect(res.status).toBe(400);
+    expectHardening(res);
   });
 });
 
