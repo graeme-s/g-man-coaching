@@ -145,7 +145,7 @@
 
     <section class="card" id="power">
       <h2>Power curve</h2>
-      <p class="cap">Best indoor power (rides with a power meter) at 5 s to 60 min, last 42 days against last 90 days.</p>
+      <p class="cap">Best indoor power (rides with a power meter) at the default effort lengths, 5 s to 60 min, last 42 days against last 90 days.</p>
       <p class="set" id="thresholds">FTP <b data-draw="s-ftp" data-source="today" data-row="0" data-field="ftp">—</b> W outdoor · <b data-draw="s-iftp" data-source="today" data-row="0" data-field="indoor_ftp">—</b> W indoor · LTHR <b data-draw="s-lthr" data-source="today" data-row="0" data-field="lthr">—</b> bpm · set <span data-draw="s-upd" data-source="today" data-row="0" data-field="settings_updated">—</span></p>
       <div class="scroll">
         <table data-source="power_share" data-row-key="secs">
@@ -521,13 +521,14 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
   });
 
   // Power curve table.
-  const EFFORT = {5: '5 s', 60: '1 min', 180: '3 min', 300: '5 min', 600: '10 min', 1200: '20 min', 3600: '60 min'};
+  // Effort length as a label: seconds under a minute, minutes under an hour, else hours.
+  const effort = (secs) => (secs < 60 ? `${fmt(secs, 0)} s` : secs < 3600 ? `${fmt(secs / 60, 0)} min` : `${fmt(secs / 3600, 0)} h`);
   dash.draw('p-rows', (tb) => {
     tb.replaceChildren(); const s = T('power_share');
     if (s.status !== 'ok') { const tr = tb.insertRow(), td = tr.insertCell(); td.colSpan = 4; td.textContent = s.status === 'error' ? 'Power curve failed to load.' : '—'; return; }
     s.data.forEach((r) => {
       const tr = tb.insertRow(); tr.setAttribute('data-key', encodeURIComponent(String(r.secs)));
-      tr.insertCell().textContent = EFFORT[r.secs] || `${r.secs} s`;
+      tr.insertCell().textContent = effort(r.secs);
       const c42 = tr.insertCell(); c42.className = 'n'; c42.textContent = r.w42 == null ? '—' : `${r.w42} W`; c42.title = r.date42 ? `Set ${day(r.date42)}` : '';
       const c90 = tr.insertCell(); c90.className = 'n'; c90.textContent = r.w90 == null ? '—' : `${r.w90} W`; c90.title = r.date90 ? `Set ${day(r.date90)}` : '';
       const cb = tr.insertCell(); const bar = document.createElement('div'); bar.className = 'zb';
