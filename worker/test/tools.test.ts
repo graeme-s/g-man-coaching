@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
-  activityTool, activityOutput, listActivitiesTool, listOutput, snapshotOutput, snapshotTool, toolDescriptions,
+  activityTool, activityOutput, listActivitiesTool, listOutput, snapshotOutput, snapshotTool, toolDescriptions, GLOSSARY, buildToolDescriptions,
   trendsOutput, trendsTool, weeklyOutput, calendarOutput, powerCurveOutput, hrCurveOutput, similarEffortsOutput,
   runPaceOutput, aerobicOutput, windowOutput,
 } from "../src/tools";
@@ -138,12 +138,21 @@ describe("list_activities", () => {
 });
 
 describe("descriptions", () => {
-  it("explain units and the fitness terms", () => {
-    for (const d of Object.values(toolDescriptions)) {
-      for (const word of ["kg", "ms", "bpm", "seconds", "metres", "W", "CTL", "ATL", "Form", "rampRate", "hrZoneTimes"]) {
-        expect(d).toContain(word);
-      }
+  it("the glossary explains units and the fitness terms", () => {
+    for (const word of ["kg", "ms", "bpm", "seconds", "metres", "W", "CTL", "ATL", "Form", "rampRate", "hrZoneTimes"]) {
+      expect(GLOSSARY).toContain(word);
     }
+  });
+  it("every read-tool description points to the glossary instead of repeating it", () => {
+    for (const d of Object.values(toolDescriptions)) {
+      expect(d).toContain("defined once in this server's instructions");
+      expect(d).not.toContain("Units: weight in kg");
+    }
+  });
+  it("dates are described in the TIMEZONE value, not a hard-coded zone", () => {
+    expect(JSON.stringify(buildToolDescriptions("America/New_York"))).not.toContain("Europe/London");
+    expect(buildToolDescriptions("America/New_York").get_calendar).toContain("America/New_York dates");
+    expect(toolDescriptions.get_calendar).toContain("Europe/London dates");
   });
 });
 

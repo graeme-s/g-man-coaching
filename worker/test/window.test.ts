@@ -220,8 +220,7 @@ describe("interval-stats source (#46)", () => {
   });
 });
 
-it("description carries the glossary and the use cases", () => {
-  expect(toolDescriptions.get_activity_window).toContain("Units: weight in kg");
+it("description carries the use cases", () => {
   expect(toolDescriptions.get_activity_window).toMatch(/cooldown/);
   expect(toolDescriptions.get_activity_window).toMatch(/climb/);
 });
