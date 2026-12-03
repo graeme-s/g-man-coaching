@@ -37,8 +37,8 @@ TIMEZONE = "Europe/London"
 # Form bands (issue #20): "percent" = form as % of CTL (default), "absolute" = CTL - ATL in points.
 FORM_BAND_MODE = "percent"
 # Write switches (issue #54). Comma list of the write groups that are ON: thresholds, calendar, notes, plan, wellness.
-# EMPTY = Claude cannot write anything to intervals.icu (no write tool even exists). Each group is turned on by its own
-# one-line PR that the owner approves, e.g. WRITE_GROUPS = "thresholds".
+# All five are on in production. EMPTY would mean Claude cannot write anything to intervals.icu (no write tool even
+# exists). Change this list in a PR the owner approves, e.g. WRITE_GROUPS = "thresholds".
 WRITE_GROUPS = "thresholds,calendar,notes,wellness,plan"
 
 # Secrets for the GitHub login (set with `npx wrangler secret put <NAME>`, never commit them):
