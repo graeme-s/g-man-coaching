@@ -1,0 +1,532 @@
+<meta name="dash-one-writer">
+<meta name="dash-form" content="dashboard">
+<style>
+.gm{display:grid;gap:var(--cds-gap-lg);font-family:var(--font-anthropic-sans);color:var(--color-fg)}
+.gm h1{font-family:var(--font-anthropic-serif);font-weight:400;font-size:var(--cds-font-size-title);margin:0;line-height:1.1}
+.gm .take{margin:6px 0 0;color:var(--color-fg-muted);font-size:var(--cds-font-size-body)}
+.gm .take b{color:var(--color-fg);font-weight:var(--cds-font-weight-medium)}
+.gm .row{display:grid;gap:var(--cds-gap-md);grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))}
+.gm .card{background:var(--color-panel);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-lg);min-width:0;display:flex;flex-direction:column;gap:var(--cds-gap-sm)}
+.gm h2{font-size:var(--cds-font-size-heading);font-weight:var(--cds-font-weight-medium);margin:0}
+.gm .cap{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);margin:0}
+.gm .big{font-family:var(--font-anthropic-serif);font-weight:400;font-size:var(--cds-font-size-title);font-variant-numeric:tabular-nums;line-height:1.1}
+.gm .unit{font-size:var(--cds-font-size-body);color:var(--color-fg-muted)}
+.gm .pill{display:inline-block;padding:2px 12px;border-radius:999px;font-weight:var(--cds-font-weight-medium);text-transform:capitalize;background:var(--cds-chart-muted);color:var(--color-bg)}
+.gm .pill[data-s=green]{background:var(--color-ok)}.gm .pill[data-s=amber]{background:var(--color-warn)}.gm .pill[data-s=red]{background:var(--color-bad)}
+.gm .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;font-variant-numeric:tabular-nums}
+.gm .kv dt{color:var(--color-fg-muted)}.gm .kv dd{margin:0}
+.gm ul.flags{margin:0;padding-left:18px}.gm ul.flags li{margin:2px 0}
+.gm .fig{position:relative;height:190px;min-width:0}
+.gm .fig.sm{height:46px}
+.gm .fig svg{display:block}
+.gm .gm-ax text{fill:var(--cds-text-secondary);font-size:var(--cds-font-size-caption)}
+.gm .gm-ax line{stroke:var(--cds-chart-grid)}.gm .gm-ax path{stroke:var(--cds-chart-axis)}
+.gm .gm-tip{position:absolute;z-index:2;pointer-events:none;background:var(--cds-surface-popover);border:1px solid var(--cds-border);box-shadow:var(--cds-shadow-popover);border-radius:6px;padding:4px 8px;font-size:var(--cds-font-size-caption);white-space:nowrap;color:var(--color-fg)}
+.gm .tiles{display:grid;gap:var(--cds-gap-sm);grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}
+.gm .tile{background:var(--color-panel);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-md);min-width:0;display:flex;flex-direction:column;gap:2px}
+.gm .tile .tv{font-family:var(--font-anthropic-serif);font-size:var(--cds-font-size-title);font-variant-numeric:tabular-nums;line-height:1.1;white-space:nowrap}
+.gm .chg{font-size:var(--cds-font-size-caption);white-space:nowrap;color:var(--color-fg-muted)}
+.gm .chg[data-g=good]{color:var(--color-ok)}.gm .chg[data-g=bad]{color:var(--color-bad)}
+.gm .legend{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;padding:0;list-style:none;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.gm .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.gm .scroll{overflow-x:auto}
+.gm table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:var(--cds-font-size-body)}
+.gm th{text-align:left;font-weight:var(--cds-font-weight-medium);color:var(--color-fg-muted);font-size:var(--cds-font-size-caption);padding:4px 8px 4px 0;border-bottom:1px solid var(--color-border-line);white-space:nowrap}
+.gm td{padding:6px 8px 6px 0;border-bottom:1px solid var(--color-border-line);vertical-align:top}
+.gm td.n,.gm th.n{text-align:right;white-space:nowrap}
+.gm .zb{display:flex;height:8px;border-radius:2px;overflow:hidden;min-width:70px;margin-top:6px}
+.gm .race{display:inline-block;margin-left:6px;font-size:var(--cds-font-size-caption);padding:0 6px;border-radius:999px;border:1px solid var(--color-border-line);color:var(--color-fg-muted)}
+.gm .set{margin:0;font-size:var(--cds-font-size-body);color:var(--color-fg-muted);font-variant-numeric:tabular-nums}.gm .set b{color:var(--color-fg);font-weight:var(--cds-font-weight-medium)}
+.gm ul.plan{margin:0;padding:0;list-style:none}.gm ul.plan li{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--color-border-line)}.gm ul.plan .st[data-done=yes]{color:var(--color-ok)}.gm ul.plan .st[data-done=no]{color:var(--color-fg-muted)}
+.gm .note{border-left:3px solid var(--color-warn);padding:4px 10px;margin:0}
+.gm .foot{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);margin:0}
+</style>
+
+<div class="gm">
+  <header id="top">
+    <h1>G Man Coaching</h1>
+    <p class="take">Readiness is <b data-draw="status-word" data-source="today" data-row="0" data-field="status" class="dash-skeleton">—</b>, form is <b data-draw="form-pct" data-source="today" data-row="0" data-field="form_pct" class="dash-skeleton">—</b>% of fitness (<b data-draw="form-zone" data-source="today" data-row="0" data-field="form_zone" class="dash-skeleton">—</b>), and <b data-draw="week-sessions" data-source="weekly" data-where="in_progress=true" data-field="sessions" class="dash-skeleton">—</b> of <b data-draw="week-target" data-source="weekly" data-where="in_progress=true" data-field="target" class="dash-skeleton">—</b> sessions are done this week.</p>
+    <p class="take" data-race="booked" hidden>Next race: <b data-draw="race-name" data-source="today" data-row="0" data-field="next_race_name">—</b> on <b data-draw="race-date" data-source="today" data-row="0" data-field="next_race_date">—</b>, <b data-draw="race-days" data-source="today" data-row="0" data-field="days_to_next_race">—</b> days to go.</p>
+    <p class="take" data-race="none" hidden>No race on the calendar.</p>
+    <p class="take" data-race="unknown" hidden>The calendar couldn't be read, so the next race isn't shown.</p>
+  </header>
+
+  <div class="row">
+    <section class="card" id="readiness">
+      <h2>Readiness</h2>
+      <p class="cap">Does a test or hard session go ahead today? Last night's readings compared with 60-day baselines.</p>
+      <p><span class="pill dash-skeleton" data-draw="status-pill" data-source="today" data-row="0" data-field="status">—</span></p>
+      <dl class="kv">
+        <dt>HRV</dt><dd><b data-draw="r-hrv" data-source="today" data-row="0" data-field="hrv" class="dash-skeleton">—</b><span data-unit="hrv"> ms</span>, normal <span data-draw="r-hrvlo" data-source="today" data-row="0" data-field="hrv_low_bound">—</span>–<span data-draw="r-hrvhi" data-source="today" data-row="0" data-field="hrv_high_bound">—</span> ms <span class="cap" data-draw="r-hrvlast" data-source="today"></span></dd>
+        <dt>Resting HR</dt><dd><b data-draw="r-rhr" data-source="today" data-row="0" data-field="rhr" class="dash-skeleton">—</b><span data-unit="rhr"> bpm</span>, baseline <span data-draw="r-rhrmean" data-source="today" data-row="0" data-field="rhr_mean">—</span> bpm <span class="cap" data-draw="r-rhrlast" data-source="today"></span></dd>
+        <dt>Sleep</dt><dd><b data-draw="r-sleep" data-source="today" data-row="0" data-field="sleep_hours" class="dash-skeleton">—</b><span data-unit="sleep_hours"> h</span> <span class="cap" data-draw="r-sleeplast" data-source="today"></span></dd>
+      </dl>
+      <ul class="flags" id="flags">
+        <li data-flag="hrv_low" hidden>HRV is below its normal range.</li>
+        <li data-flag="rhr_up" hidden>Resting HR is 5+ bpm above baseline two days running.</li>
+        <li data-flag="short_sleep" hidden>Under 6 hours' sleep last night.</li>
+        <li data-flag="form_high_risk" hidden>Form is in the high-risk zone.</li>
+        <li data-flag="none" hidden>No flags raised.</li>
+      </ul>
+      <p class="cap" data-pending hidden><span data-draw="r-pending" data-source="today" data-row="0" data-field="pending_flags">—</span> pending: overnight readings usually sync by 10am.</p>
+      <p class="cap" data-unknown hidden><span data-draw="r-unknown" data-source="today" data-row="0" data-field="unknown_flags">—</span> of 4 flags unknown (missing data), so the status rests on incomplete data.</p>
+    </section>
+
+    <section class="card" id="form">
+      <h2>Form</h2>
+      <p><span class="big" data-draw="f-form" data-source="today" data-row="0" data-field="form">—</span> <span class="unit">points, <span data-draw="form-pct" data-source="today" data-row="0" data-field="form_pct">—</span>% of fitness</span></p>
+      <p class="cap">Form = fitness (CTL) − fatigue (ATL). Colour bands are judged as a percentage of fitness, last 90 days.</p>
+      <div class="fig" data-draw="form-chart" data-source="daily today"></div>
+      <ul class="legend">
+        <li><i style="background:var(--color-warn)"></i>Transition &gt;20%</li>
+        <li><i style="background:var(--cds-chart-series-1,#3b82f6)" data-sw="fresh"></i>Fresh 5–20%</li>
+        <li><i style="background:var(--cds-chart-muted)"></i>Grey −10–5%</li>
+        <li><i style="background:var(--color-ok)"></i>Optimal −30 to −10%</li>
+        <li><i style="background:var(--color-bad)"></i>High risk &lt;−30%</li>
+      </ul>
+    </section>
+  </div>
+
+  <section class="card" id="load">
+    <h2>Fitness and fatigue</h2>
+    <p><span class="big" data-draw="l-ctl" data-source="today" data-row="0" data-field="ctl">—</span> <span class="unit">fitness (CTL)</span> &nbsp; <span class="big" data-draw="l-atl" data-source="today" data-row="0" data-field="atl">—</span> <span class="unit">fatigue (ATL)</span> &nbsp; <span class="unit">ramp <span data-draw="l-ramp" data-source="today" data-row="0" data-field="ramp">—</span> per week</span></p>
+    <div class="fig" data-draw="load-chart" data-source="daily"></div>
+    <ul class="legend"><li><i data-sw="0"></i>Fitness (42-day load)</li><li><i data-sw="1"></i>Fatigue (7-day load)</li></ul>
+  </section>
+
+  <section id="body">
+    <h2>Body and recovery</h2>
+    <p class="cap">7-day averages. The 28-day change compares the average of the readings in the last week with those around four weeks ago, so gaps in the data still give a figure. Dots are daily values, the line the 7-day average.</p>
+    <div class="tiles">
+      <div class="tile" id="t-weight"><span class="cap">Weight</span><span class="tv"><span data-draw="tv-weight" data-source="trend_summary" data-where="metric=weight" data-field="avg7" class="dash-skeleton">—</span> <span class="unit">kg</span></span><span class="chg" data-draw="tc-weight">—</span><div class="fig sm" data-draw="sp-weight" data-source="daily"></div></div>
+      <div class="tile" id="t-hrv"><span class="cap">HRV</span><span class="tv"><span data-draw="tv-hrv" data-source="trend_summary" data-where="metric=hrv" data-field="avg7" class="dash-skeleton">—</span> <span class="unit">ms</span></span><span class="chg" data-draw="tc-hrv">—</span><div class="fig sm" data-draw="sp-hrv" data-source="daily"></div></div>
+      <div class="tile" id="t-rhr"><span class="cap">Resting HR</span><span class="tv"><span data-draw="tv-restingHR" data-source="trend_summary" data-where="metric=restingHR" data-field="avg7" class="dash-skeleton">—</span> <span class="unit">bpm</span></span><span class="chg" data-draw="tc-restingHR">—</span><div class="fig sm" data-draw="sp-restingHR" data-source="daily"></div></div>
+      <div class="tile" id="t-sleep"><span class="cap">Sleep</span><span class="tv"><span data-draw="tv-sleepSecs" data-source="trend_summary" data-where="metric=sleepSecs" data-field="avg7" class="dash-skeleton">—</span> <span class="unit">h</span></span><span class="chg" data-draw="tc-sleepSecs">—</span><div class="fig sm" data-draw="sp-sleepSecs" data-source="daily"></div></div>
+      <div class="tile" id="t-eftp"><span class="cap">eFTP (latest)</span><span class="tv"><span data-draw="tv-eftp" data-source="trend_summary" data-where="metric=eftp" data-field="current" class="dash-skeleton">—</span> <span class="unit">W</span></span><span class="chg" data-draw="tc-eftp">—</span><div class="fig sm" data-draw="sp-eftp" data-source="daily"></div></div>
+      <div class="tile" id="t-steps"><span class="cap">Steps a day</span><span class="tv"><span data-draw="tv-steps" data-source="trend_summary" data-where="metric=steps" data-field="avg7" class="dash-skeleton">—</span></span><span class="chg" data-draw="tc-steps">—</span><span class="cap" data-draw="steps-now" data-source="today">—</span><div class="fig sm" data-draw="sp-steps" data-source="daily"></div></div>
+    </div>
+  </section>
+
+  <div class="row">
+    <section class="card" id="aerobic">
+      <h2>Aerobic efficiency</h2>
+      <p class="cap">Heart rate at the same power on indoor rides, last 28 days against the 28 days before. Lower heart rate means fitter. Each figure needs 10 minutes or more at that power.</p>
+      <p><span class="big" data-draw="ae-175" data-source="aerobic" data-where="watts=175" data-field="bpm_now">—</span> <span class="unit">bpm at 175 W</span> <span class="chg" data-draw="ae-175c">—</span></p>
+      <div class="scroll">
+        <table data-source="aerobic" data-row-key="watts">
+          <thead><tr><th>Power</th><th class="n" data-field="bpm_now">Last 28 days</th><th class="n" data-field="bpm_prev">28 days before</th><th class="n" data-field="change_bpm">Change</th></tr></thead>
+          <tbody data-draw="ae-rows"></tbody>
+        </table>
+      </div>
+      <p class="set">Z2 efficiency, latest ride: <b data-draw="tv-z2_efficiency" data-source="trend_summary" data-where="metric=z2_efficiency" data-field="current" class="dash-skeleton">—</b> W per bpm <span class="chg" data-draw="tc-z2_efficiency">—</span></p>
+      <p class="cap">Power divided by heart rate in Z2, on indoor rides with 20 minutes or more in Z2. Higher is fitter. Each dot is a ride, last 90 days.</p>
+      <div class="fig sm" data-draw="sp-z2_efficiency" data-source="daily"></div>
+    </section>
+
+    <section class="card" id="plan">
+      <h2>This week's plan</h2>
+      <p class="cap">Key sessions Claude has put on the Intervals calendar for this week, and whether a matching activity happened that day.</p>
+      <div data-plan="some" hidden>
+        <p><span class="big" data-draw="pl-done" data-source="week_plan" data-row="0" data-field="anchors_done">—</span> <span class="unit">of <span data-draw="pl-planned" data-source="week_plan" data-row="0" data-field="anchors_planned">—</span> key sessions done</span></p>
+        <ul class="plan" data-draw="pl-list" data-source="week_plan"></ul>
+      </div>
+      <p data-plan="none" hidden>Nothing planned by Claude this week. Planned sessions appear here once weekly planning is switched on and a week is written.</p>
+      <p data-plan="unknown" hidden>The calendar couldn't be read, so this week's plan isn't shown.</p>
+    </section>
+  </div>
+
+  <div class="row">
+    <section class="card" id="consistency">
+      <h2>Consistency</h2>
+      <p><span class="big" data-draw="week-sessions" data-source="weekly" data-where="in_progress=true" data-field="sessions">—</span> <span class="unit">of <span data-draw="week-target" data-source="weekly" data-where="in_progress=true" data-field="target">—</span> sessions this week · streak <span data-draw="w-streak" data-source="weekly" data-row="0" data-field="current_streak">—</span> weeks</span></p>
+      <p class="cap">Rides, runs and strength of 15 minutes or more count; walks and duplicates don't. Last 8 weeks, Monday to Sunday.</p>
+      <div class="fig" data-draw="w-chart" data-source="weekly"></div>
+    </section>
+
+    <section class="card" id="power">
+      <h2>Power curve</h2>
+      <p class="cap">Best indoor power (rides with a power meter) at 5 s to 60 min, last 42 days against last 90 days.</p>
+      <p class="set" id="thresholds">FTP <b data-draw="s-ftp" data-source="today" data-row="0" data-field="ftp">—</b> W outdoor · <b data-draw="s-iftp" data-source="today" data-row="0" data-field="indoor_ftp">—</b> W indoor · LTHR <b data-draw="s-lthr" data-source="today" data-row="0" data-field="lthr">—</b> bpm · set <span data-draw="s-upd" data-source="today" data-row="0" data-field="settings_updated">—</span></p>
+      <div class="scroll">
+        <table data-source="power" data-row-key="secs">
+          <thead><tr><th>Effort</th><th class="n" data-field="w42">42 days</th><th class="n" data-field="w90">90 days</th><th>42 vs 90</th></tr></thead>
+          <tbody data-draw="p-rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <section class="card" id="activities">
+    <h2>Recent activities</h2>
+    <p class="cap">Last 14 days, newest first. Load is the training load behind fitness and fatigue (power-based where there is power); HR load is shown under it when it differs. The bar shows time in each heart-rate zone.</p>
+    <p class="note" id="dupnote" hidden><span data-draw="d-dups" data-source="today" data-row="0" data-field="duplicates">—</span> possible duplicate activity found, adding <span data-draw="d-load" data-source="today" data-row="0" data-field="duplicate_load_7d">—</span> load this week. Delete it in Intervals.icu: fitness and fatigue still include it.</p>
+    <div class="scroll">
+      <table data-source="activities" data-row-key="startLocal">
+        <thead><tr><th>Date</th><th>Session</th><th class="n">Time</th><th class="n">km</th><th class="n" data-field="avgPower">Avg W</th><th class="n" data-field="normalisedPower">NP</th><th class="n" data-field="avgHR">Avg HR</th><th class="n" data-field="trainingLoad">Load</th></tr></thead>
+        <tbody data-draw="a-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <p class="foot">Data as of <span data-draw="t-asof" data-source="today" data-row="0" data-field="as_of">—</span>. Activities last synced <span data-draw="t-act" data-source="today" data-row="0" data-field="last_activity_sync">—</span>, wellness <span data-draw="t-well" data-source="today" data-row="0" data-field="last_wellness_sync">—</span>. From intervals.icu via the G Man Coaching connector.</p>
+</div>
+
+<script>
+{
+  // Turn the connector's answers into rows (reshaping only; rounding to the precision shown).
+  const r1 = (v, d) => (v == null || isNaN(v) ? null : +(+v).toFixed(d));
+  dash.loader('today', {description: 'Flattens get_snapshot into one row: fitness, readiness, wellness, duplicates and sync times.', fn: ({answer}) => {
+    const a = answer || {}, r = a.readiness || {}, w = a.wellness || {}, f = a.fitness || {}, fm = r.form || {}, fl = r.flags || {};
+    const flag = (k) => (k in fl ? fl[k] : null), sp = a.settings?.sports || {};
+    return [{
+      as_of: a.as_of ?? null, ctl: r1(f.ctl, 1), atl: r1(f.atl, 1), ramp: r1(f.rampRate, 1),
+      form: r1(fm.value, 1), form_pct: r1(fm.percent, 0), form_zone: fm.zone ?? null, form_mode: fm.mode ?? null,
+      status: r.status ?? null, unknown_flags: r.unknown_flags ?? null,
+      hrv_low: flag('hrv_low'), rhr_up: flag('rhr_up'), short_sleep: flag('short_sleep'), form_high_risk: flag('form_high_risk'),
+      hrv: r1(r.hrv?.today ?? w.hrv, 0), hrv_low_bound: r1(r.hrv?.low, 0), hrv_high_bound: r1(r.hrv?.high, 0), hrv_date: r.hrv?.date ?? null,
+      rhr: r1(w.restingHR, 0), rhr_mean: r1(r.restingHR?.mean, 0), sleep_hours: r1(r.sleep?.last_night_hours, 1),
+      // Last known overnight readings: context only, from an earlier night, never used for the flags.
+      hrv_last: r1(r.hrv?.last_known?.value, 0), hrv_last_date: r.hrv?.last_known?.date ?? null,
+      rhr_last: r1(r.restingHR?.last_known?.value, 0), rhr_last_date: r.restingHR?.last_known?.date ?? null,
+      sleep_last: r1(r.sleep?.last_known?.hours, 1), sleep_last_date: r.sleep?.last_known?.date ?? null,
+      // Overnight status: recorded, pending (before about 10am) or not_recorded.
+      hrv_status: r.hrv?.status ?? null, rhr_status: r.restingHR?.status ?? null, sleep_status: r.sleep?.status ?? null, pending_flags: r.pending_flags ?? 0,
+      // Steps: today's running count, yesterday's total, and which one to headline (yesterday before midday).
+      steps_today: w.steps ?? null, steps_yesterday: w.steps_yesterday?.value ?? null, steps_yesterday_date: w.steps_yesterday?.date ?? null, steps_display: w.steps_display ?? null,
+      duplicates: (a.possible_duplicates || []).length, duplicate_load_7d: r1(a.duplicate_load_7d ?? 0, 0),
+      last_activity_sync: a.last_activity_sync ?? null, last_wellness_sync: a.last_wellness_sync ?? null,
+      // Thresholds from intervals.icu's sport settings (one record covers Ride and VirtualRide).
+      ftp: (sp.Ride || sp.VirtualRide || {}).ftp ?? null, indoor_ftp: (sp.VirtualRide || sp.Ride || {}).indoor_ftp ?? null,
+      lthr: (sp.Ride || sp.VirtualRide || {}).lthr ?? null, settings_updated: (sp.Ride || sp.VirtualRide || {}).updated ?? null,
+      // Next race on the calendar; none booked leaves these empty, calendar_unavailable says it couldn't be read.
+      next_race_name: a.next_race?.name ?? null, next_race_date: a.next_race?.date ?? null, next_race_category: a.next_race?.category ?? null,
+      days_to_next_race: a.days_to_next_race ?? a.next_race?.days_until ?? null, calendar_unavailable: !!a.calendar_unavailable,
+    }];
+  }});
+  dash.loader('activities', {description: 'The activities list from list_activities.', fn: ({answer}) =>
+    (answer?.activities || []).map((x) => ({startLocal: x.startLocal ?? x.date, date: x.date, name: x.name, type: x.type, movingTimeSecs: x.movingTimeSecs ?? null,
+      distanceMetres: x.distanceMetres ?? null, avgHR: x.avgHR ?? null, hrLoad: x.hrLoad ?? null, trainingLoad: x.trainingLoad ?? null, avgPower: x.avgPower ?? null, normalisedPower: x.normalisedPower ?? null, hrZoneTimes: JSON.stringify(x.hrZoneTimes || [])}))});
+  dash.loader('daily', {description: 'One row per day from get_trends: raw values and 7-day averages (sleep in hours).', fn: ({answer}) => {
+    const m = answer?.metrics || {}, by = new Map();
+    const put = (arr, col, k = 1) => (arr || []).forEach((p) => { const row = by.get(p.date) || {date: p.date}; row[col] = p.value == null ? null : p.value * k; by.set(p.date, row); });
+    put(m.weight?.series, 'weight'); put(m.weight?.rolling7, 'weight7'); put(m.hrv?.series, 'hrv'); put(m.hrv?.rolling7, 'hrv7');
+    put(m.restingHR?.series, 'restingHR'); put(m.restingHR?.rolling7, 'restingHR7'); put(m.sleepSecs?.series, 'sleepSecs', 1 / 3600); put(m.sleepSecs?.rolling7, 'sleepSecs7', 1 / 3600);
+    put(m.steps?.series, 'steps'); put(m.steps?.rolling7, 'steps7'); put(m.eftp?.series, 'eftp'); put(m.ctl?.series, 'ctl'); put(m.atl?.series, 'atl');
+    put(m.form?.series, 'form'); put(m.form_pct?.series, 'form_pct'); put(m.z2_efficiency?.series, 'z2_efficiency');
+    const columns = ['date', 'weight', 'weight7', 'hrv', 'hrv7', 'restingHR', 'restingHR7', 'sleepSecs', 'sleepSecs7', 'steps', 'steps7', 'eftp', 'ctl', 'atl', 'form', 'form_pct', 'z2_efficiency'];
+    const rows = [...by.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
+    rows.forEach((row) => columns.forEach((c) => { if (!(c in row)) row[c] = null; }));
+    return {columns, rows};
+  }});
+  dash.loader('trend_summary', {description: 'One row per metric from get_trends: latest value, 7-day average and changes (sleep in hours).', fn: ({answer}) => {
+    const m = answer?.metrics || {};
+    const dp = {weight: 1, hrv: 0, restingHR: 0, sleepSecs: 1, eftp: 0, steps: 0, ctl: 1, atl: 1, form_pct: 0, ramp: 1, z2_efficiency: 2};
+    const cdp = {weight: 1, hrv: 1, restingHR: 1, sleepSecs: 2, eftp: 0, steps: 0, ctl: 1, atl: 1, form_pct: 0, ramp: 1, z2_efficiency: 2};
+    return Object.keys(dp).map((k) => { const s = m[k] || {}, c = k === 'sleepSecs' ? 1 / 3600 : 1, f = (v, d) => r1(v == null ? null : v * c, d);
+      return {metric: k, current: f(s.current, dp[k]), avg7: f(s.avg7, dp[k]), change7d: f(s.change7d, cdp[k]), change28d: f(s.change28d, cdp[k]), direction: s.direction ?? null,
+        now_n: s.change28d_basis?.now_n ?? null, then_n: s.change28d_basis?.then_n ?? null, low_data: !!s.low_data}; });
+  }});
+  dash.loader('weekly', {description: 'One row per ISO week from get_weekly_summary, oldest first, with the current streak on each row.', fn: ({answer}) =>
+    (answer?.weeks || []).map((w) => ({week_start: w.week_start, in_progress: !!w.in_progress, sessions: w.sessions ?? 0, target: w.target ?? answer.target ?? 5, hit: !!w.hit,
+      ride_hours: r1(w.by_sport?.ride?.hours ?? 0, 1), load: r1((w.by_sport?.ride?.load ?? 0) + (w.by_sport?.run?.load ?? 0) + (w.by_sport?.strength?.load ?? 0), 0),
+      current_streak: answer.current_streak ?? 0}))});
+  dash.loader('aerobic', {description: 'One row per power bucket from get_aerobic_efficiency: heart rate and minutes in each 28-day window, and the change.', fn: ({answer}) =>
+    (answer?.buckets || []).map((b) => ({watts: b.watts, bpm_now: b.current?.bpm ?? null, min_now: b.current?.minutes ?? null, bpm_prev: b.previous?.bpm ?? null, min_prev: b.previous?.minutes ?? null,
+      change_bpm: b.change_bpm ?? null, direction: b.direction ?? null, unavailable: !!answer.aerobic_efficiency_unavailable}))});
+  dash.loader('week_plan', {description: "One row for this week's plan from get_weekly_summary: counts of key and bonus sessions planned and done, and the sessions themselves.", fn: ({answer}) => {
+    const p = answer?.planned || {};
+    return [{week: p.week ?? null, anchors_planned: p.anchors_planned ?? 0, anchors_done: p.anchors_done ?? 0, bonus_planned: p.bonus_planned ?? 0, bonus_done: p.bonus_done ?? 0,
+      unavailable: !!answer?.planned_unavailable, sessions: JSON.stringify((p.sessions || []).map((x) => ({date: x.date, kind: x.kind, name: x.name, type: x.type, done: x.done})))}];
+  }});
+  dash.loader('power', {description: 'One row per effort length from get_power_curve, 42-day and 90-day bests side by side.', fn: ({answer}) => {
+    const wins = answer?.windows || [], w42 = wins.find((w) => w.days === 42) || {}, w90 = wins.find((w) => w.days === 90) || {};
+    return (answer?.durations_secs || []).map((s) => { const a = (w42.bests || []).find((b) => b.secs === s), b = (w90.bests || []).find((x) => x.secs === s);
+      return {secs: s, w42: a?.watts ?? null, date42: a?.date ?? null, w90: b?.watts ?? null, date90: b?.date ?? null}; });
+  }});
+}
+</script>
+
+<script>
+{
+  const T = (id) => dash.data(id);
+  const one = (id) => { const s = T(id); return s.status === 'ok' && s.data.length ? s.data[0] : null; };
+  const settle = (el, id) => { if (T(id).status !== 'loading') el.classList.remove('dash-skeleton'); };
+  const fmt = (v, d) => (v == null || isNaN(v) ? '—' : d3.format(`,.${d}f`)(v));
+  const signed = (v, d) => (v == null || isNaN(v) ? '—' : (v > 0 ? '+' : '') + d3.format(`,.${d}f`)(v));
+  const when = (iso) => { if (!iso) return '—'; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString('en-GB', {timeZone: 'Europe/London', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}); };
+  const day = (s) => (s ? d3.utcFormat('%a %-d %b')(new Date(s.slice(0, 10) + 'T00:00:00Z')) : '—');
+  const col = (i) => dash.colors[i % dash.colors.length];
+
+  // Simple text drawings from the one-row "today" source.
+  const txt = (name, id, fn) => dash.draw(name, (el) => { settle(el, id); const r = one(id); el.textContent = r ? fn(r) : '—'; });
+  txt('status-word', 'today', (r) => r.status ?? '—');
+  dash.draw('status-pill', (el) => { settle(el, 'today'); const r = one('today'); el.textContent = r?.status ?? '—'; el.setAttribute('data-s', r?.status ?? ''); });
+  txt('form-pct', 'today', (r) => signed(r.form_pct, 0));
+  txt('form-zone', 'today', (r) => (r.form_zone ?? '—').replace('_', ' '));
+  txt('f-form', 'today', (r) => signed(r.form, 1));
+  // Overnight readings: a value from last night, else "not recorded" plus the last known reading and its night.
+  const notRec = 'not recorded last night';
+  const missing = (st) => (st === 'pending' ? 'pending (usually syncs by 10am)' : notRec);
+  txt('r-hrv', 'today', (r) => (r.hrv == null ? missing(r.hrv_status) : fmt(r.hrv, 0)));
+  txt('r-hrvlast', 'today', (r) => (r.hrv == null && r.hrv_last != null ? `(last: ${fmt(r.hrv_last, 0)} ms, ${day(r.hrv_last_date)})` : ''));
+  txt('r-rhrlast', 'today', (r) => (r.rhr == null && r.rhr_last != null ? `(last: ${fmt(r.rhr_last, 0)} bpm, ${day(r.rhr_last_date)})` : ''));
+  txt('r-sleeplast', 'today', (r) => (r.sleep_hours == null && r.sleep_last != null ? `(last: ${fmt(r.sleep_last, 1)} h, ${day(r.sleep_last_date)})` : ''));
+  txt('r-hrvlo', 'today', (r) => fmt(r.hrv_low_bound, 0));
+  txt('r-hrvhi', 'today', (r) => fmt(r.hrv_high_bound, 0));
+  txt('r-rhr', 'today', (r) => (r.rhr == null ? missing(r.rhr_status) : fmt(r.rhr, 0)));
+  txt('r-rhrmean', 'today', (r) => fmt(r.rhr_mean, 0));
+  txt('r-sleep', 'today', (r) => (r.sleep_hours == null ? missing(r.sleep_status) : fmt(r.sleep_hours, 1)));
+  txt('r-pending', 'today', (r) => fmt(r.pending_flags, 0));
+  // Steps line under the steps tile: yesterday's total before midday, today's count so far after.
+  txt('steps-now', 'today', (r) => (r.steps_display === 'today'
+    ? (r.steps_today == null ? 'So far today: —' : `So far today: ${fmt(r.steps_today, 0)}`)
+    : (r.steps_yesterday == null ? 'Yesterday: —' : `Yesterday: ${fmt(r.steps_yesterday, 0)}`)));
+  txt('r-unknown', 'today', (r) => fmt(r.unknown_flags, 0));
+  txt('l-ctl', 'today', (r) => fmt(r.ctl, 1));
+  txt('l-atl', 'today', (r) => fmt(r.atl, 1));
+  txt('l-ramp', 'today', (r) => signed(r.ramp, 1));
+  txt('d-dups', 'today', (r) => fmt(r.duplicates, 0));
+  txt('d-load', 'today', (r) => fmt(r.duplicate_load_7d, 0));
+  txt('t-asof', 'today', (r) => when(r.as_of));
+  txt('race-name', 'today', (r) => r.next_race_name ?? '—');
+  txt('race-date', 'today', (r) => day(r.next_race_date));
+  txt('race-days', 'today', (r) => fmt(r.days_to_next_race, 0));
+  txt('s-ftp', 'today', (r) => fmt(r.ftp, 0));
+  txt('s-iftp', 'today', (r) => fmt(r.indoor_ftp, 0));
+  txt('s-lthr', 'today', (r) => fmt(r.lthr, 0));
+  txt('s-upd', 'today', (r) => day(r.settings_updated));
+  txt('t-act', 'today', (r) => when(r.last_activity_sync));
+  txt('t-well', 'today', (r) => when(r.last_wellness_sync));
+
+  // Show the raised flags, the unknown-flags line and the duplicate notice.
+  dash.onData(() => {
+    const r = one('today');
+    const keys = ['hrv_low', 'rhr_up', 'short_sleep', 'form_high_risk'];
+    document.querySelectorAll('#flags li[data-flag]').forEach((li) => {
+      const k = li.getAttribute('data-flag');
+      li.hidden = !r || (k === 'none' ? keys.some((x) => r[x] === true) : r[k] !== true);
+    });
+    document.querySelectorAll('[data-unknown]').forEach((p) => { p.hidden = !(r && r.unknown_flags > 0); });
+    document.querySelectorAll('[data-pending]').forEach((p) => { p.hidden = !(r && r.pending_flags > 0); });
+    // Hide a unit when its reading wasn't recorded.
+    document.querySelectorAll('[data-unit]').forEach((u) => { u.hidden = !r || r[u.getAttribute('data-unit')] == null; });
+    // Next race: one of three sentences.
+    const race = !r ? null : r.calendar_unavailable ? 'unknown' : r.next_race_date ? 'booked' : 'none';
+    document.querySelectorAll('[data-race]').forEach((p) => { p.hidden = p.getAttribute('data-race') !== race; });
+    // This week's plan: the list, nothing planned, or couldn't be read.
+    const wp = T('week_plan'), w0 = wp.status === 'ok' && wp.data.length ? wp.data[0] : null;
+    const plan = !w0 ? null : w0.unavailable ? 'unknown' : (w0.anchors_planned + w0.bonus_planned) > 0 ? 'some' : 'none';
+    document.querySelectorAll('[data-plan]').forEach((p) => { p.hidden = p.getAttribute('data-plan') !== plan; });
+    document.querySelectorAll('#dupnote').forEach((p) => { p.hidden = !(r && r.duplicates > 0); });
+    document.querySelectorAll('.legend i[data-sw]').forEach((i) => { const k = i.getAttribute('data-sw'); i.style.background = k === 'fresh' ? col(0) : col(+k); });
+  });
+
+  // This week and streak from the weekly source.
+  const thisWeek = () => { const s = T('weekly'); return s.status === 'ok' ? s.data.find((w) => w.in_progress) || null : null; };
+  dash.draw('week-sessions', (el) => { settle(el, 'weekly'); const w = thisWeek(); el.textContent = w ? fmt(w.sessions, 0) : '—'; });
+  dash.draw('week-target', (el) => { settle(el, 'weekly'); const w = thisWeek(); el.textContent = w ? fmt(w.target, 0) : '—'; });
+  dash.draw('w-streak', (el) => { settle(el, 'weekly'); const s = T('weekly'); el.textContent = s.status === 'ok' && s.data.length ? fmt(s.data[0].current_streak, 0) : '—'; });
+
+  // A line chart with an optional band background and a tooltip.
+  const chart = (el, rows, series, o = {}) => {
+    el.replaceChildren();
+    const W = el.clientWidth, H = el.clientHeight;
+    const data = rows.map((r) => ({...r, d: new Date(r.date + 'T00:00:00Z')}));
+    const vals = data.flatMap((r) => series.map((s) => r[s.key])).filter((v) => v != null && !isNaN(v));
+    if (!W || !H || !vals.length) { el.textContent = '—'; return; }
+    // Room for the widest y label on the left and the last date label, which hangs past its tick, on the right.
+    const axes = o.axes !== false, m = {t: 8, r: axes ? 22 : 3, b: axes ? 22 : 3, l: axes ? 46 : 3};
+    const x = d3.scaleUtc().domain(d3.extent(data, (r) => r.d)).range([m.l, W - m.r]);
+    let [lo, hi] = d3.extent(vals); if (o.range) { lo = Math.min(lo, o.range[0]); hi = Math.max(hi, o.range[1]); }
+    const pad = (hi - lo) * 0.08 || 1; let dom = [lo - pad, hi + pad];
+    // A capped scale keeps everyday values readable; anything beyond is marked at the edge below.
+    if (o.clamp) dom = [Math.max(dom[0], o.clamp[0]), Math.min(dom[1], o.clamp[1])];
+    const y = d3.scaleLinear().domain(dom).range([H - m.b, m.t]); if (axes && !o.clamp) y.nice();
+    const svg = d3.select(el).append('svg').attr('width', W).attr('height', H).attr('role', 'img').attr('aria-label', o.label || '');
+    (o.bands || []).forEach((b) => { const [d0, d1] = y.domain(), top = y(Math.min(b.hi, d1)), bot = y(Math.max(b.lo, d0));
+      if (bot > top) svg.append('rect').attr('x', m.l).attr('y', top).attr('width', W - m.l - m.r).attr('height', bot - top).style('fill', b.c).style('opacity', 0.16); });
+    if (axes) {
+      svg.append('g').attr('class', 'gm-ax').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x).ticks(W < 420 ? 3 : 6).tickFormat(d3.utcFormat('%-d %b')).tickSizeOuter(0));
+      svg.append('g').attr('class', 'gm-ax').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(4).tickSize(-(W - m.l - m.r)).tickFormat(d3.format('~f'))).call((g) => g.select('.domain').remove());
+    }
+    if (o.zero) svg.append('line').attr('x1', m.l).attr('x2', W - m.r).attr('y1', y(0)).attr('y2', y(0)).style('stroke', 'var(--cds-chart-reference)');
+    const cid = 'gmclip' + Math.random().toString(36).slice(2);
+    if (o.clamp) svg.append('clipPath').attr('id', cid).append('rect').attr('x', m.l).attr('y', m.t).attr('width', Math.max(0, W - m.l - m.r)).attr('height', Math.max(0, H - m.t - m.b));
+    series.forEach((s) => {
+      if (s.dots) svg.append('g').selectAll('circle').data(data.filter((r) => r[s.key] != null)).join('circle').attr('cx', (r) => x(r.d)).attr('cy', (r) => y(r[s.key])).attr('r', 1.6).style('fill', s.c).style('opacity', 0.35);
+      else svg.append('path').datum(data).attr('d', d3.line().defined((r) => r[s.key] != null).x((r) => x(r.d)).y((r) => y(r[s.key])).curve(s.step ? d3.curveStepAfter : d3.curveLinear)).attr('clip-path', o.clamp ? `url(#${cid})` : null).style('fill', 'none').style('stroke', s.c).style('stroke-width', s.w || 2).style('stroke-linejoin', 'round');
+    });
+    // Off-scale spikes: one marker per run of days beyond the cap, at the run's most extreme day, labelled with its true value and date.
+    if (o.clamp) series.forEach((s) => {
+      const [d0, d1] = y.domain(), runs = []; let cur = null;
+      data.forEach((r) => { const v = r[s.key], side = v == null ? 0 : v < d0 ? -1 : v > d1 ? 1 : 0;
+        if (side && cur && cur.side === side) { if (Math.abs(v) > Math.abs(cur.r[s.key])) cur.r = r; }
+        else if (side) { cur = {side, r}; runs.push(cur); }
+        else if (v != null) cur = null; });
+      // Every run gets a marker; labels go on the most extreme first, and one that would collide with a placed label is left off.
+      const placed = [];
+      runs.slice().sort((a, b) => Math.abs(b.r[s.key]) - Math.abs(a.r[s.key])).forEach(({side, r}) => {
+        const px = x(r.d), edge = side < 0 ? H - m.b : m.t;
+        svg.append('path').attr('d', d3.symbol(d3.symbolTriangle, 36)()).attr('transform', `translate(${px},${edge + (side < 0 ? -5 : 5)}) rotate(${side < 0 ? 180 : 0})`).style('fill', s.c);
+        const t = svg.append('text').attr('x', px).attr('y', edge + (side < 0 ? -13 : 20)).attr('text-anchor', 'middle')
+          .style('font-size', 'var(--cds-font-size-caption)').style('fill', 'var(--color-fg)').style('paint-order', 'stroke').style('stroke', 'var(--color-panel)').style('stroke-width', 3)
+          .text(`${signed(r[s.key], s.dp ?? 1)}${s.short ?? ''} (${d3.utcFormat('%-d %b')(r.d)})`);
+        const tw = t.node().getComputedTextLength();
+        let left = px - tw / 2;
+        if (px + tw / 2 > W - m.r) { t.attr('text-anchor', 'end').attr('x', W - m.r); left = W - m.r - tw; }
+        else if (left < m.l) { t.attr('text-anchor', 'start').attr('x', m.l); left = m.l; }
+        if (placed.some((p) => p.side === side && left < p.right + 6 && left + tw > p.left - 6)) t.remove();
+        else placed.push({side, left, right: left + tw});
+      });
+    });
+    const tip = document.createElement('div'); tip.className = 'gm-tip'; tip.hidden = true; el.appendChild(tip);
+    const hl = svg.append('line').style('stroke', 'var(--cds-chart-axis)').style('opacity', 0);
+    svg.append('rect').attr('x', m.l).attr('y', 0).attr('width', Math.max(0, W - m.l - m.r)).attr('height', H).style('fill', 'transparent')
+      .on('pointermove', (ev) => {
+        const [px] = d3.pointer(ev), r = data[d3.leastIndex(data, (q) => Math.abs(q.d - x.invert(px)))];
+        hl.attr('x1', x(r.d)).attr('x2', x(r.d)).attr('y1', m.t).attr('y2', H - m.b).style('opacity', 1);
+        tip.replaceChildren(); const h = document.createElement('b'); h.textContent = d3.utcFormat('%a %-d %b')(r.d); tip.appendChild(h);
+        series.filter((s) => s.name).forEach((s) => { const l = document.createElement('div'); l.textContent = `${s.name}: ${fmt(r[s.key], s.dp ?? 1)}${s.unit || ''}`; tip.appendChild(l); });
+        tip.hidden = false; tip.style.left = Math.max(0, Math.min(x(r.d) + 10, W - tip.offsetWidth - 2)) + 'px'; tip.style.top = '2px';
+      })
+      .on('pointerleave', () => { tip.hidden = true; hl.style('opacity', 0); });
+  };
+  const daily = () => { const s = T('daily'); return s.status === 'ok' ? s.data : null; };
+
+  dash.draw('form-chart', (el) => {
+    const rows = daily(), t = one('today'); if (!rows) { el.replaceChildren(); el.textContent = '—'; return; }
+    const pct = !t || t.form_mode !== 'absolute', key = pct ? 'form_pct' : 'form';
+    chart(el, rows, [{key, c: 'var(--color-fg)', w: 1.8, name: 'Form', unit: pct ? '% of fitness' : ' points', short: pct ? '%' : '', dp: pct ? 0 : 1}], {
+      zero: true, range: [-35, 25], clamp: [-60, 60], label: 'Form over the last 90 days with Intervals form bands; scale capped at plus or minus 60, with values beyond marked at the edge',
+      bands: [{lo: 20, hi: 1e9, c: 'var(--color-warn)'}, {lo: 5, hi: 20, c: col(0)}, {lo: -10, hi: 5, c: 'var(--cds-chart-muted)'}, {lo: -30, hi: -10, c: 'var(--color-ok)'}, {lo: -1e9, hi: -30, c: 'var(--color-bad)'}],
+    });
+  });
+  dash.draw('load-chart', (el) => {
+    const rows = daily(); if (!rows) { el.replaceChildren(); el.textContent = '—'; return; }
+    chart(el, rows, [{key: 'ctl', c: col(0), name: 'Fitness'}, {key: 'atl', c: col(1), w: 1.4, name: 'Fatigue'}], {label: 'Fitness and fatigue over the last 90 days'});
+  });
+
+  // Body and recovery tiles: value, 28-day change coloured by whether it's good, and a sparkline.
+  const TILES = {weight: {dp: 1, good: -1, u: ' kg'}, hrv: {dp: 0, good: 1, u: ' ms'}, restingHR: {dp: 0, good: -1, u: ' bpm'}, sleepSecs: {dp: 1, good: 1, u: ' h'}, eftp: {dp: 0, good: 1, u: ' W', step: true}, steps: {dp: 0, good: 1, u: ''}, z2_efficiency: {dp: 2, good: 1, u: ' W/bpm', cur: true, sparse: true}};
+  const sum = (k) => { const s = T('trend_summary'); return s.status === 'ok' ? s.data.find((r) => r.metric === k) || null : null; };
+  Object.entries(TILES).forEach(([k, o]) => {
+    dash.draw('tv-' + k, (el) => { settle(el, 'trend_summary'); const r = sum(k); el.textContent = r ? fmt(k === 'eftp' || o.cur ? r.current : r.avg7, o.dp) : '—'; });
+    dash.draw('tc-' + k, (el) => {
+      const r = sum(k); el.removeAttribute('data-g');
+      if (!r || r.change28d == null) { el.textContent = '28 days: —'; return; }
+      const arrow = r.direction === 'up' ? '▲' : r.direction === 'down' ? '▼' : '▬';
+      el.textContent = k === 'sleepSecs' ? `${arrow} ${signed(r.change28d * 60, 0)} min in 28 days`
+        : `${arrow} ${signed(r.change28d, ['hrv', 'restingHR', 'weight'].includes(k) ? 1 : o.dp)}${o.u} in 28 days`;
+      // When few readings sit behind the change, say so on the tile.
+      if (r.low_data) el.textContent += ` · low data (${r.now_n ?? '?'} vs ${r.then_n ?? '?'} readings)`;
+      if (r.direction === 'up' || r.direction === 'down') el.setAttribute('data-g', (r.direction === 'up') === (o.good > 0) ? 'good' : 'bad');
+    });
+    dash.draw('sp-' + k, (el) => {
+      let rows = daily(); if (!rows) { el.replaceChildren(); el.textContent = ''; return; }
+      // Sparse metrics (one value per qualifying ride) are drawn point to point between rides.
+      if (o.sparse) { rows = rows.filter((r) => r[k] != null); chart(el, rows, [{key: k, c: col(0), name: 'Ride', unit: o.u, dp: o.dp}, {key: k, c: col(0), dots: true}], {axes: false, label: `${k} per ride over the last 90 days`}); return; }
+      const ser = o.step ? [{key: k, c: col(0), step: true, name: 'eFTP', unit: o.u, dp: o.dp}]
+        : [{key: k, c: col(0), dots: true, name: 'Day', unit: o.u, dp: o.dp}, {key: k + '7', c: col(0), w: 1.6, name: '7-day avg', unit: o.u, dp: o.dp}];
+      chart(el, rows, ser, {axes: false, label: `${k} over the last 90 days`});
+    });
+  });
+
+  // Weekly sessions against the target.
+  dash.draw('w-chart', (el) => {
+    el.replaceChildren(); const s = T('weekly'); if (s.status !== 'ok' || !s.data.length) { el.textContent = '—'; return; }
+    const d = s.data, W = el.clientWidth, H = el.clientHeight, m = {t: 18, r: 4, b: 22, l: 4}, tgt = d[d.length - 1].target ?? 5;
+    const x = d3.scaleBand().domain(d.map((r) => r.week_start)).range([m.l, W - m.r]).padding(0.25);
+    const y = d3.scaleLinear().domain([0, Math.max(tgt, d3.max(d, (r) => r.sessions)) + 0.5]).range([H - m.b, m.t]);
+    const svg = d3.select(el).append('svg').attr('width', W).attr('height', H).attr('role', 'img').attr('aria-label', 'Sessions per week for the last 8 weeks against the target');
+    const g = svg.selectAll('g.w').data(d).join('g');
+    g.append('rect').attr('x', (r) => x(r.week_start)).attr('width', x.bandwidth()).attr('y', (r) => y(r.sessions)).attr('height', (r) => y(0) - y(r.sessions))
+      .style('fill', (r) => (r.hit ? 'var(--color-ok)' : r.in_progress ? col(0) : 'var(--cds-chart-muted)')).style('opacity', (r) => (r.in_progress && !r.hit ? 0.6 : 1));
+    g.append('text').attr('x', (r) => x(r.week_start) + x.bandwidth() / 2).attr('y', (r) => y(r.sessions) - 4).attr('text-anchor', 'middle').style('font-size', 'var(--cds-font-size-caption)').style('fill', 'var(--color-fg)').text((r) => r.sessions);
+    g.append('text').attr('x', (r) => x(r.week_start) + x.bandwidth() / 2).attr('y', H - 6).attr('text-anchor', 'middle').style('font-size', 'var(--cds-font-size-caption)').style('fill', 'var(--cds-text-secondary)')
+      .text((r, i) => (W < 380 && i % 2 ? '' : d3.utcFormat('%-d %b')(new Date(r.week_start + 'T00:00:00Z'))));
+    svg.append('line').attr('x1', m.l).attr('x2', W - m.r).attr('y1', y(tgt)).attr('y2', y(tgt)).style('stroke', 'var(--cds-chart-reference)').style('stroke-dasharray', '4 3');
+    const tip = document.createElement('div'); tip.className = 'gm-tip'; tip.hidden = true; el.appendChild(tip);
+    g.append('rect').attr('x', (r) => x(r.week_start)).attr('width', x.bandwidth()).attr('y', m.t).attr('height', H - m.t - m.b).style('fill', 'transparent')
+      .on('pointerenter', (ev, r) => { tip.textContent = `Week of ${d3.utcFormat('%-d %b')(new Date(r.week_start + 'T00:00:00Z'))}: ${r.sessions} sessions, ${fmt(r.ride_hours, 1)} h riding, load ${fmt(r.load, 0)}${r.in_progress ? ' (in progress)' : ''}`;
+        tip.hidden = false; tip.style.left = Math.max(0, Math.min(x(r.week_start), W - tip.offsetWidth - 2)) + 'px'; tip.style.top = '0px'; })
+      .on('pointerleave', () => { tip.hidden = true; });
+  });
+
+  // Aerobic efficiency: HR at 175 W headline, and one row per power bucket.
+  const aer = () => { const s = T('aerobic'); return s.status === 'ok' ? s.data : null; };
+  const chgBpm = (el, r) => { el.removeAttribute('data-g');
+    if (!r || r.change_bpm == null) { el.textContent = r && r.bpm_now != null ? 'no earlier figure' : '—'; return; }
+    el.textContent = `${r.direction === 'up' ? '▲' : r.direction === 'down' ? '▼' : '▬'} ${signed(r.change_bpm, 0)} bpm`;
+    // Heart rate falling at the same power is good.
+    if (r.direction === 'up' || r.direction === 'down') el.setAttribute('data-g', r.direction === 'down' ? 'good' : 'bad'); };
+  dash.draw('ae-175', (el) => { settle(el, 'aerobic'); const r = (aer() || []).find((x) => x.watts === 175); el.textContent = r && r.bpm_now != null ? fmt(r.bpm_now, 0) : '—'; });
+  dash.draw('ae-175c', (el) => chgBpm(el, (aer() || []).find((x) => x.watts === 175)));
+  dash.draw('ae-rows', (tb) => {
+    tb.replaceChildren(); const s = T('aerobic');
+    if (s.status !== 'ok') { const tr = tb.insertRow(), td = tr.insertCell(); td.colSpan = 4; td.textContent = s.status === 'error' ? 'Aerobic efficiency failed to load.' : '—'; return; }
+    if (!s.data.length || s.data[0].unavailable) { const tr = tb.insertRow(), td = tr.insertCell(); td.colSpan = 4; td.textContent = 'intervals.icu could not be read for this.'; return; }
+    s.data.forEach((r) => {
+      const tr = tb.insertRow(); tr.setAttribute('data-key', encodeURIComponent(String(r.watts)));
+      tr.insertCell().textContent = `${r.watts} W`;
+      const cell = (bpm, min) => { const c = tr.insertCell(); c.className = 'n'; c.textContent = bpm == null ? '—' : `${fmt(bpm, 0)} bpm`;
+        const m = document.createElement('div'); m.className = 'cap'; m.textContent = min == null ? 'under 10 min' : `${fmt(min, 0)} min`; c.appendChild(m); };
+      cell(r.bpm_now, r.min_now); cell(r.bpm_prev, r.min_prev);
+      const c = tr.insertCell(); c.className = 'n chg'; chgBpm(c, r);
+    });
+  });
+
+  // This week's plan: one line per planned session with its done state.
+  dash.draw('pl-done', (el) => { const s = T('week_plan'); el.textContent = s.status === 'ok' && s.data.length ? fmt(s.data[0].anchors_done, 0) : '—'; });
+  dash.draw('pl-planned', (el) => { const s = T('week_plan'); el.textContent = s.status === 'ok' && s.data.length ? fmt(s.data[0].anchors_planned, 0) : '—'; });
+  dash.draw('pl-list', (ul) => {
+    ul.replaceChildren(); const s = T('week_plan'); if (s.status !== 'ok' || !s.data.length) return;
+    let list = []; try { list = JSON.parse(s.data[0].sessions || '[]'); } catch (e) { list = []; }
+    list.forEach((x) => {
+      const li = document.createElement('li'); const a = document.createElement('span');
+      a.textContent = `${day(x.date)} · ${x.name ?? x.type ?? 'Session'}${x.kind === 'bonus' ? ' (bonus)' : ''}`;
+      const b = document.createElement('span'); b.className = 'st';
+      b.textContent = x.done === true ? 'done' : x.done === false ? 'not yet' : '—'; b.setAttribute('data-done', x.done === true ? 'yes' : x.done === false ? 'no' : '');
+      li.append(a, b); ul.appendChild(li);
+    });
+  });
+
+  // Power curve table.
+  const EFFORT = {5: '5 s', 60: '1 min', 180: '3 min', 300: '5 min', 600: '10 min', 1200: '20 min', 3600: '60 min'};
+  dash.draw('p-rows', (tb) => {
+    tb.replaceChildren(); const s = T('power');
+    if (s.status !== 'ok') { const tr = tb.insertRow(), td = tr.insertCell(); td.colSpan = 4; td.textContent = s.status === 'error' ? 'Power curve failed to load.' : '—'; return; }
+    s.data.forEach((r) => {
+      const tr = tb.insertRow(); tr.setAttribute('data-key', encodeURIComponent(String(r.secs)));
+      tr.insertCell().textContent = EFFORT[r.secs] || `${r.secs} s`;
+      const c42 = tr.insertCell(); c42.className = 'n'; c42.textContent = r.w42 == null ? '—' : `${r.w42} W`; c42.title = r.date42 ? `Set ${day(r.date42)}` : '';
+      const c90 = tr.insertCell(); c90.className = 'n'; c90.textContent = r.w90 == null ? '—' : `${r.w90} W`; c90.title = r.date90 ? `Set ${day(r.date90)}` : '';
+      const cb = tr.insertCell(); const bar = document.createElement('div'); bar.className = 'zb';
+      const share = r.w42 != null && r.w90 ? Math.min(1, r.w42 / r.w90) : 0; const a = document.createElement('span'); a.style.width = `${share * 100}%`; a.style.background = col(0);
+      const b = document.createElement('span'); b.style.width = `${(1 - share) * 100}%`; b.style.background = 'var(--cds-chart-muted)'; bar.append(a, b); cb.appendChild(bar);
+      const pc = document.createElement('div'); pc.className = 'cap'; pc.textContent = share ? `${Math.round(share * 100)}% of 90-day best` : '—'; cb.appendChild(pc);
+    });
+  });
+
+  // Recent activities table with HR-zone bars.
+  dash.draw('a-rows', (tb) => {
+    tb.replaceChildren(); const s = T('activities');
+    if (s.status !== 'ok') { const tr = tb.insertRow(), td = tr.insertCell(); td.colSpan = 8; td.textContent = s.status === 'error' ? 'Activities failed to load.' : '—'; return; }
+    if (!s.data.length) { const tr = tb.insertRow(), td = tr.insertCell(); td.colSpan = 8; td.textContent = 'No activities in the last 14 days.'; return; }
+    const dur = (sec) => (sec == null ? '—' : `${Math.floor(sec / 3600)}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}`);
+    s.data.forEach((r) => {
+      const tr = tb.insertRow(); tr.setAttribute('data-key', encodeURIComponent(String(r.startLocal)));
+      tr.insertCell().textContent = day(r.date);
+      const nm = tr.insertCell(); const t = document.createElement('div'); t.textContent = r.name; nm.appendChild(t);
+      if (/Race:|Zwift Racing League/i.test(r.name || '')) { const b = document.createElement('span'); b.className = 'race'; b.textContent = 'race'; t.appendChild(b); }
+      let z = []; try { z = JSON.parse(r.hrZoneTimes || '[]'); } catch (e) { z = []; }
+      const tot = d3.sum(z); if (tot > 0) { const bar = document.createElement('div'); bar.className = 'zb'; bar.title = 'Time in heart-rate zones 1 to 7';
+        z.forEach((secs, i) => { if (secs > 0) { const sp = document.createElement('span'); sp.style.width = `${(secs / tot) * 100}%`; sp.style.background = col(i); bar.appendChild(sp); } }); nm.appendChild(bar); }
+      const add = (v) => { const c = tr.insertCell(); c.className = 'n'; c.textContent = v; };
+      add(dur(r.movingTimeSecs)); add(r.distanceMetres == null ? '—' : fmt(r.distanceMetres / 1000, 1));
+      add(r.avgPower == null ? '—' : fmt(r.avgPower, 0)); add(r.normalisedPower == null ? '—' : fmt(r.normalisedPower, 0)); add(r.avgHR == null ? '—' : fmt(r.avgHR, 0));
+      const lc = tr.insertCell(); lc.className = 'n'; lc.textContent = r.trainingLoad == null ? '—' : fmt(r.trainingLoad, 0);
+      if (r.hrLoad != null && r.trainingLoad != null && r.hrLoad !== r.trainingLoad) { const h = document.createElement('div'); h.className = 'cap'; h.textContent = `HR ${fmt(r.hrLoad, 0)}`; lc.appendChild(h); }
+    });
+  });
+}
+</script>

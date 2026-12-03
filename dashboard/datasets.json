@@ -1,0 +1,94 @@
+{
+  "activities": {
+    "description": "Activities newest first, with probable duplicates left out.",
+    "source": {
+      "args": {
+        "days": 14
+      },
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "list_activities"
+    },
+    "title": "Activities, last 14 days"
+  },
+  "aerobic": {
+    "description": "Heart rate at 150, 175, 200 and 225 W on indoor rides, last 28 days against the 28 days before.",
+    "source": {
+      "args": {
+        "window_days": 28
+      },
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_aerobic_efficiency"
+    },
+    "title": "Heart rate at fixed power, 28 days"
+  },
+  "daily": {
+    "description": "Daily wellness and training-load values with 7-day averages.",
+    "source": {
+      "args": {
+        "days": 90
+      },
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_trends"
+    },
+    "title": "Daily trends, 90 days"
+  },
+  "power": {
+    "description": "Best indoor power at 5 s, 1, 5, 20 and 60 minutes.",
+    "source": {
+      "args": {},
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_power_curve"
+    },
+    "title": "Power curve, 42 vs 90 days"
+  },
+  "today": {
+    "description": "Today's fitness, readiness flags against 60-day baselines, wellness (yesterday's where today's isn't in yet), duplicates and sync times.",
+    "source": {
+      "args": {},
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_snapshot"
+    },
+    "title": "Today: fitness, readiness, wellness"
+  },
+  "trend_summary": {
+    "description": "Latest value, 7-day average and 7- and 28-day change for each metric.",
+    "source": {
+      "args": {
+        "days": 90
+      },
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_trends"
+    },
+    "title": "Trend summary, 90 days"
+  },
+  "week_plan": {
+    "description": "Sessions Claude has put on the Intervals calendar for the current week, and whether each was done.",
+    "source": {
+      "args": {
+        "weeks": 1
+      },
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_weekly_summary"
+    },
+    "title": "This week's planned sessions"
+  },
+  "weekly": {
+    "description": "Sessions per ISO week against the target of 5, and the current streak.",
+    "source": {
+      "args": {
+        "weeks": 8
+      },
+      "connector": "G Man Coaching",
+      "kind": "call",
+      "tool": "get_weekly_summary"
+    },
+    "title": "Weekly sessions, 8 weeks"
+  }
+}
