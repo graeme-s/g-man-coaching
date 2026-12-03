@@ -1,3 +1,4 @@
+// Run with `npm run bench` (not part of `npm test`; CI runs it in the non-blocking `bench` job).
 // CPU benchmark for get_activity_window: a 3 h ride at 1 Hz (10,800 points of time, watts, heartrate, distance).
 // Times: JSON.parse of the streams payload + parseStreams + slicing + all the maths. performance.now() on a dev machine
 // only approximates Workers CPU time (free plan limit: 10 ms). Prints the numbers.

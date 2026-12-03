@@ -1,3 +1,4 @@
+// Run with `npm run bench` (not part of `npm test`; CI runs it in the non-blocking `bench` job).
 // CPU benchmark for get_power_curve: 90 days of rides (about 110 activities with HealthFit copies), both data paths.
 // performance.now() on a dev machine only approximates Workers CPU time (free plan limit: 10 ms). Prints the numbers.
 import { describe, expect, it } from "vitest";

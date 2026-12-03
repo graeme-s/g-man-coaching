@@ -15,7 +15,7 @@ intervals.icu  ->  Cloudflare Worker "g-man-coaching"  ->  MCP connector "G Man 
 
 - **intervals.icu** holds the data. Nothing is copied into a database.
 - **The Worker** (code in `worker/`) holds the intervals.icu API key, fetches only what is asked for, and does the sums (trends, readiness, duplicates).
-- **The connector** is the Worker's `/mcp` address. It is protected by sign-in (OAuth with a GitHub login that only the owner can use), so nobody can read the data without signing in. There are no open data web addresses. The old GitHub Pages page has been retired.
+- **The connector** is the Worker's `/mcp` address. It is protected by sign-in (OAuth with a GitHub login that only the owner can use), so nobody can read the data without signing in. There are no open data web addresses. The old GitHub Pages page has been retired and its files (`index.html`, `favicon/`) have been removed from the repository.
 - **Claude** uses the connector in chat on the phone or the web, and the owner's private claude.ai dashboard reads the same connector, so both show the same numbers.
 
 ## What Claude can ask for (the tools)
@@ -43,9 +43,9 @@ The `main` branch is production, so nothing is committed to it directly.
 
 1. **Branch** - make your change on a new branch, not on `main`.
 2. **Pull request** - push the branch and open a pull request into `main`.
-3. **Green `test` check** - GitHub automatically runs the `test` check (type-check and tests for the Worker, plus a quick sanity check of `index.html`). The pull request can only be merged once it shows green.
+3. **Green `test` check** - GitHub automatically runs the `test` check (type-check and tests for the Worker, plus the tests for the smoke script). The pull request can only be merged once it shows green.
 4. **Merge** - merge the pull request.
-5. **Auto-deploy** - if the change touched `worker/`, GitHub automatically deploys the Worker to Cloudflare. No manual step.
+5. **Auto-deploy** - once the `test` check has passed on `main`, a `deploy` job in the same workflow (`.github/workflows/ci.yml`) deploys the Worker to Cloudflare after every merge to `main`. Deploys run one at a time, in order. It notes the live version first and, if the smoke test fails, rolls back to exactly that version. No manual step.
 
 ## More detail
 
