@@ -51,6 +51,13 @@
     <p class="take" data-race="unknown" hidden>The calendar couldn't be read, so the next race isn't shown.</p>
   </header>
 
+  <div id="syncnotes">
+    <p class="note" data-sync="wellness_stale" hidden>Wellness data hasn't synced from intervals.icu for over 24 hours, so the readings below may be out of date.</p>
+    <p class="note" data-sync="activity_stale" hidden>Activity data hasn't synced from intervals.icu for over 24 hours, so recent sessions may be missing.</p>
+    <p class="note" data-sync="wellness_proxy" hidden>The wellness sync time is only the date of the newest wellness record, not a real sync time, so how fresh the readings are can't be checked.</p>
+    <p class="note" data-sync="activity_proxy" hidden>The activity sync time is only the start of the newest activity, not a real sync time, so how fresh the activity data is can't be checked.</p>
+  </div>
+
   <div class="row">
     <section class="card" id="readiness">
       <h2>Readiness</h2>
@@ -188,7 +195,7 @@
       steps_today: w.steps ?? null, steps_yesterday: w.steps_yesterday?.value ?? null, steps_yesterday_date: w.steps_yesterday?.date ?? null, steps_display: w.steps_display ?? null,
       possible_duplicates: JSON.stringify(a.possible_duplicates || []), duplicate_load_7d: a.duplicate_load_7d ?? 0,
       last_activity_sync: a.last_activity_sync ?? null, last_wellness_sync: a.last_wellness_sync ?? null,
-      timezone: a.timezone ?? null,
+      timezone: a.timezone ?? null, sync_source_activity: a.sync_source?.activity ?? null, sync_source_wellness: a.sync_source?.wellness ?? null,
       // What the flags are judged on, from the Worker (null against an older Worker).
       th_rhr_up_bpm: r.thresholds?.rhr_up_bpm ?? null, th_rhr_up_days: r.thresholds?.rhr_up_days ?? null, th_short_sleep_hours: r.thresholds?.short_sleep_hours ?? null,
       th_form_high_risk: r.thresholds?.form_high_risk_below ?? null, pending_until_text: r.thresholds?.pending_until_text ?? null, flags_total: r.flags_total ?? null,
@@ -264,6 +271,14 @@ dash.calc('week_plan', {inputs: ['weekly'], title: "This week's plan", descripti
   const w = gmRows(weekly, 'weekly').find((x) => x.in_progress);
   return w ? [{week: w.week, anchors_planned: w.anchors_planned ?? 0, anchors_done: w.anchors_done ?? 0, bonus_planned: w.bonus_planned ?? 0, bonus_done: w.bonus_done ?? 0,
     unavailable: !!w.planned_unavailable, sessions: w.sessions_planned ?? '[]'}] : [];
+}});
+dash.calc('sync_age', {inputs: ['today'], title: 'Sync freshness', description: 'Hours between as_of and each sync time, whether each sync time is only a proxy (the newest record\'s own time), and whether a real sync time is more than 24 hours old.', fn: (today) => {
+  const r = gmRows(today, 'today')[0] || {};
+  const ms = (v) => (typeof v === 'string' && v.includes('T') && /(Z|[+-]\d{2}:?\d{2})$/.test(v) ? Date.parse(v) : NaN);
+  const age = (v) => { const a = ms(r.as_of), b = ms(v); return isNaN(a) || isNaN(b) ? null : (a - b) / 3600000; };
+  const proxy = (v) => /proxy/i.test(v || '');
+  const ah = age(r.last_activity_sync), wh = age(r.last_wellness_sync), ap = proxy(r.sync_source_activity), wp = proxy(r.sync_source_wellness);
+  return [{activity_hours: ah, wellness_hours: wh, activity_proxy: ap, wellness_proxy: wp, activity_stale: !ap && ah != null && ah > 24, wellness_stale: !wp && wh != null && wh > 24}];
 }});
 dash.calc('dup_count', {inputs: ['today'], title: 'Possible duplicates', description: 'How many possible duplicate activities the snapshot lists.', fn: (today) => {
   const r = gmRows(today, 'today')[0]; let n = 0; try { n = JSON.parse(r?.possible_duplicates || '[]').length; } catch (e) { n = 0; }
@@ -352,6 +367,8 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
     const wp = T('week_plan'), w0 = wp.status === 'ok' && wp.data.length ? wp.data[0] : null;
     const plan = !w0 ? null : w0.unavailable ? 'unknown' : (w0.anchors_planned + w0.bonus_planned) > 0 ? 'some' : 'none';
     document.querySelectorAll('[data-plan]').forEach((p) => { p.hidden = p.getAttribute('data-plan') !== plan; });
+    const sa = one('sync_age');
+    document.querySelectorAll('[data-sync]').forEach((p) => { p.hidden = !(sa && sa[p.getAttribute('data-sync')] === true); });
     const dc = one('dup_count'); document.querySelectorAll('#dupnote').forEach((p) => { p.hidden = !(dc && dc.count > 0); });
     document.querySelectorAll('.legend i[data-sw]').forEach((i) => { i.style.background = col(+i.getAttribute('data-sw')); });
     document.querySelectorAll('[data-formmode]').forEach((p) => { p.hidden = p.getAttribute('data-formmode') !== (r && r.form_mode === 'absolute' ? 'absolute' : 'percent'); });
