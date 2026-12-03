@@ -10,6 +10,11 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # The tests run inside @cloudflare/vitest-plugin, which supports one vitest major at a time
+      # (vitest 5 failed to start, PR #131). Remove this once the plugin supports the next major.
+      - dependency-name: vitest
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
