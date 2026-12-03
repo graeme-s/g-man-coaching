@@ -641,7 +641,7 @@ export const toolDescriptions = {
     "`aerobic_efficiency_unavailable: true` means intervals.icu could not be read (no buckets): say so rather than guessing. Two requests, cached for 1 hour. " + GLOSSARY,
   get_snapshot:
     "Today's fitness (CTL, ATL, rampRate), wellness (weight, resting HR, HRV, steps, sleep). Sleep, HRV and resting HR stored on a date belong to the night BEFORE that date, so `wellness` holds TODAY's record only: if the athlete did not wear the watch, those values are missing and must NOT be reported as last night. Weight falls back to the most recent in 14 days (wellness_dates.weight says which day). `wellness.steps` is steps SO FAR today (not a daily total) with `steps_as_of` (when it was updated); `wellness.steps_yesterday` is yesterday's full total with its date; `wellness.steps_display` is \"yesterday\" before 12:00 Europe/London and \"today\" from 12:00, so quote the figure it names (and say which it is). `wellness_last_known` gives the latest hrv / restingHR / sleepSecs / steps with their dates, as context only (never as last night, never feeding the flags). " +
-    "and the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
+    "It also gives the last 14 days of activities, from intervals.icu, plus last_activity_sync / last_wellness_sync (data freshness; " +
     "sync_source says whether each is a real sync time or a proxy). Every tool response has as_of (local time). " +
     "Probable duplicate activities (e.g. a HealthFit copy of a Zwift or Garmin ride) are left out of recentActivities and listed in " +
     "possible_duplicates with the load each adds; duplicate_load_7d is their total load over the last 7 days. " +
@@ -658,7 +658,11 @@ export const toolDescriptions = {
     "Red = 2+ flags or form_high_risk; amber = 1 flag; green = none. A flag that is missing from the output is UNKNOWN (no data, e.g. watch not worn), not false; " +
     "unknown_flags counts them, so say when the status rests on incomplete data. " +
     "Overnight metrics (sleep, HRV, resting HR) are stored on the wake-up date and usually sync by about 10am local time: hrv.status / restingHR.status / sleep.status is recorded, pending (missing before 10:00 local: probably not synced yet, say 'pending' and suggest checking later, do NOT call it a missed night) or not_recorded (missing from 10:00 on). " +
-    "pending_flags counts flags unknown only because of pending values; unknown_flags excludes them. Pending and unknown flags never count towards the status, so a GREEN with pending flags can still change once they sync. " + GLOSSARY,
+    "pending_flags counts flags unknown only because of pending values; unknown_flags excludes them. Pending and unknown flags never count towards the status, so a GREEN with pending flags can still change once they sync. " +
+    "`next_race` ({name, date, category, days_until}) and `days_to_next_race` give the next race on the intervals.icu calendar (RACE_A/B/C, today counts, within a year); both are left out when none is booked, and `calendar_unavailable: true` means the calendar could not be read (then say you don't know, not that there is no race). Use get_calendar for illness, injury, holidays and notes. " +
+    "`wellness` also carries, ONLY when today's record has them: avgSleepingHR, sleepScore, sleepQuality, hrvSDNN, respiration, spO2, readiness (the device's own score), soreness, fatigue, stress, mood, motivation, injury, comments and vo2max. Missing means not recorded, never zero. Scales and direction (is a high soreness bad?) are not confirmed yet, so quote the numbers without interpreting them. " +
+    "`wellness_fields_available` reports, for each of those fields, on how many of the last 30 days it has data (`days_with_data`, out of `days_with_record`). It is information only and does not change `readiness`. " +
+    GLOSSARY,
   get_activity:
     'One activity in detail: id (or "latest" = newest non-duplicate activity of the last 14 days). detail "summary" (default) or "full" (the raw intervals.icu record). ' +
     "Summary fields: name, type, start_local, moving_time_secs, distance_metres, elevation_metres; avg_power_w, normalised_power_w, " +
@@ -716,10 +720,7 @@ export const toolDescriptions = {
     "change28d_basis gives the dates and the number of values behind each side (now_from, now_to, now_n, then_from, then_to, then_n); low_data: true means either side has fewer than 3 values, so say the change is only indicative. " +
     "If either side has no data within those limits, the change and direction are omitted. avg7 and rolling7 are unchanged (need 4 of 7 days). " +
     "steps EXCLUDES TODAY from rolling7, avg7, change7d and change28d, because today's count is still partial; today's raw value stays in `series` (and `current`). " +
-    "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " +
-    "`next_race` ({name, date, category, days_until}) and `days_to_next_race` give the next race on the intervals.icu calendar (RACE_A/B/C, today counts, within a year); both are left out when none is booked, and `calendar_unavailable: true` means the calendar could not be read (then say you don't know, not that there is no race). Use get_calendar for illness, injury, holidays and notes. " +
-    "`wellness` also carries, ONLY when today's record has them: avgSleepingHR, sleepScore, sleepQuality, hrvSDNN, respiration, spO2, readiness (the device's own score), soreness, fatigue, stress, mood, motivation, injury, comments and vo2max. Missing means not recorded, never zero. Scales and direction (is a high soreness bad?) are not confirmed yet, so quote the numbers without interpreting them. " +
-    "`wellness_fields_available` reports, for each of those fields, on how many of the last 30 days it has data (`days_with_data`, out of `days_with_record`). It is information only and does not change `readiness`. " + GLOSSARY,
+    "direction is omitted when there is not enough data. Empty fields are left out of all tool output. " + GLOSSARY,
 };
 
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.

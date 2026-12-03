@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   activityTool, activityOutput, listActivitiesTool, listOutput, snapshotOutput, snapshotTool, toolDescriptions,
-  trendsOutput, trendsTool,
+  trendsOutput, trendsTool, weeklyOutput, calendarOutput, powerCurveOutput, hrCurveOutput, similarEffortsOutput,
+  runPaceOutput, aerobicOutput, windowOutput,
 } from "../src/tools";
 import { asOf, isoWithOffset, toLocalTimestamp } from "../src/time";
 import { stripEmpty } from "../src/clean";
@@ -144,6 +145,63 @@ describe("descriptions", () => {
         expect(d).toContain(word);
       }
     }
+  });
+});
+
+// Every property name used anywhere inside a zod output shape (nested objects, arrays, optionals).
+function schemaKeys(shape: z.ZodRawShape): Set<string> {
+  const keys = new Set<string>();
+  const walk = (t: any): void => {
+    if (!t) return;
+    const def = t._def ?? {};
+    if (def.shape) {
+      const sh = typeof def.shape === "function" ? def.shape() : def.shape;
+      for (const [k, v] of Object.entries(sh)) { keys.add(k); walk(v); }
+    }
+    for (const inner of [def.innerType, def.element, def.type, def.valueType, def.left, def.right]) walk(inner);
+    for (const opt of def.options ?? []) walk(opt);
+  };
+  for (const [k, v] of Object.entries(shape)) { keys.add(k); walk(v); }
+  return keys;
+}
+
+describe("descriptions only name their own tool's output fields", () => {
+  const outputs: Record<string, z.ZodRawShape> = {
+    get_snapshot: snapshotOutput, get_activity: activityOutput, list_activities: listOutput,
+    get_trends: trendsOutput, get_weekly_summary: weeklyOutput, get_calendar: calendarOutput,
+    get_power_curve: powerCurveOutput, get_hr_curve: hrCurveOutput, find_similar_efforts: similarEffortsOutput,
+    get_run_pace: runPaceOutput, get_aerobic_efficiency: aerobicOutput, get_activity_window: windowOutput,
+  };
+  // Fields that another tool's output has but that this tool's description may name (e.g. as a cross-reference
+  // or an input), per tool. Keep this short: each entry should be a deliberate mention.
+  const allowed: Record<string, string[]> = {};
+  // A backticked word that looks like a field name, e.g. `next_race` or `wellness_fields_available`.
+  const mentioned = (d: string) => [...d.matchAll(/`([A-Za-z][A-Za-z0-9_]*)`/g)].map((m) => m[1]);
+
+  it("covers every output schema listed", () => {
+    for (const name of Object.keys(outputs)) expect(Object.keys(toolDescriptions)).toContain(name);
+  });
+
+  for (const [name, shape] of Object.entries(outputs)) {
+    it(`${name} does not name a field that only another tool returns`, () => {
+      const own = schemaKeys(shape);
+      const others = new Set<string>();
+      for (const [other, sh] of Object.entries(outputs)) if (other !== name) for (const k of schemaKeys(sh)) others.add(k);
+      const stray = mentioned((toolDescriptions as Record<string, string>)[name])
+        .filter((w) => others.has(w) && !own.has(w) && !(allowed[name] ?? []).includes(w));
+      expect(stray).toEqual([]);
+    });
+  }
+
+  it("get_snapshot describes the race and extra wellness fields, get_trends does not", () => {
+    for (const w of ["next_race", "days_to_next_race", "calendar_unavailable", "wellness_fields_available"]) {
+      expect(toolDescriptions.get_snapshot).toContain(w);
+      expect(toolDescriptions.get_trends).not.toContain(w);
+    }
+  });
+
+  it("get_snapshot description has no broken sentence join", () => {
+    expect(toolDescriptions.get_snapshot).not.toMatch(/\)\.\s+and the last 14 days/);
   });
 });
 
