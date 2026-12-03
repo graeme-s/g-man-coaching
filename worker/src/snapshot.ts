@@ -260,8 +260,8 @@ export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), f
     },
     recentActivities: rawActivities.map(mapActivity),
   };
-  // Today's record counts too (the range call may not include fresh edits).
-  const sync = syncFreshness(rawActivities, [...wellnessDays, ...(w && typeof w === "object" ? [{ id: today, ...w }] : [])]);
+  // wellnessDays already includes today's record (same range), so it is the whole wellness input.
+  const sync = syncFreshness(rawActivities, wellnessDays);
   return { snapshot, rawActivities, sync, wellnessToday: w, wellnessDays, wellnessRecords: records };
 }
 
