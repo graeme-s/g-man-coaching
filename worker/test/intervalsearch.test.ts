@@ -18,7 +18,7 @@ const answer = () => [
     icu_intervals: [{ moving_time: 1260, average_watts: 240, intensity: 96, average_heartrate: 158 }] },
   { id: "a2", start_date_local: "2026-11-25T18:00:00", name: "Spiral Summit", type: "VirtualRide" }, // no intervals returned
 ];
-// Interval detail (GET /activity/{id}/intervals), shaped from the IntervalsDTO schema. Default: nothing useful, so detail is simply absent.
+// Interval detail (the icu_intervals / icu_groups of each activity in the batch answer), shaped from the IntervalsDTO schema. Default: nothing useful, so detail is simply absent.
 const DETAIL: Record<string, any> = {
   a1: { icu_intervals: [
     { type: "WORK", label: "Test 1", start_time: 600, moving_time: 1000, average_watts: 255, weighted_average_watts: 257, intensity: 98, average_heartrate: 160 },
@@ -33,9 +33,13 @@ const DETAIL: Record<string, any> = {
   ] },
   a2: { icu_intervals: [{ type: "WORK", moving_time: 1300, average_watts: 250, intensity: 95 }] },
 };
+// The batch call: GET athlete/i0/activities/{id1,id2,...}?intervals=true answers an array of activities (unknown ids are left out).
+const BATCH = /\/athlete\/i0\/activities\/([^/?]+)\?intervals=true$/;
+const batchIds = (u: string) => u.match(BATCH)?.[1].split(",");
+const batchOf = (ids: string[], detailOf: (id: string) => any) => new Response(JSON.stringify(ids.filter((id) => detailOf(id)).map((id) => ({ id, ...detailOf(id) }))));
 const route = (u: string) => {
-  const m = u.match(/\/activity\/([^/]+)\/intervals/);
-  if (m) return DETAIL[m[1]] ? new Response(JSON.stringify(DETAIL[m[1]])) : new Response("nope", { status: 404 });
+  const ids = batchIds(u);
+  if (ids) return batchOf(ids, (id) => DETAIL[id]);
   return new Response(JSON.stringify(answer()));
 };
 const run = async (args: any = {}, respond: (url: string) => Response | Promise<Response> = route) => {
@@ -47,13 +51,14 @@ const run = async (args: any = {}, respond: (url: string) => Response | Promise<
 };
 
 describe("find_similar_efforts", () => {
-  it("sends type=POWER, minSecs=900 and maxSecs=1800 by default; returns rows newest first, 1 search + 1 detail request per row", async () => {
+  it("sends type=POWER, minSecs=900 and maxSecs=1800 by default; returns rows newest first, 1 search + 1 batch detail request", async () => {
     const { sc, urls } = await run();
     expect(urls[0]).toBe(URL20);
     expect(urls[0]).toContain("type=POWER");
     expect(urls[0]).toContain("minSecs=900");
     expect(urls[0]).toContain("maxSecs=1800");
-    expect(urls.length).toBe(4); // search + 3 rows
+    expect(urls.length).toBe(2); // search + ONE batch call for all 3 rows (was 4)
+    expect(urls[1]).toBe("https://intervals.icu/api/v1/athlete/i0/activities/a2,a1,a0?intervals=true");
     expect(sc.query).toEqual({ min_minutes: 15, max_minutes: 30, min_pct_ftp: 90, max_pct_ftp: 110, type: "POWER", limit: 20, detail_limit: 10 });
     expect(sc.efforts.map((e: any) => e.id)).toEqual(["a2", "a1", "a0"]);
     expect(sc.efforts[1]).toMatchObject({ id: "a1", date: "2026-11-20", name: "FTP test", type: "VirtualRide", ftp: 260,
@@ -73,7 +78,7 @@ describe("find_similar_efforts", () => {
     }
   });
   it("flags intervals_not_returned only when no detail could be added, and an empty answer is an empty list", async () => {
-    const a = await run({}, (u) => (/\/activity\/[^/]+\/intervals/.test(u) ? new Response("{}", { status: 404 }) : new Response(JSON.stringify([{ id: "x", start_date_local: "2026-11-01T07:00:00", name: "Ride", type: "Ride" }]))));
+    const a = await run({}, (u) => (BATCH.test(u) ? new Response("{}", { status: 404 }) : new Response(JSON.stringify([{ id: "x", start_date_local: "2026-11-01T07:00:00", name: "Ride", type: "Ride" }]))));
     expect(a.sc.intervals_not_returned).toBe(true);
     const b = await run({}, () => new Response("[]"));
     expect(b.sc.efforts).toEqual([]);
@@ -100,10 +105,10 @@ describe("find_similar_efforts", () => {
   });
   it("asks for the search with the query built from the inputs, and makes the search again for a different input", async () => {
     const first = await run();
-    expect(first.urls.length).toBe(4);
+    expect(first.urls.length).toBe(2);
     expect(first.urls[0]).toContain("minSecs=900&maxSecs=1800&minIntensity=90&maxIntensity=110&type=POWER");
     const second = await run();
-    expect(second.urls.length).toBe(4); // nothing is remembered between calls
+    expect(second.urls.length).toBe(2); // nothing is remembered between calls
     const other = await run({ type: "HR" });
     expect(other.urls[0]).toContain("type=HR");
   });
@@ -139,7 +144,8 @@ describe("find_similar_efforts", () => {
 
   it("detail_limit caps the detail requests; later rows keep the summary and detail_omitted counts them", async () => {
     const { sc, urls } = await run({ detail_limit: 2 });
-    expect(urls.length).toBe(3); // 1 search + 2 details
+    expect(urls.length).toBe(2); // 1 search + 1 batch for the 2 detailed rows
+    expect(batchIds(urls[1])).toEqual(["a2", "a1"]);
     expect(sc.efforts.map((e: any) => !!e.best_interval)).toEqual([true, true, true].map((_, i) => i < 2)); // newest 2 only
     expect(sc.efforts[2].best_interval).toBeUndefined();
     expect(sc.detail_omitted).toBe(1);
@@ -151,7 +157,7 @@ describe("find_similar_efforts", () => {
     expect((await run({ detail_limit: 99 })).sc.query.detail_limit).toBe(15);
   });
   it("a failed detail fetch marks only that row best_interval_unavailable", async () => {
-    const { sc } = await run({}, (u) => (u.includes("/activity/a1/") ? new Response("boom", { status: 500 }) : route(u)));
+    const { sc } = await run({}, (u) => { const ids = batchIds(u); return ids ? batchOf(ids, (id) => (id === "a1" ? undefined : DETAIL[id])) : route(u); });
     const byId = Object.fromEntries(sc.efforts.map((e: any) => [e.id, e]));
     expect(byId.a1.best_interval_unavailable).toBe(true);
     expect(byId.a1.best_interval).toBeUndefined();
@@ -160,14 +166,15 @@ describe("find_similar_efforts", () => {
     expect(sc.intervals_not_returned).toBeUndefined();
     expect(sc.interval_search_unavailable).toBeUndefined();
   });
-  it("never makes more than 1 + detail_limit requests, even with a full page of matches", async () => {
+  it("makes 2 requests however many rows are detailed, even with a full page of matches", async () => {
     const many = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, start_date_local: `2026-10-${String(i + 1).padStart(2, "0")}T07:00:00`, name: `Ride ${i}`, type: "VirtualRide" }));
-    const respond = (u: string) => (/\/activity\/[^/]+\/intervals/.test(u) ? new Response(JSON.stringify(DETAIL.a2)) : new Response(JSON.stringify(many)));
+    const respond = (u: string) => { const ids = batchIds(u); return ids ? batchOf(ids, () => DETAIL.a2) : new Response(JSON.stringify(many)); };
     const dflt = await run({}, respond);
-    expect(dflt.urls.length).toBeLessThanOrEqual(1 + 10);
+    expect(dflt.urls.length).toBe(2); // was 11
     expect(dflt.sc.detail_omitted).toBe(10); // 20 rows (the default limit), 10 detailed
     const big = await run({ detail_limit: 15, limit: 50 }, respond);
-    expect(big.urls.length).toBe(16);
+    expect(big.urls.length).toBe(2); // was 16
+    expect(batchIds(big.urls[1])).toHaveLength(15);
     expect(big.sc.detail_omitted).toBe(15); // 30 rows, 15 detailed
   });
 
@@ -179,7 +186,8 @@ describe("find_similar_efforts", () => {
   const ttt = [{ id: "t1", start_date_local: "2026-12-01T07:00:00", name: "TTT", type: "VirtualRide", icu_ftp: 260, moving_time: 3600 }];
   // Fake answers shaped from Effort (start_index, end_index, average, duration) and Interval (average_heartrate).
   const fbRoute = (o: { efforts?: any[]; stats?: any; list?: any[]; detail?: any; moving?: number; bestStatus?: number } = {}) => (u: string) => {
-    if (/\/activity\/[^/]+\/intervals/.test(u)) return new Response(JSON.stringify(o.detail ?? TTT_PULLS));
+    const ids = batchIds(u);
+    if (ids) return batchOf(ids, () => o.detail ?? TTT_PULLS);
     if (u.includes("/best-efforts")) return o.bestStatus ? new Response("x", { status: o.bestStatus }) : new Response(JSON.stringify({ efforts: o.efforts ?? [{ start_index: 600, end_index: 1800, average: 251.4, duration: 1200 }] }));
     if (u.includes("/interval-stats")) return o.stats === null ? new Response("x", { status: 500 }) : new Response(JSON.stringify(o.stats ?? { average_heartrate: 158, average_watts: 251, weighted_average_watts: 268.6 }));
     return new Response(JSON.stringify(o.list ?? ttt));
@@ -227,10 +235,10 @@ describe("find_similar_efforts", () => {
     expect(sc.efforts.find((e: any) => e.id === "a1").best_interval).toEqual({ source: "detected_interval", label: "Test 2", start_secs: 1700, duration_secs: 1200, avg_watts: 262, intensity_pct: 101, avg_hr: 163, np: 264 });
     expect(urls.some((u) => u.includes("/best-efforts"))).toBe(false);
   });
-  it("worst case request count: 15 detailed fallback rows = 1 + 15 + 30 = 46, within the 50 limit", async () => {
+  it("worst case request count: 15 detailed fallback rows = 1 search + 1 batch + 30 = 32 (was 46), within the 50 limit", async () => {
     const many = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, start_date_local: `2026-10-${String(i + 1).padStart(2, "0")}T07:00:00`, name: `TTT ${i}`, type: "VirtualRide", icu_ftp: 260 }));
     const { sc, urls } = await run({ detail_limit: 15, limit: 50 }, fbRoute({ list: many }));
-    expect(urls.length).toBe(46);
+    expect(urls.length).toBe(32);
     expect(urls.length).toBeLessThanOrEqual(50);
     expect(sc.efforts.filter((e: any) => e.best_interval?.source === "best_effort").length).toBe(15);
   });

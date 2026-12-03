@@ -310,8 +310,8 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
   });
 
   it("find_similar_efforts", async () => {
-    const withDetail = async (url: string) => url.endsWith("/intervals")
-      ? new Response(JSON.stringify({ icu_intervals: [{ type: "WORK", label: "Test", start_time: 600, moving_time: 1200, average_watts: 250, weighted_average_watts: 252, intensity: 100, average_heartrate: 165 }] }))
+    const withDetail = async (url: string) => url.endsWith("?intervals=true") // the one batch call for the detail rows
+      ? new Response(JSON.stringify([{ id: "i100", icu_intervals: [{ type: "WORK", label: "Test", start_time: 600, moving_time: 1200, average_watts: 250, weighted_average_watts: 252, intensity: 100, average_heartrate: 165 }] }]))
       : fakeFetch(url);
     expectContract(content(await similarEffortsTool(env, {}, withDetail as any, NOW)), PINNED.find_similar_efforts);
   });
@@ -321,14 +321,14 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
   });
 
   it("get_activity (summary)", async () => {
-    expectContract(content(await activityTool(env, { id: "i100" }, fakeFetch, NOW)), PINNED.get_activity);
+    expectContract(content(await activityTool(env, { id: "i100", include_segments: true }, fakeFetch, NOW)), PINNED.get_activity);
   });
 
   it("get_activity (include_intervals) keeps every summary field and adds the intervals", async () => {
-    const withIv = async (url: string) => url.endsWith("/intervals")
-      ? new Response(JSON.stringify({ icu_intervals: [{ type: "WORK", label: "Rep 1", average_watts: 300, weighted_average_watts: 305, average_heartrate: 160 }] }))
+    const withIv = async (url: string) => url.endsWith("/activity/i100?intervals=true") // intervals come with the activity
+      ? new Response(JSON.stringify({ ...ride, icu_intervals: [{ type: "WORK", label: "Rep 1", average_watts: 300, weighted_average_watts: 305, average_heartrate: 160 }] }))
       : fakeFetch(url);
-    const sc = content(await activityTool(env, { id: "i100", include_intervals: true }, withIv as any, NOW));
+    const sc = content(await activityTool(env, { id: "i100", include_segments: true, include_intervals: true }, withIv as any, NOW));
     expectContract(sc, PINNED.get_activity);
     expectContract(sc, PINNED.get_activity_intervals);
   });
@@ -339,7 +339,7 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
       : url.includes("/interval-stats")
         ? new Response(JSON.stringify({ average_heartrate: 168, max_heartrate: 178, decoupling: 2.1 }))
         : fakeFetch(url);
-    const sc = content(await activityTool(env, { id: "i100", best_efforts: [1200] }, withBe as any, NOW));
+    const sc = content(await activityTool(env, { id: "i100", include_segments: true, best_efforts: [1200] }, withBe as any, NOW));
     expectContract(sc, PINNED.get_activity);
     expectContract(sc, PINNED.get_activity_best_efforts);
   });
@@ -348,7 +348,7 @@ describe("contract: every MCP tool keeps its pinned fields", () => {
     const withStats = async (url: string) => url.includes("/interval-stats")
       ? new Response(JSON.stringify({ average_watts: 300, max_watts: 500, intensity: 95, average_gradient: 5, wbal_start: 20000, wbal_end: 8000, average_heartrate: 160 }))
       : fakeFetch(url);
-    const sc = content(await activityTool(env, { id: "i100" }, withStats as any, NOW));
+    const sc = content(await activityTool(env, { id: "i100", include_segments: true }, withStats as any, NOW));
     expectContract(sc, PINNED.get_activity);
     expectContract(sc, PINNED.get_activity_segment_stats);
   });

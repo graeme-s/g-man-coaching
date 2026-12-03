@@ -245,6 +245,7 @@ export const activityInput = {
   id: z.string().describe('intervals.icu activity id (e.g. "i12345678"), or "latest" for the newest non-duplicate activity in the last 14 days'),
   detail: z.enum(["summary", "full"]).optional().describe('"summary" (default) = key numbers; "full" = the raw intervals.icu record'),
   include_intervals: z.boolean().optional().describe("true = also return the full detail of each work interval and the interval groups (summary only; default false). Use for FTP tests and structured sessions"),
+  include_segments: z.boolean().optional().describe("true = also return the activity's segments (Zwift/Strava segments such as KOMs and climbs) with their numbers (summary only; default false). Costs one request plus up to 16 more, so ask for it only when segments matter"),
   best_efforts: z.array(z.number()).max(5).optional().describe("Durations in seconds (up to 5, e.g. [60, 300, 1200]) = also return the best average power within this ride for each, with when it started and the HR and decoupling for that stretch (summary only; default off)"),
 };
 
@@ -622,7 +623,7 @@ export const toolDescriptions = {
     `Find every activity with an interval of a given length and intensity, to compare like-for-like efforts over time (newest first). Defaults: interval type ${SIM_DEFAULT_TYPE}, ${DEFAULT_MIN_MINUTES} to ${DEFAULT_MAX_MINUTES} minutes (wide because intervals.icu often splits a 20-minute test into slightly shorter pieces) at ${DEFAULT_MIN_PCT_FTP} to ${DEFAULT_MAX_PCT_FTP}% of FTP, i.e. roughly 20-minute threshold efforts such as FTP tests and long climbs (The Grade, Spiral Summit). ` +
     `Inputs: min_minutes/max_minutes (${SIM_MIN_MINUTES} to ${MAX_MINUTES}), min_pct_ftp/max_pct_ftp (${MIN_PCT_FTP} to ${MAX_PCT_FTP}), optional type (AUTO, POWER, HR, PACE), min_reps/max_reps, limit (default ${SIM_DEFAULT_LIMIT}, max ${SIM_MAX_LIMIT}), detail_limit (default ${SIM_DEFAULT_DETAIL}, max ${SIM_MAX_DETAIL}). ` +
     "Each row in `efforts` is an activity: id, date, name, type, ftp (the FTP on that day) and `best_interval` = its best matching work interval (label, start_secs, duration_secs, avg_watts, intensity_pct as % of FTP, avg_hr, np): the highest average power in range, or the longest in range if none fits the intensity. `best_interval.source` says where it came from: detected_interval = one of Intervals' own detected work intervals; best_effort = no detected interval was the searched length (typical for a team time trial, which Intervals splits into short pulls), so it is the ride's best stretch of the target length (20 minutes if that is inside the searched range, else the midpoint) from the power data: duration_secs, start_secs, avg_watts, avg_hr, intensity_pct. A best_effort is NOT filtered by % FTP: `outside_intensity_range: true` flags one outside the asked range, so say so when comparing. A ride shorter than the target or without power gets no best_interval. Use it for like-for-like comparison of time, average power, % FTP and average HR across dates. " +
-    "Only the newest detail_limit rows get a best_interval (one extra request each); `detail_omitted` says how many rows were left as summary, so call again with a narrower search or use get_activity (include_intervals) on one. `best_interval_unavailable: true` on a row means only that activity's intervals could not be read. " +
+    "Only the newest detail_limit rows get a best_interval (all rows share one extra request; rows with no detected interval of the searched length cost up to 2 more each); `detail_omitted` says how many rows were left as summary, so call again with a narrower search or use get_activity (include_intervals) on one. `best_interval_unavailable: true` on a row means only that activity's intervals could not be read. " +
     "When nothing matches, `efforts` is empty with a `note` and a `suggestion` (a concrete wider search): widen the search (e.g. 12 to 35 minutes at 85 to 115% of FTP, or type AUTO) and try again rather than concluding there are no efforts. " +
     "`probable_duplicate_of` marks a row that probably copies another row (HealthFit etc.); it is only checked among the rows returned, so a copy may go unmarked. " +
     "`interval_search_unavailable: true` means intervals.icu could not be searched: say so rather than guessing. Read-only, at most 1 + 3 x detail_limit requests (46 at the maximum). " + GLOSSARY,
@@ -669,9 +670,9 @@ export const toolDescriptions = {
     "intensity_factor_pct (IF as a PERCENTAGE, e.g. 82.5 = 0.825), variability_index, training_load, power_load, hr_load, eftp_w; avg_hr, max_hr, avg_cadence; " +
     "decoupling_pct, efficiency_factor / power_hr (power:HR), wbal_max_depletion_joules (W' max depletion), joules_above_ftp; " +
     "power_zone_times ([{zone: 1..7, secs}], indoor rides), sweet_spot_secs and sweet_spot_pct ({min, max} as % of FTP; the sweet spot overlaps the zones, so it is NOT a zone) and hr_zone_times_secs (Zone 1 first); interval_summary (detected intervals, e.g. \"2x 7m16s 251w\"); " +
-    "segments (only when the activity has segments; up to 20, in ride order: [{name, segment_id, start_secs (from the ride start), duration_secs, distance_metres, avg_watts, normalised_power_w, avg_hr, max_hr, decoupling_pct (only for segments of 10 minutes or more), wbal_start and wbal_end (W' balance in joules at the start and end of the segment: how much of W' a KOM or climb used), max_watts, intensity (% of FTP), average_gradient (%), stats_source}], taken from intervals.icu's own interval-stats (stats_source \"interval-stats\"; the first 15 segments, one request each), or worked out from the ride's second-by-second data (stats_source \"streams (fallback)\", without the W' balance, max_watts, intensity and gradient fields); " +
+    "ONLY when include_segments is true (it costs up to about 17 requests, so leave it off unless segments matter): segments (only when the activity has segments; up to 20, in ride order: [{name, segment_id, start_secs (from the ride start), duration_secs, distance_metres, avg_watts, normalised_power_w, avg_hr, max_hr, decoupling_pct (only for segments of 10 minutes or more), wbal_start and wbal_end (W' balance in joules at the start and end of the segment: how much of W' a KOM or climb used), max_watts, intensity (% of FTP), average_gradient (%), stats_source}], taken from intervals.icu's own interval-stats (stats_source \"interval-stats\"; the first 15 segments, one request each), or worked out from the ride's second-by-second data (stats_source \"streams (fallback)\", without the W' balance, max_watts, intensity and gradient fields); " +
     "segments_total says how many there were if the list was cut at 20; segment_stats_unavailable is true if neither source could be read for a segment, in which case only name and segment_id are given; segments_unavailable is true if the segment list itself could not be read); " +
-    "ONLY when include_intervals is true (ask for it when analysing an FTP test, a ramp test or any structured / interval session, where interval_summary is too coarse; it costs one extra call, so leave it off otherwise): " +
+    "ONLY when include_intervals is true (ask for it when analysing an FTP test, a ramp test or any structured / interval session, where interval_summary is too coarse; it adds no extra request for an activity id; \"latest\" costs one extra call): " +
     "intervals (work intervals only, in order, up to 40: [{label, type, start_time and end_time (seconds from the ride start), moving_time (secs), average_watts, max_watts, weighted_average_watts (normalised power), intensity (% of FTP), average_heartrate, max_heartrate, average_cadence, decoupling (%), wbal_start and wbal_end (W' balance in joules), zone, training_load, joules_above_ftp}]; missing fields are left out; intervals_total says how many there were if cut at 40) " +
     "and interval_groups (runs of identical intervals: [{id, count, and the same averages}]); intervals_unavailable is true if the interval data could not be read (the rest of the answer is still fine); " +
     "ONLY when best_efforts is given as seconds, e.g. [60, 300, 1200] (up to 5; one or two extra calls per duration, so leave it off otherwise): " +
@@ -800,21 +801,21 @@ export async function snapshotTool(env: IntervalsEnv, fetchFn?: FetchFn, now: Da
 
 export async function activityTool(
   env: IntervalsEnv,
-  args: { id: string; detail?: "summary" | "full"; include_intervals?: boolean; best_efforts?: number[] },
+  args: { id: string; detail?: "summary" | "full"; include_intervals?: boolean; include_segments?: boolean; best_efforts?: number[] },
   fetchFn?: FetchFn,
   now: Date = new Date(),
 ) {
   try {
     const detail = args.detail ?? "summary";
-    const found = await getActivityData(env, args.id, now, fetchFn);
+    const found = await getActivityData(env, args.id, now, fetchFn, detail === "summary" && !!args.include_intervals);
     if (!found) return ok(env, now, { detail });
     // Full: the raw record as it is (segment numbers are only worked out for the summary).
     if (detail === "full") return ok(env, now, { detail, activity: { ...localiseRawActivity(found.raw, env), can_edit_feedback: canEditFeedback(found.raw) } });
     const summary = summariseActivity(found.raw, found.dup);
     return ok(env, now, { detail, activity: {
       ...summary,
-      ...(await getSegments(env, found.raw, fetchFn)),
-      ...(args.include_intervals ? await getIntervals(env, found.raw, fetchFn) : {}),
+      ...(args.include_segments ? await getSegments(env, found.raw, fetchFn) : {}),
+      ...(args.include_intervals ? await getIntervals(env, found.raw, fetchFn, found.intervals) : {}),
       ...(args.best_efforts?.length ? await getBestEfforts(env, found.raw, args.best_efforts, fetchFn) : {}),
     } });
   } catch (err) {

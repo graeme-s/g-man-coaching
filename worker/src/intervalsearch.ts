@@ -5,8 +5,8 @@
 // Read-only. ONE search request to intervals.icu:
 //   GET /athlete/{id}/activities/interval-search?minSecs=&maxSecs=&minIntensity=&maxIntensity=&type=&limit=[&minReps=&maxReps=]
 // The search answer carries NO interval detail (CONFIRMED live), so for the first `detail_limit` matches (default 10, max 15)
-// we also read that activity's intervals (getIntervals from activity.ts: GET /activity/{id}/intervals, with a fallback),
-// in parallel, and report each match's best matching interval (source "detected_interval"). Total requests: 1 + at most detail_limit.
+// we also read that activity's intervals (one batch call, GET athlete/{id}/activities/{ids}?intervals=true, mapped by mapIntervals from activity.ts),
+// and report each match's best matching interval (source "detected_interval"). Total requests: 2, plus (only for rows with no detected interval of the searched length) up to 2 fallback requests each.
 // FALLBACK (3 Dec): Intervals sometimes splits a ride into short pieces (a team time trial), so NO detected WORK interval is as long
 // as the searched minutes. Then that row gets its best effort of a TARGET length from the power data instead (source "best_effort"):
 //   GET /activity/{id}/best-efforts?stream=watts&duration=<secs>&count=1 (src/besteffort.ts), then GET /activity/{id}/interval-stats
@@ -19,7 +19,7 @@ import { type FetchFn, type IntervalsEnv, intervalsGet, intervalsGetRoot } from 
 import { BEST_EFFORTS_PATH, pickBestEffort } from "./besteffort";
 import { getIntervalDetail } from "./intervalstats";
 import { findDuplicates } from "./duplicates";
-import { getIntervals } from "./activity";
+import { mapIntervals } from "./activity";
 
 export const DEFAULT_MIN_MINUTES = 15;
 export const DEFAULT_MAX_MINUTES = 30;
@@ -43,7 +43,7 @@ export const SEARCH_TYPES = ["AUTO", "POWER", "HR", "PACE"] as const;
 //   maxReps, limit (default 30); "Activities returned most recent first"; the answer is an ARRAY of Activity.
 // CONFIRMED Activity fields (names in the spec): id, start_date_local, name, type, icu_ftp, moving_time, average_heartrate.
 // CONFIRMED LIVE (2 Dec 2026): the search answer carries NO intervals (intervals_not_returned came back), so each row was only an
-//   activity name. Detail now comes from GET /activity/{id}/intervals (see getIntervals): per WORK interval we use `label`,
+//   activity name. Detail now comes from the batch call above (see getIntervalsBatch): per WORK interval we use `label`,
 //   `start_time` (seconds from the start), `moving_time`, `average_watts`, `weighted_average_watts` (-> np), `intensity`,
 //   `average_heartrate` (names confirmed in the spec's Interval schema). Assumed: Interval.intensity is % of FTP (same unit as the search).
 // UNCONFIRMED (the spec does not say), please check against a live answer:
@@ -223,6 +223,18 @@ export function rowFromActivity(a: any, minSecs: number, maxSecs: number, minPct
   };
 }
 
+// Intervals for several activities in ONE request: GET athlete/{id}/activities/{id1,id2,...}?intervals=true
+// (answer = an array of activities, each with icu_intervals and icu_groups; ids that do not exist are left out).
+// Returns id -> { icu_intervals, icu_groups }. Never throws: a failed request gives an empty map.
+export async function getIntervalsBatch(env: IntervalsEnv, ids: string[], fetchFn?: FetchFn): Promise<Map<string, any>> {
+  const out = new Map<string, any>();
+  try {
+    const data = await intervalsGet(env, `activities/${ids.map(encodeURIComponent).join(",")}?intervals=true`, fetchFn);
+    if (Array.isArray(data)) for (const a of data) if (a && a.id !== undefined && a.id !== null) out.set(String(a.id), { icu_intervals: a.icu_intervals, icu_groups: a.icu_groups });
+  } catch { /* every row is then marked unavailable */ }
+  return out;
+}
+
 // Never throws for upstream trouble: a failed request gives { interval_search_unavailable: true }.
 export async function findSimilarEfforts(
   env: IntervalsEnv,
@@ -259,13 +271,15 @@ export async function findSimilarEfforts(
     }
   } catch { /* leave them unmarked */ }
 
-  // Best interval for the first detail_limit matches, in parallel (getIntervals never throws).
+  // Best interval for the first detail_limit matches, in parallel (getIntervalsBatch never throws).
   const detailed = efforts.slice(0, q.detail_limit);
   const movingTime = new Map(activities.map((a) => [String(a[INTERVAL_SEARCH.id]), num(a[INTERVAL_SEARCH.secs])]));
   const target = fallbackTargetSecs(q.min_minutes, q.max_minutes);
+  // ONE request for all the detail rows' intervals (instead of one per row). If it fails, every detailed row is marked unavailable.
+  const batch = detailed.length ? await getIntervalsBatch(env, detailed.map((e) => e.id), fetchFn) : new Map<string, any>();
   await Promise.all(detailed.map(async (e) => {
     try {
-      const d: any = await getIntervals(env, { id: e.id }, fetchFn);
+      const d: any = batch.has(e.id) ? mapIntervals(batch.get(e.id)) : { intervals_unavailable: true };
       if (d?.intervals_unavailable || !Array.isArray(d?.intervals)) { e.best_interval_unavailable = true; return; }
       const best = pickBestInterval(d.intervals, minSecs, maxSecs, minPct, maxPct);
       if (best) { e.best_interval = best; return; }
