@@ -23,20 +23,8 @@
     },
     "title": "Heart rate at fixed power, 28 days"
   },
-  "daily": {
-    "description": "Daily wellness and training-load values with 7-day averages.",
-    "source": {
-      "args": {
-        "days": 90
-      },
-      "connector": "G Man Coaching",
-      "kind": "call",
-      "tool": "get_trends"
-    },
-    "title": "Daily trends, 90 days"
-  },
   "power": {
-    "description": "Best indoor power at 5 s, 1, 5, 20 and 60 minutes.",
+    "description": "Best indoor power at the Worker's default effort lengths (5 s to 60 min), 42 days against 90 days.",
     "source": {
       "args": {},
       "connector": "G Man Coaching",
@@ -46,7 +34,7 @@
     "title": "Power curve, 42 vs 90 days"
   },
   "today": {
-    "description": "Today's fitness, readiness flags against 60-day baselines, wellness (yesterday's where today's isn't in yet), duplicates and sync times.",
+    "description": "Today's fitness, readiness flags against 60-day baselines and their thresholds, wellness (yesterday's where today's isn't in yet), duplicates, sync times and the athlete's timezone.",
     "source": {
       "args": {},
       "connector": "G Man Coaching",
@@ -55,32 +43,20 @@
     },
     "title": "Today: fitness, readiness, wellness"
   },
-  "trend_summary": {
-    "description": "Latest value, 7-day average and 7- and 28-day change for each metric.",
+  "trends": {
+    "description": "Daily values and 7-day averages for each metric, with its latest value and 7- and 28-day change.",
     "source": {
       "args": {
         "days": 90
       },
       "connector": "G Man Coaching",
-      "kind": "call",
-      "tool": "get_trends"
+      "tool": "get_trends",
+      "kind": "call"
     },
-    "title": "Trend summary, 90 days"
-  },
-  "week_plan": {
-    "description": "Sessions Claude has put on the Intervals calendar for the current week, and whether each was done.",
-    "source": {
-      "args": {
-        "weeks": 1
-      },
-      "connector": "G Man Coaching",
-      "kind": "call",
-      "tool": "get_weekly_summary"
-    },
-    "title": "This week's planned sessions"
+    "title": "Trends, 90 days"
   },
   "weekly": {
-    "description": "Sessions per ISO week against the target of 5, and the current streak.",
+    "description": "Sessions per ISO week against the weekly target, the current streak and this week's planned sessions.",
     "source": {
       "args": {
         "weeks": 8
@@ -89,6 +65,6 @@
       "kind": "call",
       "tool": "get_weekly_summary"
     },
-    "title": "Weekly sessions, 8 weeks"
+    "title": "Weekly sessions and plan, 8 weeks"
   }
 }
