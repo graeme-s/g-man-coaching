@@ -433,9 +433,10 @@ export const WRITE_TOOLS: WriteToolDef[] = [
     groups: WRITE_GROUP_NAMES,
     tier: "confirm",
     description:
-      "Reverses the most recent write made by the write tools (within 30 days), restoring the previous values. " +
+      "Reverses the most recent undoable write made by the write tools (within 30 days), restoring the previous values. " +
+      "Writes that cannot be undone (activity notes) are skipped and listed in skipped_non_undoable; tell the athlete which. " +
       "TIER: confirm. Call with dry_run: true first (the default), show the athlete what would be restored, and call with dry_run: false only after they agree. " +
-      "Refuses if the same settings were changed again since. Writes that cannot be undone say so in their own result.",
+      "Refuses if the same settings were changed again since.",
     inputSchema: undoInput,
     run: (env, args, f) => undoLastWriteTool(env, args, f),
   },
