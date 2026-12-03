@@ -436,6 +436,18 @@ describe("an unclear write outcome keeps the undo entry", () => {
     expect(api.records[0].ftp).toBe(263);
   });
 
+  it("thresholds: an undo refused by intervals.icu keeps only the original entry", async () => {
+    const kv = fakeKv(), env = mkEnv("thresholds", kv);
+    let refuse = false;
+    const api = fakeIntervals();
+    const fetchFn = async (url: string, init?: RequestInit) => (refuse && init?.method === "PUT" ? new Response("no", { status: 503 }) : api.fetchFn(url, init));
+    await updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, fetchFn, NOW);
+    refuse = true;
+    await expect(undoLastWriteTool(env, { dry_run: false }, fetchFn, new Date("2026-12-03T09:05:00Z")))
+      .rejects.toThrow(/^intervals\.icu refused the update \(.*503.*\); nothing was changed$/);
+    expect(kv.store.size).toBe(1);
+  });
+
   it("thresholds: an error status still drops the entry", async () => {
     const kv = fakeKv(), bad = fakeIntervals({ failPut: 503 });
     await expect(updateThresholdTool(mkEnv("thresholds", kv), { sport: "Ride", ftp: 257, dry_run: false }, bad.fetchFn, NOW)).rejects.toThrow(/nothing was changed/);

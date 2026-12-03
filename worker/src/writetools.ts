@@ -33,7 +33,7 @@ import { writeOutput } from "./writeoutput";
 import { getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
   ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
-  asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, dropUndo, keepUnknownWrite, listUndo, markUndone, newUndoKey, provedNotWritten, putUndo, undoLogOf,
+  asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, listUndo, logThenWrite, markUndone, undoLogOf,
   type Tier, type UndoEntry, type WriteEnv, type WriteGroup, type WriteRequest,
 } from "./writes";
 
@@ -96,27 +96,18 @@ async function writeSportSettings(
     body: p.sent,
   };
   const { path } = checkWrite(env, req); // all checks BEFORE touching the log
-  const key = newUndoKey(now);
   const entry: UndoEntry = {
     tool: p.tool, time: now.toISOString(), group: "thresholds",
     endpoint: { method: "PUT", path, query: req.query },
     previous: p.previous, new: p.sent, before_record: p.beforeRecord, undoable: p.undoable,
   };
-  await putUndo(env, key, entry);
-  try {
-    await guardedWrite(env, req, fetchFn);
-  } catch (err) {
-    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, `the ${p.sport} threshold settings update`, err);
-    await dropUndo(env, key);
-    if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the update (${err.statusText}); nothing was changed`);
-    throw err;
-  }
+  await logThenWrite(env, now, entry, () => guardedWrite(env, req, fetchFn), "the update", undefined, { unknownText: `the ${p.sport} threshold settings update` });
   // Re-read and compare. Zones may legitimately move when recalcHrZones is true.
   const afterRec = await readRecord(env, p.sport, fetchFn, p.beforeRecord?.id);
   const expectedMoves = new Set<string>([...Object.keys(p.sent), "updated", ...(recalc ? [SPORT_SETTINGS_FIELDS.hrZones] : [])]);
   const unexpected: { field: string; before?: unknown; after?: unknown }[] = [];
   if (!afterRec) {
-    return { afterRec: undefined, unexpected, verification_failed: true, key };
+    return { afterRec: undefined, unexpected, verification_failed: true };
   }
   for (const f of Object.keys(p.sent)) {
     if (afterRec[f] !== (p.sent as any)[f]) unexpected.push({ field: f, before: (p.sent as any)[f], after: afterRec[f] }); // sent value did not stick
@@ -126,7 +117,7 @@ async function writeSportSettings(
     if (expectedMoves.has(f)) continue;
     if (!same(p.beforeRecord?.[f], afterRec[f])) unexpected.push({ field: f, before: p.beforeRecord?.[f], after: afterRec[f] });
   }
-  return { afterRec, unexpected, verification_failed: false, key };
+  return { afterRec, unexpected, verification_failed: false };
 }
 
 // ---------------------------------------------------------------------------------------------

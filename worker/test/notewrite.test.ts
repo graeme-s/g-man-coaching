@@ -206,7 +206,7 @@ describe("add_activity_note", () => {
 
   it("an API refusal is reported once, never retried, and removes its log entry", async () => {
     const kv = fakeKv(), api = fakeApi([zwift()], { msgStatus: 403 });
-    await expect(addActivityNoteTool(mkEnv("notes", kv), { activity_id: "i100", text: "x", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/403.*not retried/);
+    await expect(addActivityNoteTool(mkEnv("notes", kv), { activity_id: "i100", text: "x", dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/^intervals\.icu refused the note \(.*403.*\); nothing was written and it was not retried\.$/);
     expect(api.writes()).toHaveLength(1);
     expect(kv.store.size).toBe(0);
   });
@@ -276,7 +276,7 @@ describe("set_activity_feedback", () => {
 
   it("an API refusal is reported once, never retried, and removes its log entry", async () => {
     const kv = fakeKv(), api = fakeApi([zwift()], { putStatus: 422 });
-    await expect(setActivityFeedbackTool(mkEnv("notes", kv), { activity_id: "i100", rpe: 8, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/422.*not retried/);
+    await expect(setActivityFeedbackTool(mkEnv("notes", kv), { activity_id: "i100", rpe: 8, dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/^intervals\.icu refused the update \(.*422.*\); nothing was changed and it was not retried\.$/);
     expect(api.writes()).toHaveLength(1);
     expect(kv.store.size).toBe(0);
   });
@@ -299,7 +299,7 @@ describe("set_activity_feedback", () => {
   it("a note whose send failed unclearly keeps its (not undoable) entry as unknown", async () => {
     const kv = fakeKv(), env = mkEnv("notes", kv), api = fakeApi([zwift()]);
     const flaky = async (url: string, init?: RequestInit) => { if (init?.method === "POST") throw new TypeError("lost"); return api.fetchFn(url, init); };
-    await expect(addActivityNoteTool(env, { activity_id: "i100", text: "hello", dry_run: false }, flaky, NOW)).rejects.toThrow(/may or may not.*get_activity.*cannot be undone/);
+    await expect(addActivityNoteTool(env, { activity_id: "i100", text: "hello", dry_run: false }, flaky, NOW)).rejects.toThrow(/^The activity note may or may not have gone through \(lost\)\..*get_activity.*cannot be undone/);
     expect(JSON.parse([...kv.store.values()][0])).toMatchObject({ outcome: "unknown", undoable: false });
   });
 
@@ -359,6 +359,27 @@ describe("undo of set_activity_feedback", () => {
     api.activities[0].icu_rpe = 4; // changed by hand
     await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/changed again/);
     expect(api.writes()).toHaveLength(1);
+  });
+
+  it("an undo refused by intervals.icu says so exactly, is not retried, and leaves only the original entry", async () => {
+    const kv = fakeKv(), env = mkEnv("notes", kv), api = fakeApi([zwift()]);
+    await setActivityFeedbackTool(env, { activity_id: "i100", rpe: 9, dry_run: false }, api.fetchFn, NOW);
+    const refuse = async (url: string, init?: RequestInit) => init?.method === "PUT" ? new Response("no", { status: 422 }) : api.fetchFn(url, init);
+    await expect(undoLastWriteTool(env, { dry_run: false }, refuse, new Date("2026-12-03T10:00:00Z")))
+      .rejects.toThrow(/^intervals\.icu refused the undo \(.*422.*\); nothing was changed and it was not retried\.$/);
+    expect(kv.store.size).toBe(1);
+    expect(JSON.parse([...kv.store.values()][0])).toMatchObject({ tool: "set_activity_feedback" });
+  });
+
+  it("an undo whose outcome is unclear keeps its own entry, marked unknown", async () => {
+    const kv = fakeKv(), env = mkEnv("notes", kv), api = fakeApi([zwift()]);
+    await setActivityFeedbackTool(env, { activity_id: "i100", rpe: 9, dry_run: false }, api.fetchFn, NOW);
+    const flaky = async (url: string, init?: RequestInit) => { if (init?.method === "PUT") throw new TypeError("lost"); return api.fetchFn(url, init); };
+    await expect(undoLastWriteTool(env, { dry_run: false }, flaky, new Date("2026-12-03T10:00:00Z")))
+      .rejects.toThrow(/^The undo on activity i100 may or may not have gone through \(lost\)\. Check with get_activity before retrying; run undo_last_write again/);
+    const entries = [...kv.store.values()].map((v) => JSON.parse(v));
+    expect(entries).toHaveLength(2);
+    expect(entries.find((e) => e.tool === "undo_last_write")).toMatchObject({ outcome: "unknown", undoable: false });
   });
 
   it("skips a note in between and undoes the newest undoable write, saying what it skipped", async () => {
