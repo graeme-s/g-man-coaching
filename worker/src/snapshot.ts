@@ -11,7 +11,8 @@ import {
   todayFor,
 } from "./intervals";
 import { BASELINE_DAYS } from "./readiness";
-import { canEditFeedback, sourceOf } from "./duplicates";
+import { DUPLICATE_FIELDS, canEditFeedback, sourceOf } from "./duplicates";
+import { SETTINGS_ACTIVITY_FIELDS } from "./settings";
 import { localHour, toLocalTimestamp } from "./time";
 
 // Steps headline cut-off: before this local hour (Europe/London unless TIMEZONE says otherwise) today's step
@@ -37,6 +38,13 @@ const startOf = (a: any): string => a?.start_date_local ?? a?.start_date ?? "";
 export function sortNewestFirst(acts: any[]): any[] {
   return acts.slice().sort((a, b) => startOf(b).localeCompare(startOf(a)));
 }
+
+// The activity fields mapActivity reads, plus `id`; `source` feeds source and can_edit_feedback.
+// Keep in step with mapActivity below. A test runs it on a record that logs every field it touches.
+export const MAP_ACTIVITY_FIELDS: readonly string[] = [
+  "id", "source", "start_date_local", "name", "type", "moving_time", "icu_distance", "average_heartrate", "icu_training_load", "hr_load",
+  "icu_average_watts", "icu_weighted_avg_watts", "icu_rolling_ftp", "calories", "total_elevation_gain", "icu_hr_zone_times",
+];
 
 // Rename intervals.icu activity fields to the names used in the snapshot. Missing fields become null.
 // Shared by the snapshot and the MCP list_activities tool, so both show the same fields.
@@ -221,6 +229,19 @@ export function wellnessWithFallback(
   return { wellness, wellness_dates: dates, wellness_last_known: last_known };
 }
 
+// The wellness fields the snapshot asks intervals.icu for. They cover everything read from the 60-day range:
+// today's record and the 14-day window (snapshot, wellnessWithFallback, sync freshness: `updated`), the extra readings and
+// their availability report (EXTRA_WELLNESS_FIELDS), and the readiness flags (hrv, resting HR, sleep, ctl, atl).
+// A test runs the snapshot on records that log every field read, so a new read that is not listed here fails there.
+export const SNAPSHOT_WELLNESS_FIELDS: readonly string[] = [
+  "id", "updated", "weight", "restingHR", "steps", "sleepSecs", "ctl", "atl", "rampRate", ...HRV_FIELDS, ...EXTRA_WELLNESS_FIELDS,
+];
+
+// The activity fields the snapshot asks for: the mapped summary, duplicate detection, sync freshness and settings.
+// A function (not a constant) because settings.ts and this file import each other.
+export const snapshotActivityFields = (): readonly string[] =>
+  [...new Set([...MAP_ACTIVITY_FIELDS, ...DUPLICATE_FIELDS, ...SYNC_FIELDS.activity, ...SETTINGS_ACTIVITY_FIELDS])];
+
 // Everything the snapshot needs, in one fetch: the basic snapshot (`snapshot`), the raw sorted
 // activities (for MCP tool extras like start time), the sync freshness and the raw 60-day wellness records.
 // Two requests: the 60 days of wellness (today's record and the 14-day window are cut out of it) and 14 days of activities.
@@ -228,8 +249,8 @@ export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), f
   const { today, ago14 } = window14(env, now);
 
   const [records, acts] = await Promise.all([
-    getWellnessRange(env, shiftDate(today, -(BASELINE_DAYS - 1)), today, fetchFn),
-    getActivities(env, ago14, today, fetchFn),
+    getWellnessRange(env, shiftDate(today, -(BASELINE_DAYS - 1)), today, fetchFn, SNAPSHOT_WELLNESS_FIELDS),
+    getActivities(env, ago14, today, fetchFn, snapshotActivityFields()),
   ]);
 
   const wellnessRecords: any[] = Array.isArray(records) ? records : [];

@@ -71,7 +71,8 @@ describe("getSnapshot", () => {
   it("calls intervals.icu with the right URLs and Basic auth", async () => {
     const { fn, calls } = fakeFetch();
     await getSnapshot(fakeEnv, NOW, fn);
-    const urls = calls.map((c) => c.url).sort();
+    // The `fields=` part of each URL is covered in fields.test.ts.
+    const urls = calls.map((c) => c.url.split("&fields=")[0]).sort();
     expect(urls).toEqual([
       "https://intervals.icu/api/v1/athlete/i0/activities?oldest=2026-06-01&newest=2026-06-15",
       "https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-04-17&newest=2026-06-15",

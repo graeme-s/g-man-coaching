@@ -132,13 +132,14 @@ describe("getTrends", () => {
   it("makes one wellness call (plus one activities call for eftp) with 42 extra days, and returns only the window", async () => {
     const f = fakeFetch();
     const t = await getTrends(fakeEnv, { days: 30 }, NOW, f.fn);
-    expect(f.urls.sort()).toEqual([
+    const noFields = (urls: string[]) => urls.map((u) => u.split("&fields=")[0]); // `fields=` is covered in fields.test.ts
+    expect(noFields(f.urls).sort()).toEqual([
       "https://intervals.icu/api/v1/athlete/i0/activities?oldest=2026-04-05&newest=2026-06-15",
       "https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-04-05&newest=2026-06-15",
     ]);
     const noEftp = fakeFetch();
     await getTrends(fakeEnv, { days: 30, metrics: ["weight"] }, NOW, noEftp.fn);
-    expect(noEftp.urls).toEqual(["https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-04-05&newest=2026-06-15"]);
+    expect(noFields(noEftp.urls)).toEqual(["https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-04-05&newest=2026-06-15"]);
     expect(t).toMatchObject({ days: 30, from: "2026-05-17", to: "2026-06-15" });
     expect(t.metrics.weight!.series).toHaveLength(30);
     expect(t.metrics.weight!.series.some((p) => p.value === null)).toBe(true);

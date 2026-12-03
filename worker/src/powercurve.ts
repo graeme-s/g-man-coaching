@@ -19,7 +19,7 @@
 //         is left out and counted in `excluded_efforts`, instead of being shown as if it were fine. A HealthFit copy has
 //         no power data, and neither does an outdoor ride, so in practice nothing is excluded.
 import { type FetchFn, type IntervalsEnv, getActivities, intervalsGet, shiftDate, todayFor, DEFAULT_TIMEZONE } from "./intervals";
-import { hasPower, splitDuplicates } from "./duplicates";
+import { DUPLICATE_FIELDS, hasPower, splitDuplicates } from "./duplicates";
 import { activityDate } from "./weekly";
 
 export const DEFAULT_WINDOWS = [42, 90];
@@ -53,6 +53,10 @@ export const POWER_CURVE = {
   values: ["watts", "values"],
   activityId: ["activity_id", "activity_ids"],
 } as const;
+
+// What get_power_curve asks intervals.icu for: what duplicate detection and the indoor rule read, `type` is not needed,
+// plus the per-activity curve fields of path a (kept so that path still works if intervals.icu ever sends them).
+export const POWER_CURVE_ACTIVITY_FIELDS: readonly string[] = [...new Set([...DUPLICATE_FIELDS, ...POWER_CURVE.activityFields])];
 
 export interface Best { secs: number; watts: number; date: string; activity_id: string }
 export interface WindowResult { days: number; from: string; to: string; bests: Best[] }
@@ -216,7 +220,7 @@ export async function getPowerCurve(
 
   // Request 1: all activities of the longest window (one extra day each side, as the weekly summary does).
   const longest = windows[windows.length - 1];
-  const data = await getActivities(env, shiftDate(today, -longest), shiftDate(today, 1), fetchFn);
+  const data = await getActivities(env, shiftDate(today, -longest), shiftDate(today, 1), fetchFn, POWER_CURVE_ACTIVITY_FIELDS);
   if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
 
   return buildPowerCurve(data, windows, durations, today, timeZone, (query) =>

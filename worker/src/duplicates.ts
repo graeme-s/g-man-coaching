@@ -43,6 +43,20 @@ export const ASSUMPTIONS = {
 // More than this share of X's duration must overlap Y.
 export const OVERLAP_THRESHOLD = 0.5;
 
+// Every activity field the rules above read (plus `id` and `name`, used to pair and describe flagged copies).
+// Built from ASSUMPTIONS, so it cannot drift from them. Callers that ask intervals.icu for a field list add this.
+export const DUPLICATE_FIELDS: readonly string[] = [...new Set([
+  "id", "name",
+  ASSUMPTIONS.healthfit.primary, ...ASSUMPTIONS.healthfit.fallback,
+  ...ASSUMPTIONS.source,
+  ASSUMPTIONS.streams.field,
+  ASSUMPTIONS.power.deviceWatts, ...ASSUMPTIONS.power.averages,
+  ASSUMPTIONS.gps.startLatlng,
+  ...ASSUMPTIONS.heartRate,
+  ASSUMPTIONS.startUtc, ASSUMPTIONS.startLocal, ...ASSUMPTIONS.duration,
+  ...ASSUMPTIONS.load,
+])];
+
 export interface DuplicateFlag {
   id: unknown; // the flagged activity's id
   duplicate_of: unknown; // id of the activity it copies

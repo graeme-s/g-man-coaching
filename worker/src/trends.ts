@@ -10,7 +10,7 @@ import {
   shiftDate,
   todayFor,
 } from "./intervals";
-import { hasPower, splitDuplicates } from "./duplicates";
+import { DUPLICATE_FIELDS, hasPower, splitDuplicates } from "./duplicates";
 import { type FormMode, type FormZone, formPercent, parseFormMode, zoneFor } from "./form";
 
 export const DEFAULT_TREND_DAYS = 90;
@@ -54,6 +54,13 @@ export const EFTP_SOURCE_FALLBACK = "FALLBACK wellness.sportInfo (no activity ha
 // Z2 power:HR (aerobic efficiency) of indoor rides. Field names are in the table at the top of this file.
 export const Z2_ACTIVITY = { value: "icu_power_hr_z2", minutes: "icu_power_hr_z2_mins", date: "start_date_local" } as const;
 export const Z2_MIN_MINUTES = 20; // a ride with less time in Z2 says little about aerobic efficiency, so it is left out
+
+// What getTrends asks intervals.icu for. Wellness: every field in FIELDS plus `sportInfo` (eFTP fallback) and `id`.
+// Activities (only fetched for eftp / z2_efficiency): the two activity fields, their date and type, and what duplicate detection reads.
+export const TRENDS_WELLNESS_FIELDS: readonly string[] = ["id", "sportInfo", ...new Set(Object.values(FIELDS).flat())];
+export const TRENDS_ACTIVITY_FIELDS: readonly string[] = [...new Set([
+  ...DUPLICATE_FIELDS, "type", EFTP_ACTIVITY.field, EFTP_ACTIVITY.date, Z2_ACTIVITY.value, Z2_ACTIVITY.minutes, Z2_ACTIVITY.date,
+])];
 
 export const METRICS = ["weight", "hrv", "restingHR", "sleepSecs", "eftp", "ctl", "atl", "form", "form_pct", "ramp", "steps", "z2_efficiency"] as const;
 export type Metric = (typeof METRICS)[number];
@@ -422,8 +429,8 @@ export async function getTrends(
   const today = todayFor(env, now);
   const oldest = shiftDate(today, -(days - 1 + HISTORY_PAD));
   const [records, activities] = await Promise.all([
-    getWellnessRange(env, oldest, today, fetchFn),
-    metrics.includes("eftp") || metrics.includes("z2_efficiency") ? getActivities(env, oldest, today, fetchFn) : Promise.resolve(null),
+    getWellnessRange(env, oldest, today, fetchFn, TRENDS_WELLNESS_FIELDS),
+    metrics.includes("eftp") || metrics.includes("z2_efficiency") ? getActivities(env, oldest, today, fetchFn, TRENDS_ACTIVITY_FIELDS) : Promise.resolve(null),
   ]);
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
   if (activities !== null && !Array.isArray(activities)) throw new Error("Unexpected response from intervals.icu");

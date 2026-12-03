@@ -181,10 +181,16 @@ export async function getWellnessDay(env: IntervalsEnv, date: string, f?: FetchF
   }
 }
 
-// Wellness records for a date range (inclusive).
-export const getWellnessRange = (env: IntervalsEnv, oldest: string, newest: string, f?: FetchFn) =>
-  intervalsGet(env, `wellness?oldest=${oldest}&newest=${newest}`, f);
+// The `fields=` part of a list query ("" when no list is given, which returns whole records).
+// intervals.icu then returns only those fields and leaves out the ones that are null.
+// Each caller owns its list (next to the code that reads the fields), so a field the code needs must be in it.
+export const fieldsQuery = (fields?: readonly string[]) =>
+  fields?.length ? `&fields=${[...new Set(fields)].map(encodeURIComponent).join(",")}` : "";
 
-// Activities for a date range (inclusive).
-export const getActivities = (env: IntervalsEnv, oldest: string, newest: string, f?: FetchFn) =>
-  intervalsGet(env, `activities?oldest=${oldest}&newest=${newest}`, f);
+// Wellness records for a date range (inclusive). `fields` = the only fields to return (default: whole records).
+export const getWellnessRange = (env: IntervalsEnv, oldest: string, newest: string, f?: FetchFn, fields?: readonly string[]) =>
+  intervalsGet(env, `wellness?oldest=${oldest}&newest=${newest}${fieldsQuery(fields)}`, f);
+
+// Activities for a date range (inclusive). `fields` = the only fields to return (default: whole records).
+export const getActivities = (env: IntervalsEnv, oldest: string, newest: string, f?: FetchFn, fields?: readonly string[]) =>
+  intervalsGet(env, `activities?oldest=${oldest}&newest=${newest}${fieldsQuery(fields)}`, f);

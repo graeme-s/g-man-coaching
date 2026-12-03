@@ -2,7 +2,7 @@
 // athlete's timezone). Read-only: ONE getActivities call for the whole range, no KV, nothing stored.
 // Flagged duplicates (src/duplicates.ts) are left out of everything.
 import { type FetchFn, type IntervalsEnv, getActivities, localDate, shiftDate, todayFor, weekStartOf, DEFAULT_TIMEZONE } from "./intervals";
-import { splitDuplicates, hasPower } from "./duplicates";
+import { DUPLICATE_FIELDS, splitDuplicates, hasPower } from "./duplicates";
 import { currentWeek, dayOf, listWeekPlanEvents, ownedPlanEvents, type PlanWeek } from "./planweek";
 
 export const DEFAULT_WEEKS = 8;
@@ -34,6 +34,13 @@ export const WEEKLY_FIELDS = {
   // HR zone time: icu_hr_zone_times = seconds per zone, zone 1 first.
   hrZones: "icu_hr_zone_times",
 } as const;
+
+// What the weekly summary asks intervals.icu for: everything WEEKLY_FIELDS names, the fields read directly in buildWeeks,
+// buildPlanned and activityDate, and what duplicate detection reads.
+export const WEEKLY_ACTIVITY_FIELDS: readonly string[] = [...new Set([
+  ...DUPLICATE_FIELDS, "type", "moving_time", "elapsed_time", "icu_training_load",
+  ...WEEKLY_FIELDS.distance, WEEKLY_FIELDS.powerZones, WEEKLY_FIELDS.hrZones,
+])];
 
 type Sport = "ride" | "run" | "strength";
 
@@ -207,7 +214,7 @@ export async function getWeeklySummary(
   // The planned sessions of this week are read alongside (additive; a failure only sets planned_unavailable).
   const week = currentWeek(env, now);
   const [data, plannedEvents] = await Promise.all([
-    getActivities(env, shiftDate(firstWeek, -1), shiftDate(lastWeek, 7), fetchFn),
+    getActivities(env, shiftDate(firstWeek, -1), shiftDate(lastWeek, 7), fetchFn, WEEKLY_ACTIVITY_FIELDS),
     listWeekPlanEvents(env, week, fetchFn).catch(() => undefined),
   ]);
   if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");

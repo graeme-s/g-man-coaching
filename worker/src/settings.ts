@@ -35,6 +35,9 @@ export const SETTINGS_FIELDS = {
   powerZones: "icu_power_zones",
 } as const;
 
+// The activity fields settingsFromActivities reads (its own, plus `id`, `type` and `start_date_local` for source_activity and sorting).
+export const SETTINGS_ACTIVITY_FIELDS: readonly string[] = [...Object.values(SETTINGS_FIELDS), "id", "type", "start_date_local", "start_date"];
+
 // ---------------------------------------------------------------------------------------------
 // SPORT-SETTINGS FIELDS (issue #45). Names are from the SportSettings schema in docs/intervals-openapi.json.
 // "SCHEMA" = named in the OpenAPI spec; NOT yet seen in a live response (the owner checks after release).

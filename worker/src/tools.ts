@@ -2,9 +2,9 @@
 // Handlers are plain functions (env in, result out) so tests can call them without an MCP connection.
 import { z } from "zod";
 import { type FetchFn, type IntervalsEnv, getActivities, shiftDate, todayFor } from "./intervals";
-import { buildSnapshot, mapActivity, sortNewestFirst, wellnessFieldsAvailable, wellnessWithFallback } from "./snapshot";
+import { MAP_ACTIVITY_FIELDS, buildSnapshot, mapActivity, sortNewestFirst, wellnessFieldsAvailable, wellnessWithFallback } from "./snapshot";
 import { stripEmpty } from "./clean";
-import { canEditFeedback, loadOf, sourceOf, splitDuplicates } from "./duplicates";
+import { DUPLICATE_FIELDS, canEditFeedback, loadOf, sourceOf, splitDuplicates } from "./duplicates";
 import { asOf, toLocalTimestamp } from "./time";
 import { getBestEfforts } from "./besteffort";
 import { getActivityData, getIntervals, getSegments, summariseActivity } from "./activity";
@@ -746,6 +746,9 @@ function localiseRawActivity(a: any, env: IntervalsEnv) {
 }
 
 // Tool view of an activity: the shared activity mapping plus the local start time.
+// What list_activities asks intervals.icu for: the mapped summary and what duplicate detection reads (start_date_local is in both).
+export const LIST_ACTIVITY_FIELDS: readonly string[] = [...new Set([...MAP_ACTIVITY_FIELDS, ...DUPLICATE_FIELDS])];
+
 const toolActivity = (a: any) => ({ ...mapActivity(a), startLocal: a.start_date_local });
 
 // Turn a thrown error into an MCP tool error (instead of crashing the request).
@@ -829,7 +832,7 @@ export async function listActivitiesTool(
     const days = Math.min(Math.max(Math.floor(args.days ?? DEFAULT_DAYS), 1), MAX_DAYS);
     const to = todayFor(env, now);
     const from = shiftDate(to, -days);
-    const data = await getActivities(env, from, to, fetchFn);
+    const data = await getActivities(env, from, to, fetchFn, LIST_ACTIVITY_FIELDS);
     if (!Array.isArray(data)) throw new Error("Unexpected response from intervals.icu");
     const { kept, duplicates } = args.include_duplicates ? { kept: data, duplicates: [] } : splitDuplicates(data);
     // Duplicates are found on the full list first (a copy can carry a different type), then the type filter applies.
