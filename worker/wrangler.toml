@@ -30,6 +30,8 @@ new_sqlite_classes = ["UndoLog"]
 # Login (issue #9). /mcp requires an OAuth token; only this GitHub account can get one.
 [vars]
 ALLOWED_GITHUB_LOGIN = "graeme-s"
+# The same account's numeric GitHub user id. Unlike the login name it can never be renamed or reused. Both must match.
+ALLOWED_GITHUB_ID = "7326431"
 # Athlete timezone, used to work out "today" and the date windows (issue #14).
 TIMEZONE = "Europe/London"
 # Form bands (issue #20): "percent" = form as % of CTL (default), "absolute" = CTL - ATL in points.

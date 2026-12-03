@@ -4,13 +4,28 @@ import { AuthorizationError, authorizationErrorRedirect, CimdFetchError } from "
 import type { Env } from "./index";
 
 // What we remember about a signed-in user (encrypted by the OAuth library, handed to the MCP handler).
-export type AuthProps = { login: string };
+export type AuthProps = { login: string; githubId: string };
 
-// The allow-list check. Case-insensitive; an empty/unset allowed login never matches anyone.
+// Who GitHub says the user is: the (renameable) login name and the (permanent) numeric id.
+export type GithubUser = { login: string; id: string };
+
+// The login check. Case-insensitive; an empty/unset allowed login never matches anyone.
 export function isAllowedLogin(login: unknown, allowed: string | undefined): boolean {
   if (typeof login !== "string" || !allowed) return false;
   const want = allowed.trim().toLowerCase();
   return want !== "" && login.trim().toLowerCase() === want;
+}
+
+// The id check. Exact match on the numeric id; an empty/unset allowed id or a missing id never matches.
+export function isAllowedGithubId(id: unknown, allowed: string | undefined): boolean {
+  const got = typeof id === "number" ? String(id) : typeof id === "string" ? id.trim() : "";
+  const want = (allowed ?? "").trim();
+  return want !== "" && got === want;
+}
+
+// THE allow-list: the login AND the numeric id must both match (logins can be renamed and reused, ids cannot).
+export function isAllowedUser(user: { login?: unknown; id?: unknown }, env: Pick<Env, "ALLOWED_GITHUB_LOGIN" | "ALLOWED_GITHUB_ID">): boolean {
+  return isAllowedLogin(user.login, env.ALLOWED_GITHUB_LOGIN) && isAllowedGithubId(user.id, env.ALLOWED_GITHUB_ID);
 }
 
 // Escape text before putting it in HTML (client names come from the outside world).
@@ -48,9 +63,9 @@ function githubAuthorizeUrl(env: Env, redirectUri: string, state: string): strin
   return u.toString();
 }
 
-// Swap GitHub's one-time code for the user's GitHub login name. Returns undefined on any failure.
-// We only keep the login; the GitHub token is thrown away straight after.
-export async function fetchGithubLogin(env: Env, code: string, redirectUri: string): Promise<string | undefined> {
+// Swap GitHub's one-time code for the user's GitHub login name and numeric id. Returns undefined on any failure.
+// We only keep those two; the GitHub token is thrown away straight after.
+export async function fetchGithubUser(env: Env, code: string, redirectUri: string): Promise<GithubUser | undefined> {
   const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -69,8 +84,9 @@ export async function fetchGithubLogin(env: Env, code: string, redirectUri: stri
     headers: { Authorization: `Bearer ${access_token}`, "User-Agent": "g-man-coaching", Accept: "application/vnd.github+json" },
   });
   if (!userRes.ok) return undefined;
-  const { login } = (await userRes.json()) as { login?: string };
-  return typeof login === "string" ? login : undefined;
+  const { login, id } = (await userRes.json()) as { login?: unknown; id?: unknown };
+  if (typeof login !== "string" || typeof id !== "number" || !Number.isSafeInteger(id)) return undefined;
+  return { login, id: String(id) };
 }
 
 // Turn library errors into friendly pages (or a redirect back to Claude where that is safe).
@@ -135,18 +151,19 @@ export async function handleCallback(request: Request, env: Env): Promise<Respon
     }
 
     const code = params.get("code");
-    const login = code ? await fetchGithubLogin(env, code, new URL("/callback", request.url).toString()) : undefined;
-    if (!login) return page("Sign-in problem", "<p>GitHub sign-in failed. Please try again.</p>", 400, headers);
+    const user = code ? await fetchGithubUser(env, code, new URL("/callback", request.url).toString()) : undefined;
+    if (!user) return page("Sign-in problem", "<p>GitHub sign-in failed. Please try again.</p>", 400, headers);
 
     // THE gate: only the owner gets a token. Anyone else: refuse, issue nothing.
-    if (!isAllowedLogin(login, env.ALLOWED_GITHUB_LOGIN)) return notAuthorised(login, headers);
+    if (!isAllowedUser(user, env)) return notAuthorised(user.login, headers);
+    const { login, id } = user;
 
     const { redirectTo } = await oauth.completeAuthorization({
       request: original,
       userId: login.toLowerCase(),
-      metadata: { login },
+      metadata: { login, githubId: id },
       scope: original.scope,
-      props: { login } satisfies AuthProps,
+      props: { login, githubId: id } satisfies AuthProps,
     });
     headers.set("Location", redirectTo);
     return new Response(null, { status: 302, headers });

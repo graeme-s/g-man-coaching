@@ -27,6 +27,8 @@ export interface Env {
   COOKIE_ENCRYPTION_KEY: string;
   // The one GitHub login allowed to use /mcp (plain var in wrangler.toml).
   ALLOWED_GITHUB_LOGIN: string;
+  // The numeric GitHub user id of that same account (plain var in wrangler.toml). Must match too.
+  ALLOWED_GITHUB_ID: string;
   // Where the OAuth library keeps clients, grants and tokens.
   OAUTH_KV: KVNamespace;
   // Helpers injected by the OAuth library (used in auth.ts).

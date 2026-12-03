@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchGithubLogin, handleCallback, isAllowedLogin } from "../src/auth";
+import { fetchGithubUser, handleCallback, isAllowedGithubId, isAllowedLogin } from "../src/auth";
 import worker from "../src/index";
 
 const call = (path: string, init?: RequestInit) =>
@@ -21,6 +21,21 @@ describe("isAllowedLogin", () => {
     expect(isAllowedLogin("graeme-s", undefined)).toBe(false);
     expect(isAllowedLogin("graeme-s", "")).toBe(false);
     expect(isAllowedLogin(undefined, "")).toBe(false);
+  });
+});
+
+describe("isAllowedGithubId", () => {
+  it("accepts only the exact id", () => {
+    expect(isAllowedGithubId("7326431", "7326431")).toBe(true);
+    expect(isAllowedGithubId(7326431, "7326431")).toBe(true);
+    expect(isAllowedGithubId("7326432", "7326431")).toBe(false);
+  });
+  it("rejects a missing id and an unset allowed id", () => {
+    expect(isAllowedGithubId(undefined, "7326431")).toBe(false);
+    expect(isAllowedGithubId("", "7326431")).toBe(false);
+    expect(isAllowedGithubId("7326431", undefined)).toBe(false);
+    expect(isAllowedGithubId("7326431", "")).toBe(false);
+    expect(isAllowedGithubId("", "")).toBe(false);
   });
 });
 
@@ -82,8 +97,8 @@ describe("login pages", () => {
   });
 });
 
-// Fake GitHub: answers the two calls fetchGithubLogin makes.
-function mockGithub(login: string | null) {
+// Fake GitHub: answers the two calls fetchGithubUser makes. A null login means a bad code; a null id leaves "id" out.
+function mockGithub(login: string | null, id: number | null = 7326431) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -91,7 +106,7 @@ function mockGithub(login: string | null) {
       if (url.includes("login/oauth/access_token")) {
         return Response.json(login ? { access_token: "gho_fake" } : { error: "bad_verification_code" });
       }
-      if (url.includes("api.github.com/user")) return Response.json({ login });
+      if (url.includes("api.github.com/user")) return Response.json(id === null ? { login } : { login, id });
       return new Response("unexpected", { status: 500 });
     }),
   );
@@ -100,13 +115,17 @@ function mockGithub(login: string | null) {
 describe("GitHub lookup (mocked)", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("returns the login for a good code", async () => {
+  it("returns the login and id for a good code", async () => {
     mockGithub("Graeme-S");
-    expect(await fetchGithubLogin(env as any, "code", "https://example.com/callback")).toBe("Graeme-S");
+    expect(await fetchGithubUser(env as any, "code", "https://example.com/callback")).toEqual({ login: "Graeme-S", id: "7326431" });
   });
   it("returns undefined for a bad code", async () => {
     mockGithub(null);
-    expect(await fetchGithubLogin(env as any, "bad", "https://example.com/callback")).toBeUndefined();
+    expect(await fetchGithubUser(env as any, "bad", "https://example.com/callback")).toBeUndefined();
+  });
+  it("returns undefined when GitHub gives no id", async () => {
+    mockGithub("Graeme-S", null);
+    expect(await fetchGithubUser(env as any, "code", "https://example.com/callback")).toBeUndefined();
   });
 });
 
@@ -114,12 +133,13 @@ describe("GitHub lookup (mocked)", () => {
 describe("callback allow-list (mocked GitHub)", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  const run = async (githubLogin: string) => {
-    mockGithub(githubLogin);
-    const completeAuthorization = vi.fn(async () => ({ redirectTo: "https://claude.ai/done" }));
+  const run = async (githubLogin: string, id: number | null = 7326431, allowedId: string | undefined | "default" = "default") => {
+    mockGithub(githubLogin, id);
+    const completeAuthorization = vi.fn(async (_: unknown) => ({ redirectTo: "https://claude.ai/done" }));
     const fakeEnv = {
       ...env,
       ALLOWED_GITHUB_LOGIN: "graeme-s",
+      ALLOWED_GITHUB_ID: allowedId === "default" ? "7326431" : allowedId,
       OAUTH_PROVIDER: {
         finishUpstream: async () => ({ request: { scope: [] }, data: undefined, headers: new Headers() }),
         completeAuthorization,
@@ -130,15 +150,37 @@ describe("callback allow-list (mocked GitHub)", () => {
   };
 
   it("refuses a different GitHub user and issues no token", async () => {
-    const { res, completeAuthorization } = await run("mallory");
+    const { res, completeAuthorization } = await run("mallory", 1);
     expect(res.status).toBe(403);
     expect(await res.text()).toContain("Not authorised");
     expect(completeAuthorization).not.toHaveBeenCalled();
   });
-  it("lets the allowed user through (case-insensitive)", async () => {
+  it("refuses the right login with a different id (renamed-account takeover)", async () => {
+    const { res, completeAuthorization } = await run("graeme-s", 999);
+    expect(res.status).toBe(403);
+    expect(completeAuthorization).not.toHaveBeenCalled();
+  });
+  it("refuses when GitHub returns no id", async () => {
+    const { res, completeAuthorization } = await run("graeme-s", null);
+    expect(res.status).toBe(400);
+    expect(completeAuthorization).not.toHaveBeenCalled();
+  });
+  it("refuses everyone when ALLOWED_GITHUB_ID is unset or empty", async () => {
+    for (const allowedId of [undefined, ""]) {
+      const { res, completeAuthorization } = await run("graeme-s", 7326431, allowedId);
+      expect(res.status).toBe(403);
+      expect(completeAuthorization).not.toHaveBeenCalled();
+    }
+  });
+  it("lets the allowed user through when login (any case) and id both match", async () => {
     const { res, completeAuthorization } = await run("Graeme-S");
     expect(res.status).toBe(302);
     expect(res.headers.get("Location")).toBe("https://claude.ai/done");
     expect(completeAuthorization).toHaveBeenCalledOnce();
+    expect(completeAuthorization.mock.calls[0][0]).toMatchObject({
+      userId: "graeme-s",
+      metadata: { login: "Graeme-S", githubId: "7326431" },
+      props: { login: "Graeme-S", githubId: "7326431" },
+    });
   });
 });
