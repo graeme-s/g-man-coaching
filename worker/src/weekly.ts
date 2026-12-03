@@ -24,7 +24,7 @@ export const WEEKLY_FIELDS = {
   run: /^(Run|VirtualRun|TrailRun)$/,
   // CONFIRMED (real data, 1 Dec 2026): strength sessions (Apple Fitness+ weight training) arrive as type "WeightTraining".
   strength: "WeightTraining",
-  // Distance in metres. ASSUMPTION (as get_activity): icu_distance, else distance.
+  // Distance in metres (as get_activity): icu_distance, else distance. Both names CONFIRMED by the spec.
   distance: ["icu_distance", "distance"],
   // Indoor ride = the ride has real power (a `watts` stream, or device_watts true), using hasPower() from duplicates.ts.
   // CONFIRMED by the coach: the athlete has NO outdoor power meter, and Zwift rides also carry a (virtual) latlng

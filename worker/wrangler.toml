@@ -36,7 +36,7 @@ ALLOWED_GITHUB_ID = "7326431"
 TIMEZONE = "Europe/London"
 # Form bands (issue #20): "percent" = form as % of CTL (default), "absolute" = CTL - ATL in points.
 FORM_BAND_MODE = "percent"
-# Write switches (issue #54). Comma list of the write groups that are ON: thresholds, calendar, notes, plan, wellness.
+# Write switches. Comma list of the write groups that are ON: thresholds, calendar, notes, plan, wellness.
 # All five are on in production. EMPTY would mean Claude cannot write anything to intervals.icu (no write tool even
 # exists). Change this list in a PR the owner approves, e.g. WRITE_GROUPS = "thresholds".
 WRITE_GROUPS = "thresholds,calendar,notes,wellness,plan"

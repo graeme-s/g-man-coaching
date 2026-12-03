@@ -7,7 +7,7 @@
 //      (Zwift rides also carry a virtual latlng stream, so GPS can't tell). type / trainer are never used.
 //   2. Where the numbers come from, first one that works (NOTE: the real activity record has NO per-activity curve, so in
 //      practice path b is the one that runs):
-//      a) "activities": the activity records already carry a per-activity power curve (ASSUMPTION, see POWER_CURVE).
+//      a) "activities": the activity records already carry a per-activity power curve (not in the spec, see POWER_CURVE).
 //         Then no second request is needed and the rule above is applied exactly.
 //      b) "athlete power-curves": ONE request PER SPORT TYPE (VirtualRide, then Ride), each asking for all windows at once.
 //         The endpoint answered 422 when given a list of types, so each type is asked on its own. The windows are asked
@@ -30,18 +30,20 @@ export const MAX_WINDOWS = 5;
 export const MAX_DURATIONS = 10;
 
 // ---------------------------------------------------------------------------------------------
-// FIELDS AND ENDPOINTS USED. Nothing here has been checked against real intervals.icu data (the sandbox can't reach it).
+// FIELDS AND ENDPOINTS USED. Names are from docs/intervals-openapi.json; the power-curves request form was confirmed live on 3 Dec 2026 (see below).
 // ---------------------------------------------------------------------------------------------
 export const POWER_CURVE = {
   // CONFIRMED: `id`, `start_date_local`, `stream_types`, `device_watts` (via duplicates.ts / weekly.ts).
-  // ASSUMPTION (path a): an activity record may carry its own curve under one of these names, shaped
-  // { secs: number[], watts: number[] } (or `values` instead of `watts`). If the real activity list has none, path b is used.
+  // Path a (kept as a harmless fallback): an activity record may carry its own curve under one of these names, shaped
+  // { secs: number[], watts: number[] } (or `values` instead of `watts`). NOT in the spec's Activity schema, and real records have none
+  // (see the note at the top), so path b is the one that runs.
   activityFields: ["icu_power_curve", "power_curve"],
-  // ASSUMPTION (path b): GET /athlete/{id}/power-curves?type=<ONE type>&curves=<id,id> answers
-  // { list: [{ id, secs: number[], watts|values: number[], activity_id: string[] }] }, one entry per requested curve,
-  // in request order. `activity_id[i]` is the activity that set `watts[i]`.
+  // Path b: GET /athlete/{id}/power-curves?type=<ONE type>&curves=<id,id> answers
+  // { list: [{ id, secs: number[], values: number[], activity_id: string[] }], activities: {...} }. CONFIRMED by the spec (DataCurveSetPowerCurve,
+  // PowerCurve) and CONFIRMED live 3 Dec 2026 that `type=VirtualRide&curves=42d,90d` returns 200.
+  // KEPT ASSUMPTION (not seen in a live body): one entry per requested curve, in request order. `activity_id[i]` is the activity that set `values[i]`.
   path: "power-curves",
-  // ASSUMPTION: a curve can be asked for as "<n>d" (the last n days, ending today) ...
+  // CONFIRMED (spec text "42d (past 42 days)"; live 3 Dec 2026, HTTP 200): a curve can be asked for as "<n>d" (the last n days) ...
   relativeCurve: (days: number) => `${days}d`,
   // ... or, as the fallback, as a date range "r.<oldest>.<newest>" (local dates, so the window is exact).
   rangeCurve: (oldest: string, newest: string) => `r.${oldest}.${newest}`,

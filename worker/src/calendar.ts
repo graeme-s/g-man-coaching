@@ -8,7 +8,7 @@
 // WHAT WE NEVER RETURN: planned sessions (category WORKOUT) and training-plan entries (PLAN). They are not
 // requested, and any that still arrive are dropped here as a second check.
 //
-// FIELD NAMES (OpenAPI `Event` schema; not yet seen in a live response, so all are ASSUMPTIONS until checked):
+// FIELD NAMES (OpenAPI `Event` schema; all CONFIRMED there, and the ones marked live were seen in real answers on 2 Dec 2026):
 //   id, uid, external_id          - ids. CONFIRMED live (2 Dec 2026): Intervals replaces any uid we send with its own UUID,
 //                                   so `uid` is OPAQUE and never relied on. Our identity is `external_id` (starts "gman-",
 //                                   exposed as `key` in get_calendar) plus the tag "g-man". external_id and tags are kept.

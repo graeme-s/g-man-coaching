@@ -60,7 +60,7 @@ export function mapActivity(a: any) {
     // `hr_load` is the heart-rate-only load, so for a power ride the two differ (ZRL race 24 Nov: hr_load 87, icu_training_load 66).
     trainingLoad: a.icu_training_load ?? null,
     hrLoad: a.hr_load ?? null,
-    // `icu_average_watts` = average power (assumed name); `icu_weighted_avg_watts` = normalised power (CONFIRMED). Missing on rides without power.
+    // `icu_average_watts` = average power (CONFIRMED name, spec: Activity.icu_average_watts); `icu_weighted_avg_watts` = normalised power (CONFIRMED). Missing on rides without power.
     avgPower: a.icu_average_watts ?? null,
     normalisedPower: a.icu_weighted_avg_watts ?? null,
     eftp: a.icu_rolling_ftp ?? null,
@@ -81,8 +81,8 @@ export function mapActivity(a: any) {
 // ---------------------------------------------------------------------------------------------
 export const SYNC_FIELDS = {
   // CONFIRMED to exist (real data, 1 Dec 2026): activity `icu_sync_date` = when intervals.icu last synced/analysed the activity (UTC timestamp).
-  // ASSUMPTION: activity `analyzed` = when the analysis finished (timestamp).
-  // ASSUMPTION: activity `updated` = last edit time.
+  // CONFIRMED by the spec (date-time): activity `analyzed` = when the analysis finished.
+  // `updated` is NOT an Activity field in the spec; it is only a last fallback.
   activity: ["icu_sync_date", "analyzed", "updated"],
   // CONFIRMED to exist (real data, 1 Dec 2026): wellness record `updated` = when the day's record was last written (UTC timestamp).
   wellness: ["updated"],
@@ -137,8 +137,8 @@ const LAST_KNOWN_DAYS = 14;
 // ---------------------------------------------------------------------------------------------
 // EXTRA WELLNESS FIELDS (issue #53). Passed through in `wellness` ONLY when today's record has a value,
 // and counted in `wellness_fields_available` over the last 30 days. Missing is missing: never turned into 0.
-// Names are from the OpenAPI `Wellness` schema (not yet seen in a live response, so ASSUMPTIONS until the first
-// availability report has been checked). Types: numbers, except `comments` (text).
+// Names are from the OpenAPI `Wellness` schema (all CONFIRMED there; CONFIRMED live 3 Dec 2026 that the wellness list returns a record for
+// every day in the range, but which of these fields are filled stays up to the availability report). Types: numbers, except `comments` (text).
 //   avgSleepingHR (bpm), sleepScore, sleepQuality (whole number), hrvSDNN (ms), respiration, spO2 (%),
 //   readiness (the device's own score; NOT our readiness), soreness / fatigue / stress / mood / motivation / injury
 //   (whole numbers; scale and direction as in wellnessscale.ts),

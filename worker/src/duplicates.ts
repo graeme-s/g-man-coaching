@@ -32,11 +32,13 @@ export const ASSUMPTIONS = {
   // Heart rate present. CONFIRMED: "heartrate" in stream_types.
   // FALLBACK (only when stream_types is absent): a number above 0 in `average_heartrate` / `max_heartrate`.
   heartRate: ["average_heartrate", "max_heartrate"],
-  // Time range. ASSUMPTION (unchanged): `start_date` is UTC, `start_date_local` is local; length = elapsed_time, else moving_time.
+  // Time range. Names CONFIRMED by the spec (Activity: start_date, start_date_local, elapsed_time, moving_time; seconds, int32).
+  // KEPT as an assumption: that `start_date` is UTC (the spec types it as plain text and does not say). Length = elapsed_time, else moving_time.
   startUtc: "start_date",
   startLocal: "start_date_local",
   duration: ["elapsed_time", "moving_time"],
-  // Load of one activity (for possible_duplicates). ASSUMPTION: first of these that is a number.
+  // Load of one activity (for possible_duplicates). Names CONFIRMED by the spec (Activity: icu_training_load, hr_load; integers).
+  // The order is our choice: the first of these that is a number.
   load: ["icu_training_load", "hr_load"],
 } as const;
 
@@ -73,7 +75,8 @@ export function sourceOf(a: any): string | undefined {
 // Can feedback (RPE, feel, tags) be written to this activity through the API? NO for Strava-imported activities:
 // the OpenAPI spec says of updateActivity "Strava activities cannot be updated". Strava is recognised by the activity's
 // `source` field, the same field sourceOf() reads first (enum value "STRAVA" in the spec; compared ignoring case).
-// UNCONFIRMED: that real Strava imports carry source "STRAVA" (to check in the live data, issue #65). A record with no
+// KEPT UNCONFIRMED: that real Strava imports carry source "STRAVA". The spec lists STRAVA in the source enum, and live data (3 Dec 2026)
+// showed ZWIFT, GARMIN_CONNECT and OAUTH_CLIENT, but no Strava-sourced activity has been seen. A record with no
 // `source` at all counts as editable; the write tool still refuses cleanly if intervals.icu says no.
 export function isStravaSource(a: any): boolean {
   return typeof a?.source === "string" && a.source.trim().toLowerCase() === "strava";

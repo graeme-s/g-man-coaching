@@ -14,13 +14,13 @@ import { mean, round1Opt, round2Opt } from "./util";
 // ---------------------------------------------------------------------------------------------
 // FIELD TABLE. CONFIRMED by a live call (1 Dec 2026): the streams call and the single-activity endpoint /activity/{id}
 // work and returned real data; a Zwift ride's stream_types are time, watts, cadence, heartrate, distance, altitude,
-// latlng, velocity_smooth, torque. Items still marked ASSUMPTION below were not separately checked.
+// latlng, velocity_smooth, torque. The spec confirms the path and the `types` parameter (ActivityStream list). Nothing in this table is still an open assumption.
 // ---------------------------------------------------------------------------------------------
 export const STREAMS = {
   // CONFIRMED (worked live): GET /api/v1/activity/{id}/streams?types=... (API root, like get_activity) with ONE call for all four streams.
   path: (id: string) => `activity/${encodeURIComponent(id)}/streams?types=time,watts,heartrate,distance`,
-  // ASSUMPTION: the answer is an array of { type, data: number[] }. An object keyed by type is accepted too
-  // ({ watts: [...] } or { watts: { data: [...] } }).
+  // CONFIRMED by the spec (array of ActivityStream) and by the live call of 1 Dec 2026 (real data came back and was used): the answer is an
+  // array of { type, data: number[] }. An object keyed by type is accepted too ({ watts: [...] } or { watts: { data: [...] } }).
   // CONFIRMED (stream_types of a real Zwift ride): stream names (type values) are these:
   time: "time",           // seconds from the start of the activity
   power: "watts",         // watts
@@ -148,7 +148,7 @@ export interface WindowResult {
 }
 
 // What the answer adds when interval-stats worked (names from the OpenAPI Interval schema; see the table in
-// src/intervalstats.ts, ASSUMPTIONS until seen live). `source` says which path made the numbers.
+// src/intervalstats.ts). `source` says which path made the numbers.
 export type WindowExtras = Pick<IntervalDetail,
   "max_watts" | "average_watts_kg" | "intensity" | "training_load" | "joules" | "joules_above_ftp" | "min_heartrate" |
   "wbal_start" | "wbal_end" | "average_cadence" | "zone" | "average_gradient" | "total_elevation_gain">;

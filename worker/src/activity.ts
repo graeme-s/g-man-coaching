@@ -12,7 +12,7 @@ import { type IntervalDetail, getIntervalDetail } from "./intervalstats";
 
 // ---------------------------------------------------------------------------------------------
 // FIELD TABLE: summary name -> intervals.icu field. Every name here is CONFIRMED by the coach
-// (real records, 30 Nov 2026) unless marked ASSUMPTION. Missing fields are simply left out.
+// (real records, 30 Nov 2026) unless marked otherwise. Missing fields are simply left out.
 // ---------------------------------------------------------------------------------------------
 const SIMPLE_FIELDS: Array<[out: string, raw: string]> = [
   ["name", "name"],
@@ -38,12 +38,12 @@ const SIMPLE_FIELDS: Array<[out: string, raw: string]> = [
   ["wbal_max_depletion_joules", "icu_max_wbal_depletion"],
   ["joules_above_ftp", "icu_joules_above_ftp"],
   ["interval_summary", "interval_summary"], // array of strings, e.g. "2x 7m16s 251w"
-  // Rider-logged fields. CONFIRMED live (2 Dec 2026): icu_rpe (1 to 10) and feel (1 = strong ... 5 = weak); description assumed.
+  // Rider-logged fields. CONFIRMED live (2 Dec 2026): icu_rpe (1 to 10) and feel (1 = strong ... 5 = weak); `description` is in the spec (Activity.description, text).
   ["rpe", "icu_rpe"],
   ["feel", "feel"],
   ["notes", "description"],
 ];
-// Distance in metres. ASSUMPTION: icu_distance (as the snapshot uses), else distance.
+// Distance in metres. Both names are in the spec (Activity: icu_distance, distance; float). We use icu_distance (as the snapshot does), else distance.
 const DISTANCE_FIELDS = ["icu_distance", "distance"];
 // Segments. CONFIRMED by a live call (1 Dec 2026): GET /activity/{id}/segments returns a plain array like
 //   {"id": 3562190602850755600, "start_index": 461, "end_index": 2367, "name": "Loopin Lava", "segment_id": 38132886, "starred": false}
@@ -51,7 +51,7 @@ const DISTANCE_FIELDS = ["icu_distance", "distance"];
 // (1 Hz Zwift data). Each segment's numbers come from intervals.icu's own interval-stats
 // (GET /activity/{id}/interval-stats?start_index&end_index, src/intervalstats.ts, one call per segment); the numbers
 // worked out from the streams (one extra call) are the fallback. See getSegments for the request budget.
-// NEW segment fields (names from the OpenAPI Interval schema, ASSUMPTIONS until seen live): wbal_start, wbal_end
+// NEW segment fields (names CONFIRMED by the OpenAPI Interval schema; units not stated there): wbal_start, wbal_end
 // (W' balance in joules), max_watts, intensity (% of FTP), average_gradient (%), and stats_source
 // ("interval-stats" or "streams (fallback)").
 // Mapping stays tolerant: a wrapped list (efforts / segment_efforts) and a few alternative names are accepted.
@@ -167,7 +167,7 @@ function duplicateInfo(target: any, nearby: any[]): DuplicateInfo {
 
 // Fetch one activity. id "latest" = newest non-duplicate in the last 14 days (one list call; whole records, because the
 // newest one is then summarised from it).
-// Any other id = GET the activity (ASSUMPTION: GET /activity/{id}) plus a +/-1 day list for the duplicate check (only the
+// Any other id = GET the activity (CONFIRMED by the spec, getActivity, and live 1 Dec 2026: GET /activity/{id}) plus a +/-1 day list for the duplicate check (only the
 // fields the duplicate rules read). With `withIntervals` the GET is `activity/{id}?intervals=true`, which brings the
 // intervals in the same answer (returned as `intervals`, taken off the record) so no second request is needed.
 // Returns undefined when there is no activity (latest only).
@@ -253,8 +253,9 @@ export async function getSegments(env: IntervalsEnv, raw: any, fetchFn?: FetchFn
 // Nothing is stored anywhere (no KV, no cache).
 //
 // FIELD TABLE. Names come from the intervals.icu OpenAPI file (docs/intervals-openapi.json, Interval and
-// IntervalGroup). NOT yet confirmed against a real record, so all of them are ASSUMPTIONS until the coach has
-// seen a live structured session. Units below are the ASSUMED ones (the file does not state them):
+// IntervalGroup), all CONFIRMED there as names; CONFIRMED live 3 Dec 2026 that `GET activity/{id}?intervals=true` returns
+// icu_intervals and icu_groups. Units below are ASSUMED (the spec does not state them, and values from a real structured
+// session have not been compared):
 //   label, type (WORK or RECOVERY), start_time / end_time (seconds from the ride start), moving_time (secs),
 //   average_watts, weighted_average_watts (normalised power), intensity (% of FTP, like icu_intensity),
 //   average_heartrate / max_heartrate (bpm), average_cadence (rpm), decoupling (%),

@@ -41,7 +41,7 @@ export const SETTINGS_ACTIVITY_FIELDS: readonly string[] = [...Object.values(SET
 
 // ---------------------------------------------------------------------------------------------
 // SPORT-SETTINGS FIELDS. Names are from the SportSettings schema in docs/intervals-openapi.json.
-// "SCHEMA" = named in the OpenAPI spec; NOT yet seen in a live response.
+// "SCHEMA" = named in the OpenAPI spec (CONFIRMED names); NOT yet seen in a live response, so the units and readings marked ASSUMPTION are kept.
 // ---------------------------------------------------------------------------------------------
 export const SPORT_SETTINGS_FIELDS = {
   types: "types", // SCHEMA, array of sport names this entry covers, e.g. ["Ride","VirtualRide"]. Used to match a sport.
@@ -51,15 +51,16 @@ export const SPORT_SETTINGS_FIELDS = {
   pMax: "p_max", // SCHEMA, watts
   lthr: "lthr", // SCHEMA, bpm
   maxHr: "max_hr", // SCHEMA, bpm
-  // ASSUMPTION: same reading as the activity fields: power zones are % of FTP upper bounds (last one 999 = no limit);
+  // KEPT ASSUMPTION (needs one live look at sport-settings): same reading as the activity fields (CONFIRMED live 1 Dec 2026 for
+  // icu_power_zones / icu_hr_zones): power zones are % of FTP upper bounds (last one 999 = no limit);
   // hr zones are bpm upper bounds. The OpenAPI spec only says "array of integers".
   powerZones: "power_zones",
   powerZoneNames: "power_zone_names", // SCHEMA, array of text
   hrZones: "hr_zones",
   hrZoneNames: "hr_zone_names", // SCHEMA, array of text
-  sweetSpotMin: "sweet_spot_min", // SCHEMA, ASSUMPTION: % of FTP
-  sweetSpotMax: "sweet_spot_max", // SCHEMA, ASSUMPTION: % of FTP
-  thresholdPace: "threshold_pace", // SCHEMA, number. ASSUMPTION: metres per second (the spec gives no unit; `pace_units` names the display unit)
+  sweetSpotMin: "sweet_spot_min", // SCHEMA, KEPT ASSUMPTION: % of FTP (the spec says integer, no unit)
+  sweetSpotMax: "sweet_spot_max", // SCHEMA, KEPT ASSUMPTION: % of FTP
+  thresholdPace: "threshold_pace", // SCHEMA, number. KEPT ASSUMPTION (needs a live look): metres per second (the spec gives no unit; `pace_units` names the display unit)
   paceUnits: "pace_units", // SCHEMA, text
   updated: "updated", // SCHEMA, timestamp of the last edit (shown in local time)
 } as const;

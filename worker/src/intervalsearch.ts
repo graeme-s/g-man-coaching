@@ -47,7 +47,7 @@ export const SEARCH_TYPES = ["AUTO", "POWER", "HR", "PACE"] as const;
 //   activity name. Detail now comes from the batch call above (see getIntervalsBatch): per WORK interval we use `label`,
 //   `start_time` (seconds from the start), `moving_time`, `average_watts`, `weighted_average_watts` (-> np), `intensity`,
 //   `average_heartrate` (names confirmed in the spec's Interval schema). Assumed: Interval.intensity is % of FTP (same unit as the search).
-// UNCONFIRMED (the spec does not say), please check against a live answer:
+// KEPT UNCONFIRMED (the spec does not say; needs a live look at a search plus its intervals):
 //   1. "Intensity percentage" is taken to be % of FTP (the wish list says threshold). Hence the friendly input min_pct_ftp.
 //   2. (Settled, see CONFIRMED LIVE above.) If a search row ever DID carry `icu_intervals`, they are still shown as `intervals`
 //      after a local re-check; if no row has any detail at all, `intervals_not_returned: true` is set.

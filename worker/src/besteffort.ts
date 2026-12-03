@@ -9,9 +9,10 @@
 // At most 5 durations -> at most 11 requests, well inside the free plan's 50 subrequests.
 //
 // FIELD TABLE. Names from the OpenAPI `Effort` schema (docs/intervals-openapi.json): start_index, end_index, average
-// (watts), duration (secs), distance. ASSUMPTIONS (not yet seen live): `average` is average watts for a stream=watts
-// search; start_index is a position in the 1 Hz streams (so start_secs = start_index unless the time stream says
-// otherwise); efforts come best first (the best average is picked anyway).
+// (watts), duration (secs), distance (names CONFIRMED by the spec; the endpoint and its stream / duration / count parameters too).
+// KEPT ASSUMPTIONS (not yet seen live): `average` is average watts for a stream=watts search; start_index is a position in the
+// 1 Hz streams (so start_secs = start_index unless the time stream says otherwise); efforts come best first (the best average is
+// picked anyway).
 import { type FetchFn, type IntervalsEnv, intervalsGetRoot } from "./intervals";
 import { MIN_DECOUPLING_SECS } from "./activity";
 import { type IntervalStats, getIntervalStats } from "./intervalstats";

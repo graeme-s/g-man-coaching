@@ -18,12 +18,12 @@
 // ASSUMPTIONS TABLE
 //   - CONFIRMED live (2 Dec 2026): a description whose lines are `- 10m 55%`, `- 30m 65%`, `- 5m 50%` is parsed into a structured workout and
 //     reaches BOTH Zwift and Garmin (upload switched on in Intervals > Connections). A plain-text description reaches neither.
-//   - UNCONFIRMED (not in docs/intervals-openapi.json, which has no workout-text examples, and not yet tried live): the ramp form
+//   - KEPT UNCONFIRMED (not in docs/intervals-openapi.json, which has no workout-text examples; needs a live write of a test workout): the ramp form
 //     `- 10m ramp 50-75%`, the cadence form `- 5m 65% 90rpm`, a label in front of the duration `- Warmup 10m 55%`, seconds `- 90s 120%`,
 //     and the repeat block `3x` plus its step lines. They are Intervals' documented forms, but only `- Nm P%` is proven. If one is not
 //     parsed, the read-back shows `structured: false` (or fewer steps) and the athlete is told.
 //   - DURATIONS: a whole number of minutes is written `Nm` (10m). A half minute is written in SECONDS (`Ns`, 1.5 minutes = 90s), because one
-//     unit per step is the least ambiguous form. (UNCONFIRMED, like all seconds.)
+//     unit per step is the least ambiguous form. (KEPT UNCONFIRMED, like all seconds.)
 //   - Percentages are whole numbers of FTP (the athlete's FTP in Intervals); the Worker never converts to watts.
 import { z } from "zod";
 

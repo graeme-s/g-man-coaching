@@ -3,11 +3,11 @@
 // ONE read-only GET: /api/v1/activity/{id}/interval-stats?start_index=..&end_index=.. (answer = one Interval object).
 // Nothing is stored here.
 //
-// FIELD TABLE. Names are from the OpenAPI `Interval` schema (docs/intervals-openapi.json). Not yet seen in a live
-// answer, so these are ASSUMPTIONS until the coach has checked a real call:
+// FIELD TABLE. Names are from the OpenAPI `Interval` schema (docs/intervals-openapi.json): CONFIRMED there. Not yet checked against a live
+// answer for units:
 //   average_heartrate / max_heartrate (bpm), decoupling (%, positive = drift), average_watts (W).
-// ASSUMPTION: end_index is INCLUDED, like segment efforts (CONFIRMED live: indices 10 to 69 = 60 s at 1 Hz).
-// ASSUMPTION: a stream index is one second (Zwift data is 1 Hz, CONFIRMED). With the time stream the conversion is exact.
+// end_index is INCLUDED, like segment efforts (CONFIRMED live: indices 10 to 69 = 60 s at 1 Hz).
+// A stream index is one second (Zwift data is 1 Hz, CONFIRMED). With the time stream the conversion is exact.
 import { type FetchFn, type IntervalsEnv, intervalsGetRoot } from "./intervals";
 import { finiteOrUndefined, round1Opt, round2Opt } from "./util";
 
@@ -52,7 +52,7 @@ export async function getIntervalStats(env: IntervalsEnv, id: string | number, s
 // ---------------------------------------------------------------------------------------------
 // FULL DETAIL (issues #46 and #47): the richer set of numbers intervals.icu works out for a stretch of a ride.
 // Same ONE GET as above, but more fields are kept. Field names are from the OpenAPI `Interval` schema
-// (docs/intervals-openapi.json); like the table at the top they are ASSUMPTIONS until the coach has seen a live answer.
+// (docs/intervals-openapi.json): names CONFIRMED there; units are ASSUMED until the coach has seen a live answer.
 // Units ASSUMED (the file does not state them): intensity = % of FTP (82 means 0.82, like icu_intensity), wbal_* = joules
 // of W' balance, joules = work done, average_gradient = %, total_elevation_gain = metres, zone = power zone number.
 //   average_watts (W), weighted_average_watts (normalised power, W), max_watts (W), average_watts_kg (W/kg),

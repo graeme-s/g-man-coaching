@@ -20,9 +20,10 @@ export const MAX_TREND_DAYS = 365;
 
 // ---------------------------------------------------------------------------------------------
 // FIELD MAPPING. Every intervals.icu field name used for trends is listed here, in one place.
-// ASSUMPTION: these names were NOT checked against a real response (no access when written).
+// CONFIRMED by the spec (Wellness schema): weight, restingHR, sleepSecs, ctl, atl, rampRate, steps, hrv, hrvSDNN. NOT in the spec:
+// hrv4TrainingHRV (it is a fallback only; `fields=hrv4TrainingHRV` gave no error live on 3 Dec 2026, which does not prove the field exists).
 // If a metric comes back empty, check the name here first.
-//   weight, restingHR, sleepSecs, ctl, atl: assumed to be wellness fields with these exact names.
+//   weight, restingHR, sleepSecs, ctl, atl: wellness fields with these exact names (spec).
 //   hrv: HRV_FIELDS from intervals.ts (hrv, then hrv4TrainingHRV, then hrvSDNN), shared with the snapshot.
 //   form: not an intervals.icu field; computed as ctl - atl. form_pct = (ctl - atl) / ctl * 100 (see form.ts).
 //   ramp: wellness `rampRate` (CTL points per week).
@@ -30,7 +31,7 @@ export const MAX_TREND_DAYS = 365;
 //   eftp: CONFIRMED by the coach (30 Nov 2026): the activity field `icu_rolling_ftp` (matches the 248 W shown in
 //         intervals.icu). Source = the latest non-duplicate cycling activity (type Ride or VirtualRide) of each day.
 //         FALLBACK only when no activity in the window has it: the wellness `sportInfo` array (entries like
-//         { type, eftp }; ASSUMPTION, never seen in real data). We prefer type "Ride", else the first numeric eftp.
+//         { type, eftp }: CONFIRMED by the spec, SportInfo; never seen in real data). We prefer type "Ride", else the first numeric eftp.
 //   z2_efficiency: CONFIRMED field names from the OpenAPI spec (docs/intervals-openapi.json, Activity schema):
 //         `icu_power_hr_z2` (number, watts per bpm in Z2) and `icu_power_hr_z2_mins` (integer, minutes spent in Z2).
 //         Reference values from the coach: 23 Nov 1.34 (8 min, excluded), 29 Nov 1.38 (26 min, included).

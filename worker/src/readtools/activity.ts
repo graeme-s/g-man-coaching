@@ -29,8 +29,8 @@ export const activityOutput = {
 };
 
 // Timestamps in a raw intervals.icu activity that are UTC and get converted to local time.
-// ASSUMPTION: these names exist on activity records (check against real data). start_date_local is
-// already local so it is left alone. Unlisted fields pass through untouched.
+// CONFIRMED by the spec (Activity: start_date, icu_sync_date, analyzed, created); `updated` is NOT an Activity field in the spec, so it only matters
+// if intervals.icu sends it anyway. start_date_local is already local so it is left alone. Unlisted fields pass through untouched.
 const UTC_ACTIVITY_TIMESTAMPS = ["start_date", "icu_sync_date", "analyzed", "updated", "created"];
 
 function localiseRawActivity(a: any, env: IntervalsEnv) {

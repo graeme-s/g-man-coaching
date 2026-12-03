@@ -8,7 +8,7 @@
 //
 // ---------------------------------------------------------------------------------------------
 // ASSUMPTIONS TABLE
-//   - PUT sport-settings/{type} changes ONLY the fields we send. The OpenAPI spec does not say (the wellness PUT
+//   - KEPT UNCONFIRMED (needs a live write): PUT sport-settings/{type} changes ONLY the fields we send. The OpenAPI spec does not say (the wellness PUT
 //     does say so; this one does not). So we send only the changed allowed fields, then GET the record again and
 //     compare every OTHER top-level field with the copy from before. Anything that differs comes back as
 //     `unexpected_changes`. Zones (hr_zones) may change legitimately when recalcHrZones is true and are not reported.

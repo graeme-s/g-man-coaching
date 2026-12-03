@@ -25,7 +25,7 @@ export const asOf = (now: Date, timeZone?: string) => isoWithOffset(now, resolve
 
 // Convert a timestamp string from intervals.icu to local time with offset.
 // - With a zone on the end (Z, +01:00): converted to the athlete's local time.
-// - Date only, or no zone: ASSUMPTION: these fields are UTC, so treated as UTC. (Fields intervals.icu
+// - Date only, or no zone: treated as UTC (KEPT ASSUMPTION: the spec types the timestamp fields as plain text or date-time and gives no zone rule). (Fields intervals.icu
 //   already gives in local time, like start_date_local, are never passed through here.)
 // Anything that isn't a valid timestamp is returned unchanged.
 export function toLocalTimestamp(value: unknown, timeZone?: string): unknown {

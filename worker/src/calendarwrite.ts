@@ -27,7 +27,7 @@
 //     2026-09-20T00:00:00 was stored exactly so (and shows as covering 18 and 19 Sep only). So the tool's end_date is the athlete's
 //     LAST day, inclusive, and we send end_date + 1 day. A single day is sent with NO end_date_local (Intervals stores start + 1).
 //     If a stored single-day entry has a longer span (it was multi-day before), we send start + 1 to shrink it.
-//   - UNCONFIRMED: race events need a type (HTTP 422 seen live on all four race adds, reason not captured; intervals.icu's error text is
+//   - KEPT UNCONFIRMED (needs a live add with the intervals.icu error text captured): race events need a type (HTTP 422 seen live on all four race adds, reason not captured; intervals.icu's error text is
 //     kept in the refusal message). The tool therefore requires `type` (Event.type, a sport such as Ride or VirtualRide) for races.
 //   - CONFIRMED (live, 2 Dec 2026): an identical repeat add_calendar_event would PUT an unchanged event and log a useless undo entry.
 //     So only the fields WE send are compared with the stored event (diffFields; Intervals' extras such as id, uid and
@@ -35,7 +35,7 @@
 //   - Body fields we send: category, start_date_local ("YYYY-MM-DDT00:00:00"), end_date_local (same shape, optional),
 //     name, description (optional), external_id, tags. NEVER uid. The answer is the saved Event, with its numeric `id`.
 //   - GET events/{eventId} (spec: operation getEvent) returns one event; a 404 means it is gone. Any other error is an error.
-//   - UNCONFIRMED: whether a PUT replaces the whole event or only the fields we send. We always send every field we want
+//   - KEPT UNCONFIRMED (the spec does not say; needs a live write): whether a PUT replaces the whole event or only the fields we send. We always send every field we want
 //     (keeping tags the athlete added by hand), and undo of an update sends the previous values of the same fields.
 //   - Finding an existing entry is a GET of events?oldest=<start>&newest=<start>, matched on external_id. The key contains the
 //     start date, so the entry is on that day. If that look-up fails the write is REFUSED (we cannot keep an undo copy).
