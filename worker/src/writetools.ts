@@ -36,6 +36,7 @@ import {
   asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, listUndo, logThenWrite, markUndone, undoLogOf,
   type Tier, type UndoEntry, type WriteEnv, type WriteGroup, type WriteRequest,
 } from "./writes";
+import { finiteOrUndefined } from "./util";
 
 // The largest change accepted in one step, as a fraction of the current value (a bigger one is probably a typo).
 export const MAX_CHANGE = 0.15;
@@ -49,7 +50,6 @@ const REMINDER =
 // ---------------------------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------------------------
-const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 // Deep equality for JSON values.
 function same(a: unknown, b: unknown): boolean {
@@ -64,7 +64,7 @@ function same(a: unknown, b: unknown): boolean {
 // The four threshold fields of a record (only those present).
 const thresholdView = (rec: any, fields: readonly string[] = SPORT_SETTINGS_WRITE_FIELDS) => {
   const out: Record<string, number> = {};
-  for (const f of fields) { const v = num(rec?.[f]); if (v !== undefined) out[f] = v; }
+  for (const f of fields) { const v = finiteOrUndefined(rec?.[f]); if (v !== undefined) out[f] = v; }
   return out;
 };
 

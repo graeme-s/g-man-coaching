@@ -24,6 +24,7 @@ import {
   FEEL_RANGE, FEEL_WORDS, MAX_NOTE_CHARS, feelNumber, feelWord, type FeelWord, RPE_RANGE, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, logThenWrite, undoLogOf,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
+import { finiteOrNull } from "./util";
 
 const ID = /^[A-Za-z0-9]+$/;
 const MAX_NEW_TAGS = 10;
@@ -66,7 +67,6 @@ const stravaMessage = (id: string) =>
   `RPE, feel and tags cannot be set on it. Nothing was written. (A note can still be added with add_activity_note.)`;
 
 const tagsOf = (raw: any): string[] => (Array.isArray(raw?.tags) ? raw.tags.filter((t: unknown): t is string => typeof t === "string") : []);
-const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 // ---------------------------------------------------------------------------------------------
 // add_activity_note
@@ -131,7 +131,7 @@ export async function setActivityFeedbackTool(
 
   // What is there now (the "previous values" we return and log).
   const currentTags = tagsOf(raw);
-  const previous = { icu_rpe: numOrNull(raw.icu_rpe), feel: numOrNull(raw.feel), tags: currentTags };
+  const previous = { icu_rpe: finiteOrNull(raw.icu_rpe), feel: finiteOrNull(raw.feel), tags: currentTags };
 
   // Work out what really changes. Tags: existing + new ones (a tag that is already there, ignoring case, is not added twice).
   const lower = new Set(currentTags.map((t) => t.toLowerCase()));
@@ -202,7 +202,7 @@ export async function undoActivityFeedback(env: WriteEnv, entry: UndoEntry, dryR
   const drifted: string[] = [];
   for (const f of ["icu_rpe", "feel"]) {
     if (!(f in entry.new)) continue;
-    if (numOrNull(raw[f]) !== entry.new[f]) drifted.push(f);
+    if (finiteOrNull(raw[f]) !== entry.new[f]) drifted.push(f);
     body[f] = (entry.previous as any)[f] ?? null; // null = it was not set before
   }
   if (drifted.length > 0) {
@@ -228,7 +228,7 @@ export async function undoActivityFeedback(env: WriteEnv, entry: UndoEntry, dryR
 
   const log: UndoEntry = {
     tool: "undo_last_write", time: now.toISOString(), group: "notes", endpoint: { method: "PUT", path },
-    previous: { icu_rpe: numOrNull(raw.icu_rpe), feel: numOrNull(raw.feel), tags: current }, new: body, before_record: raw, undoable: false,
+    previous: { icu_rpe: finiteOrNull(raw.icu_rpe), feel: finiteOrNull(raw.feel), tags: current }, new: body, before_record: raw, undoable: false,
   };
   await logThenWrite(env, now, log, () => guardedWrite(env, req, fetchFn), "the undo", undefined,
     { unknownText: `the undo on activity ${id}`, refusedEnd: "nothing was changed and it was not retried." });

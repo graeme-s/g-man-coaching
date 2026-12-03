@@ -5,6 +5,7 @@ import { type IntervalsEnv, shiftDate, todayFor, timezoneOf } from "./intervals"
 import { type FormMode, type FormZone, formPercent, formZone, parseFormMode } from "./form";
 import { FIELDS, computeForm, firstNumber } from "./trends";
 import { isoWithOffset } from "./time";
+import { mean, round1, round2 } from "./util";
 
 export const BASELINE_DAYS = 60;
 export const MIN_BASELINE_DAYS = 14; // fewer days of data than this: no baseline (null + a reason)
@@ -91,8 +92,6 @@ export interface Readiness {
   form: { value: number | null; date: string | null; percent: number | null; zone: FormZone | null; mode: FormMode };
 }
 
-const round1 = (n: number) => Math.round(n * 10) / 10;
-const round2 = (n: number) => Math.round(n * 100) / 100;
 // The most recent usable value in the last 14 days (today included) from a daily series whose last item is today.
 // `usable` lets a caller treat some values (a sleep of 0) as missing. Context only: never feeds a flag.
 function lastKnown(values: (number | null)[], dates: string[], usable: (v: number) => boolean = () => true) {
@@ -102,7 +101,6 @@ function lastKnown(values: (number | null)[], dates: string[], usable: (v: numbe
   }
   return undefined;
 }
-const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
 
 // Sample standard deviation (divides by n - 1).
 function sampleSd(v: number[]): number {
