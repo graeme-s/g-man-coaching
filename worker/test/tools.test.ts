@@ -214,8 +214,9 @@ describe("descriptions only name their own tool's output fields", () => {
 });
 
 // Walks any JSON and fails if it finds a null.
+// form.bands is the one place where null is the answer (an open end of a band).
 const hasNull = (v: any): boolean =>
-  v === null || (typeof v === "object" && v !== null && Object.values(v).some(hasNull));
+  v === null || (typeof v === "object" && v !== null && Object.entries(v).some(([k, x]) => k !== "bands" && hasNull(x)));
 
 describe("as_of and local time", () => {
   it("uses +00:00 in winter and +01:00 in summer (BST)", () => {

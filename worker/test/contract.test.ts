@@ -33,7 +33,7 @@ const NOW = new Date("2026-11-30T14:00:00Z"); // Monday afternoon, GMT
 const ACTIVITY_ROW = [ // one activity in recentActivities (get_snapshot) and activities (list_activities)
   "date: string", "name: string", "type: string", "movingTimeSecs: number", "distanceMetres: number", "avgHR: number",
   "hrLoad: number", "trainingLoad: number", "avgPower: number", "normalisedPower: number", "eftp: number", "calories: number",
-  "elevationGain: number", "hrZoneTimes: array", "startLocal: string",
+  "elevationGain: number", "hrZoneTimes: array", "startLocal: string", "id: string", "is_race: boolean",
   "can_edit_feedback: boolean", // added by #63 (source is a string only when the record has one, so it is not pinned here)
 ];
 
@@ -50,6 +50,10 @@ const PINNED: Record<string, string[]> = {
     "readiness.restingHR: object", "readiness.restingHR.mean: number", "readiness.restingHR.today: number", "readiness.restingHR.status: string",
     "readiness.sleep: object", "readiness.sleep.status: string", "readiness.sleep.last_night_hours: number", "readiness.sleep.recorded_last_night: boolean",
     "readiness.form: object", "readiness.form.value: number", "readiness.form.zone: string", "readiness.form.mode: string",
+    "readiness.form.bands: array", "readiness.form.bands[].zone: string", // from / to are null at the open ends, so they are not pinned by type
+    "readiness.flags_total: number", "readiness.thresholds: object", "readiness.thresholds.rhr_up_bpm: number", "readiness.thresholds.rhr_up_days: number",
+    "readiness.thresholds.short_sleep_hours: number", "readiness.thresholds.form_high_risk_below: number",
+    "readiness.thresholds.pending_until: string", "readiness.thresholds.pending_until_text: string", "timezone: string",
     "wellness.weight: number", "wellness.hrv: number", "wellness.restingHR: number", "wellness.sleepSecs: number", "wellness.steps: number",
     "wellness.steps_yesterday.value: number", "wellness.steps_yesterday.date: string", "wellness.steps_display: string",
     "wellness_dates: object", "wellness_last_known: object",
@@ -86,7 +90,7 @@ const PINNED: Record<string, string[]> = {
     "as_of: string", "target: number", "current_streak: number",
     "this_week.sessions: number", "this_week.target: number", "this_week.remaining: number",
     "weeks[].week_start: string", "weeks[].in_progress: boolean", "weeks[].sessions: number", "weeks[].target: number", "weeks[].hit: boolean",
-    "weeks[].strength_sessions: number",
+    "weeks[].strength_sessions: number", "weeks[].total_load: number",
     "planned: object", "planned.week: string", "planned.anchors_planned: number", "planned.anchors_done: number", "anchors_planned: number", "anchors_done: number", // added by #56
     ...["ride", "run", "strength"].flatMap((s) => ["hours", "distance_km", "load"].map((f) => `weeks[].by_sport.${s}.${f}: number`)),
   ],

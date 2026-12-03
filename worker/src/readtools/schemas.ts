@@ -24,6 +24,8 @@ export const num = z.number().optional();
 // Every tool response carries this (spec Principle 4).
 export const AS_OF = z.string().describe("When this response was produced: ISO 8601 local time with offset, e.g. 2026-11-30T21:40:00+00:00 (+01:00 in summer)");
 export const activitySchema = z.object({
+  id: z.string().optional().describe("intervals.icu activity id, exactly as intervals.icu gives it (e.g. \"i12345\"); use it with get_activity"),
+  is_race: z.boolean().optional().describe("true when the name marks a race (\"Race:\" or \"Zwift Racing League\"); same rule as get_activity"),
   date: z.string().optional().describe("Local date, YYYY-MM-DD"),
   startLocal: z.string().optional().describe("Start time, local (athlete's timezone), e.g. 2026-06-14T07:30:00"),
   name: z.string().optional(),

@@ -63,7 +63,7 @@ describe("getSnapshot", () => {
     expect(s.wellness).toEqual({ weight: 80.5, restingHR: 50, hrv: 70, steps: 9000, sleepSecs: 27000 });
     expect(s.fitness).toEqual({ ctl: 41, atl: 46, rampRate: 2.5 });
     expect(s.recentActivities[0]).toEqual({
-      date: "2026-06-14", name: "Morning Run", type: "Run", movingTimeSecs: 1800, distanceMetres: 5000,
+      id: null, is_race: false, date: "2026-06-14", name: "Morning Run", type: "Run", movingTimeSecs: 1800, distanceMetres: 5000,
       avgHR: 150, trainingLoad: null, hrLoad: 40, avgPower: null, normalisedPower: null, eftp: 250, calories: 400, elevationGain: 30, hrZoneTimes: [100, 200, 300],
       source: null, can_edit_feedback: true, // added by #63 (additive)
     });

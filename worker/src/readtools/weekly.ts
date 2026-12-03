@@ -15,6 +15,7 @@ const weekSchema = z.object({
   week_start: z.string().describe("Monday, YYYY-MM-DD"),
   in_progress: z.boolean().describe("true for the current week, which is not finished"),
   sessions: z.number().describe("Rides + runs + strength sessions of 15+ min; duplicates and walks excluded"),
+  total_load: z.number().describe("icu_training_load summed over ALL non-duplicate activities in the week, walks included (they feed CTL/ATL), whole number; by_sport.load counts sessions only"),
   target: z.number(),
   hit: z.boolean().describe("sessions >= target"),
   counts_by_type: z.record(z.string(), z.number()).optional().describe("All non-duplicate activities by intervals.icu type, walks and short strength included; omitted for an empty week"),
@@ -54,7 +55,7 @@ export const weeklyDescription = (tz: string) =>
   "SESSION COUNT RULES (report them this way): a session is a ride (Ride, VirtualRide, GravelRide etc.), a run (Run, VirtualRun, TrailRun; parkrun is a run) " +
   "or a strength session (type WeightTraining) of 15 minutes or more. Walks and hikes do NOT count, a strength session under 15 minutes does NOT count, and flagged duplicates (e.g. HealthFit copies) are left out of everything. " +
   "counts_by_type lists every non-duplicate activity by type, including the ones that do not count. " +
-  "Per week: week_start, sessions, target, hit (sessions >= target), by_sport {ride, run, strength} each with hours, distance_km and load (icu_training_load; counted sessions only), strength_sessions, " +
+  "Per week: week_start, sessions, total_load (all non-duplicate activities, walks included), target, hit (sessions >= target), by_sport {ride, run, strength} each with hours, distance_km and load (icu_training_load; counted sessions only), strength_sessions, " +
   "and time_in_zone: power_secs (seconds in power zones 1.., indoor rides) and hr_secs (seconds in HR zones 1.., outdoor rides and runs). " +
   "Indoor or outdoor is decided from the recording's streams only: a ride with a power (watts) stream is indoor, because the athlete has no outdoor power meter (Zwift rides also carry a virtual latlng stream, so GPS can't be used); the type name and trainer flag are never used. " +
   "Empty weeks are present with zeros. current_streak = completed weeks in a row (most recent first) that hit the target; the in-progress week adds 1 only once it has hit, and a week still short of target does not break the streak. " +

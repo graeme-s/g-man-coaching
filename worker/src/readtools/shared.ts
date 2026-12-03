@@ -7,11 +7,14 @@ import { mapActivity } from "../snapshot";
 // Arrays that stay as [] when empty: "none" is a real answer for these lists.
 const KEEP_EMPTY = new Set(["recentActivities", "activities", "series", "possible_duplicates", "weeks", "events", "efforts", "efforts_5k"]);
 
+// Arrays whose objects keep their null fields: null is the answer there (an open end of a band).
+const KEEP_NULLS_IN = new Set(["bands"]);
+
 // Wrap a result as an MCP tool response: structured data plus the same JSON as text.
 // Adds as_of (local time) and strips empty fields with the one shared helper (clean.ts).
 // stripEmpty also does the JSON round-trip's job: no undefined fields reach the output.
 export function ok(env: IntervalsEnv, now: Date, data: object) {
-  const structuredContent = stripEmpty({ as_of: asOf(now, env.TIMEZONE), ...data }, KEEP_EMPTY) as Record<string, unknown>;
+  const structuredContent = stripEmpty({ as_of: asOf(now, env.TIMEZONE), ...data }, KEEP_EMPTY, KEEP_NULLS_IN) as Record<string, unknown>;
   return { structuredContent, content: [{ type: "text" as const, text: JSON.stringify(structuredContent) }] };
 }
 
