@@ -437,17 +437,25 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
         else placed.push({side, left, right: left + tw});
       });
     });
-    const tip = document.createElement('div'); tip.className = 'gm-tip'; tip.hidden = true; el.appendChild(tip);
+    const tip = document.createElement('div'); tip.className = 'gm-tip'; tip.hidden = true; tip.setAttribute('aria-live', 'polite'); el.appendChild(tip);
     const hl = svg.append('line').style('stroke', 'var(--cds-chart-axis)').style('opacity', 0);
-    svg.append('rect').attr('x', m.l).attr('y', 0).attr('width', Math.max(0, W - m.l - m.r)).attr('height', H).style('fill', 'transparent')
-      .on('pointermove', (ev) => {
-        const [px] = d3.pointer(ev), r = data[d3.leastIndex(data, (q) => Math.abs(q.d - x.invert(px)))];
-        hl.attr('x1', x(r.d)).attr('x2', x(r.d)).attr('y1', m.t).attr('y2', H - m.b).style('opacity', 1);
-        tip.replaceChildren(); const h = document.createElement('b'); h.textContent = d3.utcFormat('%a %-d %b')(r.d); tip.appendChild(h);
-        series.filter((s) => s.name).forEach((s) => { const l = document.createElement('div'); l.textContent = `${s.name}: ${fmt(r[s.key], s.dp ?? 1)}${s.unit || ''}`; tip.appendChild(l); });
-        tip.hidden = false; tip.style.left = Math.max(0, Math.min(x(r.d) + 10, W - tip.offsetWidth - 2)) + 'px'; tip.style.top = '2px';
-      })
-      .on('pointerleave', () => { tip.hidden = true; hl.style('opacity', 0); });
+    let idx = data.length - 1;
+    const show = (i) => { idx = Math.max(0, Math.min(data.length - 1, i)); const r = data[idx];
+      hl.attr('x1', x(r.d)).attr('x2', x(r.d)).attr('y1', m.t).attr('y2', H - m.b).style('opacity', 1);
+      tip.replaceChildren(); const h = document.createElement('b'); h.textContent = d3.utcFormat('%a %-d %b')(r.d); tip.appendChild(h);
+      series.filter((s) => s.name).forEach((s) => { const l = document.createElement('div'); l.textContent = `${s.name}: ${fmt(r[s.key], s.dp ?? 1)}${s.unit || ''}`; tip.appendChild(l); });
+      tip.hidden = false; tip.style.left = Math.max(0, Math.min(x(r.d) + 10, W - tip.offsetWidth - 2)) + 'px'; tip.style.top = '2px'; };
+    const hide = () => { tip.hidden = true; hl.style('opacity', 0); };
+    const at = (ev) => d3.leastIndex(data, (q) => Math.abs(q.d - x.invert(d3.pointer(ev)[0])));
+    // Mouse hover, tap to show or hide on touch, and the arrow keys once the chart has focus.
+    svg.append('rect').attr('x', m.l).attr('y', 0).attr('width', Math.max(0, W - m.l - m.r)).attr('height', H).style('fill', 'transparent').style('touch-action', 'pan-y')
+      .attr('tabindex', 0).attr('role', 'group').attr('aria-label', `${o.label || 'Chart'}. Use the left and right arrow keys to read each day.`)
+      .on('pointermove', (ev) => { if (ev.pointerType !== 'touch') show(at(ev)); })
+      .on('pointerdown', (ev) => { if (ev.pointerType !== 'touch') return; const i = at(ev); if (!tip.hidden && i === idx) hide(); else show(i); })
+      .on('pointerleave', (ev) => { if (ev.pointerType !== 'touch') hide(); })
+      .on('focus', () => show(idx)).on('blur', hide)
+      .on('keydown', (ev) => { const k = {ArrowLeft: idx - 1, ArrowRight: idx + 1, Home: 0, End: data.length - 1}[ev.key];
+        if (ev.key === 'Escape') { hide(); return; } if (k == null) return; ev.preventDefault(); show(k); });
   };
   const daily = () => { const s = T('daily'); return s.status === 'ok' ? s.data : null; };
 
@@ -518,11 +526,20 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
     g.append('text').attr('x', (r) => x(r.week_start) + x.bandwidth() / 2).attr('y', H - 6).attr('text-anchor', 'middle').style('font-size', 'var(--cds-font-size-caption)').style('fill', 'var(--cds-text-secondary)')
       .text((r, i) => (W < 380 && i % 2 ? '' : d3.utcFormat('%-d %b')(new Date(r.week_start + 'T00:00:00Z'))));
     if (tgt != null) svg.append('line').attr('x1', m.l).attr('x2', W - m.r).attr('y1', y(tgt)).attr('y2', y(tgt)).style('stroke', 'var(--cds-chart-reference)').style('stroke-dasharray', '4 3');
-    const tip = document.createElement('div'); tip.className = 'gm-tip'; tip.hidden = true; el.appendChild(tip);
-    g.append('rect').attr('x', (r) => x(r.week_start)).attr('width', x.bandwidth()).attr('y', m.t).attr('height', H - m.t - m.b).style('fill', 'transparent')
-      .on('pointerenter', (ev, r) => { tip.textContent = `Week of ${d3.utcFormat('%-d %b')(new Date(r.week_start + 'T00:00:00Z'))}: ${r.sessions} sessions, ${fmt(r.ride_hours, 1)} h riding${r.total_load == null ? '' : `, load ${fmt(r.total_load, 0)}`}${r.in_progress ? ' (in progress)' : ''}`;
-        tip.hidden = false; tip.style.left = Math.max(0, Math.min(x(r.week_start), W - tip.offsetWidth - 2)) + 'px'; tip.style.top = '0px'; })
-      .on('pointerleave', () => { tip.hidden = true; });
+    const tip = document.createElement('div'); tip.className = 'gm-tip'; tip.hidden = true; tip.setAttribute('aria-live', 'polite'); el.appendChild(tip);
+    const say = (r) => `Week of ${d3.utcFormat('%-d %b')(new Date(r.week_start + 'T00:00:00Z'))}: ${r.sessions} sessions, ${fmt(r.ride_hours, 1)} h riding${r.total_load == null ? '' : `, load ${fmt(r.total_load, 0)}`}${r.in_progress ? ' (in progress)' : ''}`;
+    let open = null;
+    const show = (r) => { open = r; tip.textContent = say(r); tip.hidden = false; tip.style.left = Math.max(0, Math.min(x(r.week_start), W - tip.offsetWidth - 2)) + 'px'; tip.style.top = '0px'; };
+    const hide = () => { open = null; tip.hidden = true; };
+    // Hover, tap to show or hide on touch, and focus (Tab or the arrow keys) for the keyboard.
+    g.append('rect').attr('x', (r) => x(r.week_start)).attr('width', x.bandwidth()).attr('y', m.t).attr('height', H - m.t - m.b).style('fill', 'transparent').style('touch-action', 'pan-y')
+      .attr('tabindex', 0).attr('role', 'group').attr('aria-label', (r) => say(r))
+      .on('pointerenter', (ev, r) => { if (ev.pointerType !== 'touch') show(r); })
+      .on('pointerdown', (ev, r) => { if (ev.pointerType !== 'touch') return; if (open === r) hide(); else show(r); })
+      .on('pointerleave', (ev) => { if (ev.pointerType !== 'touch') hide(); })
+      .on('focus', (ev, r) => show(r)).on('blur', hide)
+      .on('keydown', (ev, r) => { const i = d.indexOf(r), n = ev.key === 'ArrowLeft' ? d[i - 1] : ev.key === 'ArrowRight' ? d[i + 1] : null;
+        if (ev.key === 'Escape') hide(); else if (n) { ev.preventDefault(); svg.selectAll('g > rect[tabindex]').filter((q) => q === n).node().focus(); } });
   });
 
   // Aerobic efficiency: HR at 175 W headline, and one row per power bucket.
