@@ -6,7 +6,7 @@
 // The athlete runs only occasionally, so EMPTY answers are normal and are written out in plain words
 // ("no runs in this window"), never left as a silent blank.
 //
-// Read-only. Each half is its own request (no KV), and each can fail
+// Read-only. Each part is its own request, and each can fail
 // on its own: pace_curve_unavailable / efforts_5k_unavailable / threshold_pace_unavailable. The tool never errors.
 //
 // f1/f2/f3: the spec marks these query parameters "required", but power-curves (which works live) is called without them,
