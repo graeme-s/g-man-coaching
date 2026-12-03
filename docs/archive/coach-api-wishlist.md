@@ -1,5 +1,28 @@
 # G Man Coaching: Intervals.icu API wish list (coach)
 
+> **Archived 3 Dec 2026: all 17 items below are delivered and live.** This is the planning document as it was; for what exists now, see [docs/tools.md](../tools.md). Delivery status:
+
+| # | Item | Delivered as | Issue | PR |
+|---|---|---|---|---|
+| 1 | get_activity_window on interval-stats | `get_activity_window` | [#46](https://github.com/graeme-s/g-man-coaching/issues/46) | [#68](https://github.com/graeme-s/g-man-coaching/pull/68) |
+| 2 | Settings from sport-settings | `get_snapshot settings` | [#45](https://github.com/graeme-s/g-man-coaching/issues/45) | [#66](https://github.com/graeme-s/g-man-coaching/pull/66) |
+| 3 | Aerobic efficiency (power-HR curve) | `get_aerobic_efficiency` | [#51](https://github.com/graeme-s/g-man-coaching/issues/51) | [#68](https://github.com/graeme-s/g-man-coaching/pull/68) |
+| 4 | z2_efficiency trend | `get_trends z2_efficiency` | [#50](https://github.com/graeme-s/g-man-coaching/issues/50) | [#68](https://github.com/graeme-s/g-man-coaching/pull/68) |
+| 5 | Full interval detail | `get_activity include_intervals` | [#48](https://github.com/graeme-s/g-man-coaching/issues/48) | [#66](https://github.com/graeme-s/g-man-coaching/pull/66) |
+| 6 | Segments via interval-stats | `get_activity include_segments` | [#47](https://github.com/graeme-s/g-man-coaching/issues/47) | [#68](https://github.com/graeme-s/g-man-coaching/pull/68) |
+| 7 | Best efforts inside one ride | `get_activity best_efforts` | [#49](https://github.com/graeme-s/g-man-coaching/issues/49) | [#66](https://github.com/graeme-s/g-man-coaching/pull/66) |
+| 8 | Calendar read, days to next race | `get_calendar, get_snapshot next_race` | [#52](https://github.com/graeme-s/g-man-coaching/issues/52) | [#68](https://github.com/graeme-s/g-man-coaching/pull/68) |
+| 9 | Extra wellness fields | `get_snapshot wellness + wellness_fields_available` | [#53](https://github.com/graeme-s/g-man-coaching/issues/53) | [#68](https://github.com/graeme-s/g-man-coaching/pull/68) |
+| 10 | HR curve | `get_hr_curve` | [#58](https://github.com/graeme-s/g-man-coaching/issues/58) | [#79](https://github.com/graeme-s/g-man-coaching/pull/79) |
+| 11 | Interval search | `find_similar_efforts` | [#59](https://github.com/graeme-s/g-man-coaching/issues/59) | [#79](https://github.com/graeme-s/g-man-coaching/pull/79) |
+| 12 | Run pace curves and best efforts | `get_run_pace` | [#60](https://github.com/graeme-s/g-man-coaching/issues/60) | [#79](https://github.com/graeme-s/g-man-coaching/pull/79) |
+| 13 | Weekly plan on the calendar | `write_week_plan, update_planned_session, remove_planned_session` | [#56](https://github.com/graeme-s/g-man-coaching/issues/56) | [#68](https://github.com/graeme-s/g-man-coaching/pull/68), [#77](https://github.com/graeme-s/g-man-coaching/pull/77), [#78](https://github.com/graeme-s/g-man-coaching/pull/78) |
+| 14 | Calendar entries for context | `add_calendar_event` | [#55](https://github.com/graeme-s/g-man-coaching/issues/55) | [#68](https://github.com/graeme-s/g-man-coaching/pull/68), [#69](https://github.com/graeme-s/g-man-coaching/pull/69) |
+| 15 | Threshold settings after a test | `update_threshold_settings` | [#54](https://github.com/graeme-s/g-man-coaching/issues/54) | [#66](https://github.com/graeme-s/g-man-coaching/pull/66), [#67](https://github.com/graeme-s/g-man-coaching/pull/67) |
+| 16 | Activity notes, RPE, feel, tags | `add_activity_note, set_activity_feedback` | [#63](https://github.com/graeme-s/g-man-coaching/issues/63) | [#68](https://github.com/graeme-s/g-man-coaching/pull/68), [#74](https://github.com/graeme-s/g-man-coaching/pull/74) |
+| 17 | Subjective wellness | `set_wellness_notes` | [#64](https://github.com/graeme-s/g-man-coaching/issues/64) | [#68](https://github.com/graeme-s/g-man-coaching/pull/68), [#75](https://github.com/graeme-s/g-man-coaching/pull/75) |
+
+
 Version 3 (1 Dec 2026). Adds the data ownership principle and two more write tools (#16, #17).
 
 ## Data ownership principle (agreed 1 Dec 2026)

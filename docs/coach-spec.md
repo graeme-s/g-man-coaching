@@ -1,6 +1,6 @@
 # G Man Coaching: Intervals.icu connector and dashboard spec
 
-Version 2 (30 Nov 2026). This version adds the coach's review to the original draft.
+Version 3 (3 Dec 2026). Version 2 added the coach's review. This version corrects the spec against what is built; for the exact tool descriptions Claude sees, see [tools.md](tools.md). Items marked "not built" are described here but do not exist.
 
 ## Purpose
 
@@ -10,7 +10,7 @@ Version 2 (30 Nov 2026). This version adds the coach's review to the original dr
 
 ## Principles
 
-1. **Read-only in phase 1.** The Intervals.icu API key can write as well as read, so the connector must only implement GET calls. Keep the key server-side and never expose it to the dashboard or to Claude.
+1. **Reads are free; writes are narrow and switchable.** The read tools only call GET endpoints. Nine write tools exist, each in a group that is switched on by `WRITE_GROUPS` (thresholds, calendar, notes, plan, wellness), with allowlisted fields, a dry run by default and an undo log. Keep the key server-side and never expose it to the dashboard or to Claude. See [tools.md](tools.md).
 2. **Curated, not raw.** Tools return the fields listed in this spec, with empty fields stripped. The full raw record is available only on request (`detail: "full"`).
 3. **Duplicates are handled at the source.** Every tool excludes flagged duplicates from totals and trends (see below).
 4. **Use local time.** All timestamps are Europe/London local time, and every response carries an `as_of` timestamp.
@@ -26,7 +26,7 @@ Version 2 (30 Nov 2026). This version adds the coach's review to the original dr
 | 2 | Curated activity summary with intervals and segments; clipped window stats |
 | 3 | Weekly totals with session count; power curve |
 | 4 | Dashboard changes: Intervals' form bands, consistency panel, readiness tile, freshness |
-| 5 (later) | Calendar and races; then write tools (planned workouts), with confirmation before each write |
+| 5 | Calendar and races (built); write tools: thresholds, calendar entries, activity notes and feedback, subjective wellness, weekly plan (built, with a dry run before each write) |
 
 ---
 
@@ -40,7 +40,8 @@ Returns:
 - Fitness: CTL, ATL, form (CTL − ATL), ramp rate per week
 - Wellness today: weight, HRV, resting HR, sleep (duration), steps
 - **Readiness** (see the section below): baseline, today's value against baseline, and flags
-- **Settings:** FTP by sport type (VirtualRide, Ride, Run), LTHR, max HR, HR zones, power zones, weight
+- **Settings:** from intervals.icu sport settings, per sport (VirtualRide, Ride, Run): outdoor `ftp` and `indoor_ftp` separately, LTHR, max HR, HR zones, power zones, W′, sweet spot, threshold pace (Run), when the settings were last updated, plus weight
+- `next_race` and `days_to_next_race` from the calendar, and extra wellness fields (sleep score, HRV SDNN, soreness and so on) when today's record has them, with a count of how many of the last 30 days each one has data
 - Activities from the last 14 days (summary fields only, duplicates excluded)
 - `possible_duplicates`: a list of flagged activities with the load each one adds, so the athlete knows to delete them
 
@@ -53,27 +54,28 @@ Summary fields:
 - Average and max HR, cadence
 - Decoupling, power:HR (efficiency factor), W′ max depletion, joules above FTP
 - Time in zone: power zones (indoor) and HR zones
-- **Interval summary** (Intervals' detected intervals, e.g. "2x 7m16s 251w")
-- **Segment efforts** (e.g. The Grade, Petit KOM): time, average power, average HR
+- **Interval summary** (Intervals' detected intervals, e.g. "2x 7m16s 251w"); with `include_intervals: true`, the full detail of each work interval and group
+- **Segment efforts** (e.g. The Grade, Petit KOM): time, average power, average HR and W′ balance; only returned with `include_segments: true`
+- With `best_efforts: [seconds, ...]`: the best average power for each duration inside this ride, with HR and decoupling for that stretch
 - Source (Zwift, Garmin, HealthFit) and a duplicate flag
 - RPE, feel and notes, if logged
 
 `detail: "full"` returns the raw Intervals record.
 
 ### `get_activity_window(id, start, end)`
-Stats for part of a ride, given as seconds from the start or as a distance range.
+Stats for part of a ride, given as seconds from the start or as a distance range (`unit: "seconds"` or `"metres"`). `end` is optional.
 
-Returns average and normalised power, average and max HR, power:HR, decoupling and duration for that window.
+Returns average and normalised power, average and max HR, power:HR, decoupling and duration for that window, taken from Intervals' own `interval-stats` (with W′ balance, max power, intensity and more), or worked out from the ride's data if that can't be read. Windows under 60 s are refused.
 
 Use cases: excluding a post-race cooldown before reading decoupling, and splitting out a climb in a race debrief.
 
 ### `list_activities(days = 1..90, type?)`
-Summary fields for each activity, with an optional filter by type. Duplicates are excluded by default (`include_duplicates: true` to show them).
+Summary fields for each activity, with an optional filter by type (one type or a list). Duplicates are excluded by default (`include_duplicates: true` to show them).
 
 ### `get_trends(metrics[], days = 1..365)`
 For each metric it returns: the daily series, the 7-day average, the 7-day and 28-day change, and the direction (up, down or flat, judged against the flat bands below).
 
-Metrics: form, CTL, ATL, ramp, weight, HRV, resting HR, sleep, eFTP, steps.
+Metrics: form, form as a percentage of CTL (`form_pct`), CTL, ATL, ramp, weight, HRV, resting HR, sleep, eFTP, steps, and `z2_efficiency` (Z2 power:HR of indoor rides with at least 20 minutes in Z2).
 
 ### `get_weekly_summary(weeks = 1..26)`
 For each ISO week (Monday to Sunday):
@@ -82,9 +84,15 @@ For each ISO week (Monday to Sunday):
 - Strength sessions (Apple Fitness+ comes through as weight training)
 - Time in zone: power zones for indoor rides and HR zones for outdoor rides and runs
 - Whether the week hit the session target (default 5) and the current streak of weeks that did
+- For the current week, planned against done: the sessions written to the calendar by `write_week_plan`, with anchors done out of anchors planned
 
-### `get_power_curve(windows = [42, 90])`
-Best power for each window at 5 s, 1, 3, 5, 10, 20 and 60 min, plus the date each best was set. Indoor rides only (there's no outdoor power meter).
+### `get_power_curve(windows = [42, 90], durations?)`
+Best power for each window at 5 s, 1, 3, 5, 10, 20 and 60 min, plus the date and activity id of each best. Indoor rides only (there's no outdoor power meter).
+
+### Tools added after this spec was first written
+Built, and described in full in [tools.md](tools.md):
+- Reads: `get_calendar`, `get_aerobic_efficiency`, `get_hr_curve`, `get_run_pace`, `find_similar_efforts`.
+- Writes (each in its own switchable group, dry run by default, undo log): `update_threshold_settings`, `add_calendar_event`, `add_activity_note`, `set_activity_feedback`, `set_wellness_notes`, `write_week_plan`, `update_planned_session`, `remove_planned_session`, `undo_last_write`.
 
 ---
 
@@ -110,7 +118,9 @@ Best power for each window at 5 s, 1, 3, 5, 10, 20 and 60 min, plus the date eac
 - `hrv_low`: today's HRV is below the normal range
 - `rhr_up`: resting HR is 5+ bpm above baseline on two consecutive days
 - `short_sleep`: under 6 h last night
-- `form_high_risk`: form below −30
+- `form_high_risk`: form below −30. By default form is read as a percentage of CTL, ((CTL − ATL) / CTL below −30%); in `absolute` mode (`FORM_BAND_MODE`) it is CTL − ATL below −30 points
+
+**Overnight data:** sleep, HRV and resting HR are stored on the wake-up date and usually sync by about 10:00 local. Before 10:00 a missing value is "pending", not a missed night. A flag with no data is unknown and never counts towards the status.
 
 **Status:** green (no flags), amber (one flag), red (two or more flags, or `form_high_risk`).
 
@@ -120,9 +130,11 @@ Claude uses these to decide whether a test or a hard session goes ahead.
 
 ## Dashboard
 
+The dashboard is a claude.ai artifact on this connector; its code is not in this repository, so the sections below are the design and have not been checked against the live artifact.
+
 ### Sections
 1. **Readiness tile (new, top):** green, amber or red status, with HRV, resting HR and sleep shown against baseline.
-2. **Form:** today's value plus a 90-day line using **Intervals.icu's own bands** (confirm the exact values against Intervals):
+2. **Form:** today's value plus a 90-day line using **Intervals.icu's own bands** (the band edges below are the ones the Worker uses, read as % of CTL by default or as points in `absolute` mode):
    - Transition: above +20
    - Fresh: +5 to +20
    - Grey zone: −10 to +5
@@ -149,18 +161,22 @@ Claude uses these to decide whether a test or a hard session goes ahead.
 | Resting HR | ±2 bpm |
 | Sleep | ±20 min |
 | eFTP | ±2% |
+| Ramp rate | ±1 CTL point per week |
+| Steps | ±1,000 per day (7-day average) |
+| Z2 efficiency | ±0.03 W/bpm |
+| Form (%) | ±5 percentage points |
 
 ---
 
 ## Decided against (for now)
 
-- **Form forecast:** planned load isn't in Intervals, so it would be guesswork.
-- **Planned-vs-done compliance:** the plan lives in Claude docs, not the Intervals calendar. Revisit if workouts move into the Intervals calendar.
+- **Form forecast:** not built. Planned load is now on the Intervals calendar (current week only), so it is possible, but the forecast itself has not been made.
+- **Planned-vs-done compliance:** now built for the current week only (`get_weekly_summary` planned vs done). Later weeks stay in Claude's plan doc.
 - **Extra smoothing on CTL and ATL:** they're already averages, so another average would only add lag.
 - **Raw data streams by default:** too heavy. `get_activity_window` covers the real needs.
 
-## Phase 2 (later)
+## Phase 2
 
-- `get_calendar(from, to)`: races, planned workouts and notes from the Intervals calendar.
-- Write tools (`create_planned_workout`, `add_note`): a separate tool group, with each write confirmed by the athlete before it happens.
-- Zwiftracing.app ZRS, if an API is available.
+- **Built:** `get_calendar(days_back, days_ahead)` (races, illness, injury, holidays, notes; planned workouts are deliberately not returned).
+- **Built, under other names:** the write tools, as listed above (`write_week_plan` instead of `create_planned_workout`, `add_calendar_event` and `add_activity_note` instead of `add_note`). Confirmation is in two tiers: thresholds and the first plan write need an explicit yes after a dry run; the rest are written, then reported.
+- **Not built:** Zwiftracing.app ZRS.
