@@ -1,6 +1,6 @@
 // The get_snapshot tool: its input and output schemas, description and handler.
 import { z } from "zod";
-import { type FetchFn, type IntervalsEnv, shiftDate } from "../intervals";
+import { type FetchFn, type IntervalsEnv, shiftDate, timezoneOf } from "../intervals";
 import { buildSnapshot, wellnessFieldsAvailable, wellnessWithFallback } from "../snapshot";
 import { loadOf, sourceOf, splitDuplicates } from "../duplicates";
 import { toLocalTimestamp } from "../time";
@@ -236,11 +236,11 @@ async function snapshotRun(env: IntervalsEnv, fetchFn?: FetchFn, now: Date = new
   return ok(env, now, {
     ...snapshot,
     // Today's value, else yesterday's, with the date of each (the page JSON keeps today only).
-    ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, env.TIMEZONE || undefined),
+    ...wellnessWithFallback(snapshot.wellness, snapshot.date, wellnessToday, wellnessDays, now, timezoneOf(env)),
     wellness_fields_available: wellnessFieldsAvailable(wellnessRecords as any[], snapshot.date),
     ...nextRace,
     readiness,
-    settings: buildSettings(rawActivities, sportSettings, env.TIMEZONE || undefined),
+    settings: buildSettings(rawActivities, sportSettings, timezoneOf(env)),
     recentActivities: kept.map(toolActivity),
     possible_duplicates,
     duplicate_load_7d,

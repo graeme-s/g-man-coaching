@@ -2,7 +2,7 @@
 import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Env } from "./index";
-import { DEFAULT_TIMEZONE } from "./intervals";
+import { timezoneOf } from "./intervals";
 import { registerWriteTools, type ToolRegistrar } from "./writetools";
 import { GLOSSARY, READ_TOOLS, buildToolDescriptions } from "./tools";
 import pkg from "../package.json";
@@ -13,7 +13,7 @@ export const newMcpServer = () => new McpServer({ name: "G Man Coaching", versio
 
 // Registers the read-only tools (they only read from intervals.icu).
 export function registerReadTools(server: ToolRegistrar, env: Env) {
-  const toolDescriptions = buildToolDescriptions(env.TIMEZONE || DEFAULT_TIMEZONE);
+  const toolDescriptions = buildToolDescriptions(timezoneOf(env));
   const annotations = { readOnlyHint: true, openWorldHint: true };
   for (const t of READ_TOOLS) {
     server.registerTool(

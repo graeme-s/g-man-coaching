@@ -1,7 +1,7 @@
 // get_weekly_summary (issue #24): sessions, hours, load and time in zone for each ISO week (Monday-Sunday,
 // athlete's timezone). Read-only: ONE getActivities call for the whole range, no KV, nothing stored.
 // Flagged duplicates (src/duplicates.ts) are left out of everything.
-import { type FetchFn, type IntervalsEnv, getActivities, localDate, shiftDate, todayFor, weekStartOf, DEFAULT_TIMEZONE } from "./intervals";
+import { type FetchFn, type IntervalsEnv, getActivities, localDate, shiftDate, todayFor, weekStartOf, timezoneOf } from "./intervals";
 import { DUPLICATE_FIELDS, splitDuplicates, hasPower } from "./duplicates";
 import { currentWeek, dayOf, listWeekPlanEvents, ownedPlanEvents, type PlanWeek } from "./planweek";
 
@@ -205,7 +205,7 @@ export async function getWeeklySummary(
 ) {
   const weeks = Math.min(Math.max(Math.floor(args.weeks ?? DEFAULT_WEEKS), 1), MAX_WEEKS);
   const target = args.target ?? DEFAULT_TARGET;
-  const timeZone = env.TIMEZONE || DEFAULT_TIMEZONE;
+  const timeZone = timezoneOf(env);
   const today = todayFor(env, now);
   const lastWeek = weekStartOf(today);
   const firstWeek = shiftDate(lastWeek, -7 * (weeks - 1));

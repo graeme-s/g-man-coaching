@@ -3,7 +3,7 @@
 // getActivityData does the fetching (the activity, the duplicate check, optionally segments).
 import { feelWord } from "./writes";
 import {
-  type FetchFn, type IntervalsEnv, getActivities, intervalsGetRoot, IntervalsError, localDate, shiftDate, todayFor, DEFAULT_TIMEZONE,
+  type FetchFn, type IntervalsEnv, getActivities, intervalsGetRoot, IntervalsError, localDate, shiftDate, todayFor, timezoneOf,
 } from "./intervals";
 import { DUPLICATE_FIELDS, canEditFeedback, findDuplicates, sourceOf } from "./duplicates";
 import { sortNewestFirst } from "./snapshot";
@@ -202,7 +202,7 @@ export async function getActivityData(
     }
   }
   if (raw === undefined) raw = await intervalsGetRoot(env, path, fetchFn);
-  const day = typeof raw?.start_date_local === "string" ? raw.start_date_local.slice(0, 10) : localDate(now, env.TIMEZONE || DEFAULT_TIMEZONE);
+  const day = typeof raw?.start_date_local === "string" ? raw.start_date_local.slice(0, 10) : localDate(now, timezoneOf(env));
   const nearby = await getActivities(env, shiftDate(day, -1), shiftDate(day, 1), fetchFn, DUPLICATE_FIELDS);
   return { raw, dup: duplicateInfo(raw, Array.isArray(nearby) ? nearby : []), ...(intervals ? { intervals } : {}) };
 }

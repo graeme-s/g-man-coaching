@@ -22,7 +22,7 @@ export const STEPS_SWITCH_HOUR = 12;
 
 // Which steps figure is the headline right now: "yesterday" before the cut-off, "today" from it.
 export function stepsDisplay(now: Date, timeZone?: string): "today" | "yesterday" {
-  return localHour(now, timeZone || undefined) < STEPS_SWITCH_HOUR ? "yesterday" : "today";
+  return localHour(now, timeZone) < STEPS_SWITCH_HOUR ? "yesterday" : "today";
 }
 
 // Today (athlete's timezone) and the date 14 days before, as YYYY-MM-DD.

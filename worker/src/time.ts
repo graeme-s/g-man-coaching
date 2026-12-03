@@ -1,5 +1,5 @@
 // Local-time helpers for MCP tool output (Europe/London by default, or the TIMEZONE var).
-import { DEFAULT_TIMEZONE } from "./intervals";
+import { DEFAULT_TIMEZONE, resolveTimezone } from "./intervals";
 
 // A moment as ISO 8601 text in the athlete's timezone, with the UTC offset on the end,
 // e.g. 2026-11-30T21:40:00+00:00 in winter and 2026-06-15T13:00:00+01:00 in summer (BST).
@@ -21,7 +21,7 @@ export function isoWithOffset(moment: Date, timeZone: string = DEFAULT_TIMEZONE)
 }
 
 // The `as_of` stamp on every tool response.
-export const asOf = (now: Date, timeZone?: string) => isoWithOffset(now, timeZone || DEFAULT_TIMEZONE);
+export const asOf = (now: Date, timeZone?: string) => isoWithOffset(now, resolveTimezone(timeZone));
 
 // Convert a timestamp string from intervals.icu to local time with offset.
 // - With a zone on the end (Z, +01:00): converted to the athlete's local time.
@@ -32,7 +32,7 @@ export function toLocalTimestamp(value: unknown, timeZone?: string): unknown {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return value;
   const hasZone = /(Z|[+-]\d{2}:?\d{2})$/.test(value);
   const d = new Date(hasZone ? value : value + "Z");
-  return Number.isNaN(d.getTime()) ? value : isoWithOffset(d, timeZone || DEFAULT_TIMEZONE);
+  return Number.isNaN(d.getTime()) ? value : isoWithOffset(d, resolveTimezone(timeZone));
 }
 
 // The hour of day (0-23) of a moment in the athlete's timezone. Used for the midday steps cut-off.

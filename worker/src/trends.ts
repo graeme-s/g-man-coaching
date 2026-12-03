@@ -9,6 +9,7 @@ import {
   localDate,
   shiftDate,
   todayFor,
+  timezoneOf,
 } from "./intervals";
 import { DUPLICATE_FIELDS, hasPower, splitDuplicates } from "./duplicates";
 import { type FormMode, type FormZone, formPercent, parseFormMode, zoneFor } from "./form";
@@ -434,5 +435,5 @@ export async function getTrends(
   ]);
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
   if (activities !== null && !Array.isArray(activities)) throw new Error("Unexpected response from intervals.icu");
-  return computeTrends(records, days, metrics, now, env.TIMEZONE || undefined, mode, activities);
+  return computeTrends(records, days, metrics, now, timezoneOf(env), mode, activities);
 }

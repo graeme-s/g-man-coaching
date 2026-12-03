@@ -1,7 +1,7 @@
 // Readiness: should a test or hard session go ahead today? (spec "Readiness", issue #20)
 // Computed on the fly from ONE 60-day wellness fetch. Nothing is stored.
 // The maths is in the pure function computeReadiness() (easy to test); getReadiness() does the fetch.
-import { type FetchFn, type IntervalsEnv, getWellnessRange, shiftDate, todayFor } from "./intervals";
+import { type FetchFn, type IntervalsEnv, getWellnessRange, shiftDate, todayFor, timezoneOf } from "./intervals";
 import { type FormMode, type FormZone, formPercent, formZone, parseFormMode } from "./form";
 import { FIELDS, computeForm, firstNumber } from "./trends";
 import { isoWithOffset } from "./time";
@@ -39,7 +39,7 @@ export const OVERNIGHT_PENDING_UNTIL = "10:00";
 
 // True while overnight values may still be on their way: local time of day (HH:MM) is before OVERNIGHT_PENDING_UNTIL.
 export function overnightPending(now: Date, timeZone?: string): boolean {
-  return isoWithOffset(now, timeZone || undefined).slice(11, 16) < OVERNIGHT_PENDING_UNTIL; // "07:05" < "10:00"
+  return isoWithOffset(now, timeZone).slice(11, 16) < OVERNIGHT_PENDING_UNTIL; // "07:05" < "10:00"
 }
 // The cut-off as people say it: "10:00" -> "10am", "13:30" -> "1:30pm".
 function cutoffText(): string {
@@ -258,7 +258,7 @@ export async function getReadinessWithRecords(env: IntervalsEnv, now: Date = new
 // Readiness from 60-day wellness records that were already fetched (no request).
 export function readinessFromRecords(env: IntervalsEnv, records: unknown, now: Date = new Date()): Readiness {
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
-  return computeReadiness(records, todayFor(env, now), parseFormMode(env.FORM_BAND_MODE), overnightPending(now, env.TIMEZONE || undefined));
+  return computeReadiness(records, todayFor(env, now), parseFormMode(env.FORM_BAND_MODE), overnightPending(now, timezoneOf(env)));
 }
 
 export async function getReadiness(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn): Promise<Readiness> {
