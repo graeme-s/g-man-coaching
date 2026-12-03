@@ -344,10 +344,24 @@ describe("undo_last_write", () => {
     await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/changed again/);
   });
 
-  it("refuses an entry marked not undoable", async () => {
+  it("skips an entry marked not undoable and undoes the newest undoable one before it", async () => {
     const kv = fakeKv(), env = mkEnv("thresholds", kv), api = fakeIntervals();
-    await kv.put("2026-12-03T00:00:00.000Z-x", JSON.stringify({ tool: "later_tool", time: "t", group: "notes", endpoint: { method: "PUT", path: "x" }, previous: {}, new: {}, undoable: false }));
-    await expect(undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).rejects.toThrow(/cannot be undone/);
+    await updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW);
+    await kv.put("9999-12-03T00:00:00.000Z-x", JSON.stringify({ tool: "later_tool", time: "t", group: "notes", endpoint: { method: "PUT", path: "x" }, previous: {}, new: {}, undoable: false }));
+    const out = (await undoLastWriteTool(env, { dry_run: false }, api.fetchFn, NOW)).structuredContent as any;
+    expect(out.skipped_non_undoable).toEqual([{ tool: "later_tool", time: "t" }]);
+    expect(out.summary).toMatch(/Skipped 1 write\(s\) that cannot be undone: later_tool \(t\)/);
+    expect(out.nothing_to_undo).toBeUndefined();
+  });
+
+  it("an entry with outcome unknown is still undoable and is not skipped", async () => {
+    const kv = fakeKv(), env = mkEnv("thresholds", kv), api = fakeIntervals();
+    await updateThresholdTool(env, { sport: "Ride", ftp: 257, dry_run: false }, api.fetchFn, NOW);
+    const k = [...kv.store.keys()][0];
+    kv.store.set(k, JSON.stringify({ ...JSON.parse(kv.store.get(k)!), outcome: "unknown" }));
+    const out = (await undoLastWriteTool(env, { dry_run: true }, api.fetchFn, NOW)).structuredContent as any;
+    expect(out.skipped_non_undoable).toBeUndefined();
+    expect(out.nothing_to_undo).toBeUndefined();
   });
 
   it("undo log entries carry tool, time, endpoint, previous, new and undoable, with a 30 day TTL", async () => {

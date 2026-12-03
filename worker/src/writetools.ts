@@ -226,19 +226,29 @@ const UNDOERS: Record<string, Undoer> = {
 export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean }, fetchFn?: FetchFn, now: Date = new Date()) {
   const dryRun = args.dry_run !== false;
   undoLogOf(env); // refuses when the undo log is missing
-  // Newest write that is not itself an undo and has not already been undone.
-  const logged = (await listUndo(env)).find((e) => e.entry.tool !== "undo_last_write" && !e.entry.undone_at);
-  if (!logged) return asResult({ dry_run: dryRun, nothing_to_undo: true, summary: "No recent write to undo (the log keeps 30 days)." });
+  // Walk back from the newest write, ignoring undos and writes already undone. A write that cannot be undone
+  // (an activity note) is skipped, and the newest undoable one is undone instead.
+  const skipped: UndoEntry[] = [];
+  let logged: Awaited<ReturnType<typeof listUndo>>[number] | undefined;
+  for (const e of await listUndo(env)) {
+    if (e.entry.tool === "undo_last_write" || e.entry.undone_at) continue;
+    if (e.entry.undoable) { logged = e; break; }
+    skipped.push(e.entry);
+  }
+  const skippedList = skipped.map((s) => `${s.tool} (${s.time})`);
+  const skippedNote = skipped.length ? ` Skipped ${skipped.length} write(s) that cannot be undone: ${skippedList.join(", ")}.` : "";
+  const withSkipped = (data: Record<string, unknown>): Record<string, unknown> =>
+    skipped.length ? { ...data, skipped_non_undoable: skipped.map((s) => ({ tool: s.tool, time: s.time })), summary: `${data.summary}${skippedNote}` } : data;
+  if (!logged) return asResult(withSkipped({ dry_run: dryRun, nothing_to_undo: true, summary: "No recent write to undo (the log keeps 30 days)." }));
   const { key, entry } = logged;
-  if (!entry.undoable) throw new WriteRefused(`The last write (${entry.tool}, ${entry.time}) cannot be undone.`);
-  // Each of these kinds of write has its own undo (activity feedback #63, calendar entries #55, weekly plan #56). A note is never undoable.
+  // Each of these kinds of write has its own undo (activity feedback, calendar entries, weekly plan).
   const undoer = UNDOERS[entry.tool];
   if (undoer) {
     const r = await undoer(env, entry, dryRun, fetchFn, now);
     if (r.markUndone) {
       await markUndone(env, key, entry, now);
     }
-    return asResult(r.data);
+    return asResult(withSkipped(r.data));
   }
   const m = ALLOWED_WRITES.find((a) => a.name.startsWith("sport-settings"))!.path.exec(entry.endpoint.path);
   if (!m) throw new WriteRefused("Undo of this kind of write is not supported yet.");
@@ -263,19 +273,19 @@ export async function undoLastWriteTool(env: WriteEnv, args: { dry_run?: boolean
   const { path } = checkWrite(env, req);
   const base = { undoing: { tool: entry.tool, time: entry.time }, sport, before, after, sent: restore, reminder: REMINDER };
   if (dryRun) {
-    return asResult({ ...base, dry_run: true, undoable: false, recalc_hr_zones: recalc, request: describeRequest(req, path),
-      summary: `${line} (dry run, nothing written)` });
+    return asResult(withSkipped({ ...base, dry_run: true, undoable: false, recalc_hr_zones: recalc, request: describeRequest(req, path),
+      summary: `${line} (dry run, nothing written)` }));
   }
   const r = await writeSportSettings(env, fetchFn, now, {
     tool: "undo_last_write", sport, beforeRecord: record, sent: restore, undoable: false, previous: Object.fromEntries(fields.map((f) => [f, record[f]])),
   });
   // Mark the original as undone, so the next undo goes one step further back.
   await markUndone(env, key, entry, now);
-  return asResult({
+  return asResult(withSkipped({
     ...base, after: r.afterRec ? thresholdView(r.afterRec) : after, dry_run: false, undoable: false, recalc_hr_zones: recalc,
     unexpected_changes: r.unexpected, ...(r.verification_failed ? { verification_failed: true } : {}),
     summary: `${line} (written)`,
-  });
+  }));
 }
 
 // ---------------------------------------------------------------------------------------------
