@@ -35,6 +35,7 @@
 .gm td{padding:6px 8px 6px 0;border-bottom:1px solid var(--color-border-line);vertical-align:top}
 .gm td.n,.gm th.n{text-align:right;white-space:nowrap}
 .gm .zb{display:flex;height:8px;border-radius:2px;overflow:hidden;min-width:70px;margin-top:6px}
+.gm td a{color:inherit}
 .gm .race{display:inline-block;margin-left:6px;font-size:var(--cds-font-size-caption);padding:0 6px;border-radius:999px;border:1px solid var(--color-border-line);color:var(--color-fg-muted)}
 .gm .set{margin:0;font-size:var(--cds-font-size-body);color:var(--color-fg-muted);font-variant-numeric:tabular-nums}.gm .set b{color:var(--color-fg);font-weight:var(--cds-font-weight-medium)}
 .gm ul.plan{margin:0;padding:0;list-style:none}.gm ul.plan li{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--color-border-line)}.gm ul.plan .st[data-done=yes]{color:var(--color-ok)}.gm ul.plan .st[data-done=no]{color:var(--color-fg-muted)}
@@ -607,7 +608,11 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
     s.data.forEach((r) => {
       const tr = tb.insertRow(); tr.setAttribute('data-key', encodeURIComponent(String(r.startLocal)));
       tr.insertCell().textContent = day(r.date);
-      const nm = tr.insertCell(); const t = document.createElement('div'); t.textContent = r.name; nm.appendChild(t);
+      const nm = tr.insertCell(); const t = document.createElement('div');
+      // Link to the activity on intervals.icu when its id is a plain id.
+      if (typeof r.id === 'string' && /^[A-Za-z0-9_-]+$/.test(r.id)) { const a = document.createElement('a'); a.href = `https://intervals.icu/activities/${r.id}`; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = r.name; t.appendChild(a); }
+      else t.textContent = r.name;
+      nm.appendChild(t);
       if (r.is_race === true) { const b = document.createElement('span'); b.className = 'race'; b.textContent = 'race'; t.appendChild(b); }
       let z = []; try { z = JSON.parse(r.hrZoneTimes || '[]'); } catch (e) { z = []; }
       const tot = d3.sum(z); if (tot > 0) { const bar = document.createElement('div'); bar.className = 'zb'; bar.title = 'Time in heart-rate zones 1 to 7';
