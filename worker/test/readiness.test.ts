@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OVERNIGHT_PENDING_UNTIL, computeReadiness, getReadiness, overnightPending } from "../src/readiness";
+import { OVERNIGHT_PENDING_UNTIL, computeReadiness, overnightPending, readinessFromRecords } from "../src/readiness";
 import { shiftDate } from "../src/intervals";
 import { snapshotTool } from "../src/tools";
 
@@ -15,6 +15,7 @@ function make(over: Record<number, any> = {}, base: any = {}) {
   }
   return out;
 }
+const READINESS_ENV = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
 const flags = (days: any[]) => computeReadiness(days, TODAY).flags;
 
 describe("baselines", () => {
@@ -176,12 +177,12 @@ describe("form_high_risk", () => {
     expect(zero.flags.form_high_risk).toBeNull();
     expect(computeReadiness(make({}, { ctl: 0, atl: 40 }), TODAY, "absolute").flags.form_high_risk).toBe(true);
   });
-  it("getReadiness reads FORM_BAND_MODE (default percent)", async () => {
-    const f: any = async () => new Response(JSON.stringify(make({ 0: { ctl: 30, atl: 45 } })));
-    const e = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
+  it("readinessFromRecords reads FORM_BAND_MODE (default percent)", () => {
+    const records = make({ 0: { ctl: 30, atl: 45 } });
+    const e = READINESS_ENV;
     const NOW = new Date(`${TODAY}T12:00:00Z`);
-    expect((await getReadiness(e, NOW, f)).form.mode).toBe("percent");
-    expect((await getReadiness({ ...e, FORM_BAND_MODE: "absolute" }, NOW, f)).form.zone).toBe("optimal");
+    expect(readinessFromRecords(e, records, NOW).form.mode).toBe("percent");
+    expect(readinessFromRecords({ ...e, FORM_BAND_MODE: "absolute" }, records, NOW).form.zone).toBe("optimal");
   });
 });
 
@@ -222,18 +223,15 @@ describe("status", () => {
   });
 });
 
-describe("getReadiness", () => {
-  it("makes ONE wellness call for the 60 days ending today (local)", async () => {
-    const urls: string[] = [];
-    const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
+describe("readinessFromRecords", () => {
+  it("takes today as the athlete's local date (no fetching)", () => {
     // 23:30 UTC on 14 June is already 15 June in London (summer).
-    const r = await getReadiness(env, new Date("2026-06-14T23:30:00Z"), async (u) => {
-      urls.push(u);
-      return new Response(JSON.stringify(make()));
-    });
-    expect(urls).toHaveLength(1);
-    expect(urls[0]).toContain(`oldest=${day(59)}&newest=${TODAY}`);
+    const r = readinessFromRecords(READINESS_ENV, make(), new Date("2026-06-14T23:30:00Z"));
     expect(r.status).toBe("green");
+    expect(r.form.date).toBe(TODAY);
+  });
+  it("rejects a non-array answer", () => {
+    expect(() => readinessFromRecords(READINESS_ENV, { error: "x" }, new Date("2026-06-14T23:30:00Z"))).toThrow();
   });
 });
 
@@ -281,8 +279,7 @@ describe("nothing recorded last night", () => {
 describe("overnight pending window", () => {
   const envOf = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
   const emptyNight = () => make({ 0: { hrv: null, restingHR: null, sleepSecs: null } });
-  const run = (iso: string, days: any[]) =>
-    getReadiness(envOf, new Date(iso), async () => new Response(JSON.stringify(days)));
+  const run = (iso: string, days: any[]) => readinessFromRecords(envOf, days, new Date(iso));
 
   it("OVERNIGHT_PENDING_UNTIL is 10:00", () => {
     expect(OVERNIGHT_PENDING_UNTIL).toBe("10:00");

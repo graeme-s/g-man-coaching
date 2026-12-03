@@ -285,9 +285,3 @@ export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), f
   const sync = syncFreshness(rawActivities, wellnessDays);
   return { snapshot, rawActivities, sync, wellnessToday: w, wellnessDays, wellnessRecords: records };
 }
-
-// The basic snapshot: today's wellness, latest fitness numbers, and the last 14 days of activities
-// (recentActivities is sorted newest first).
-export async function getSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
-  return (await buildSnapshot(env, now, fetchFn)).snapshot;
-}

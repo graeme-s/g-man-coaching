@@ -485,7 +485,6 @@ export type Tier = "confirm" | "tell";
 // UNDO LOG (a SQLite-backed Durable Object, class UndoLog in undolog.ts; entries kept about 30 days).
 // One log write per REAL write. Never on reads, dry runs or "no change" answers. Strongly consistent, unlike KV.
 // ---------------------------------------------------------------------------------------------
-export const UNDO_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const UNDO_LATEST_LIMIT = 25; // only the newest few are ever needed
 
 // What the Durable Object offers (called over RPC). The test fake offers the same five methods.

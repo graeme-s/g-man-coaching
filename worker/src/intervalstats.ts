@@ -50,13 +50,6 @@ export async function getIntervalStats(env: IntervalsEnv, id: string | number, s
   return mapIntervalStats(await intervalsGetRoot(env, INTERVAL_STATS_PATH(id, startIndex, endIndex), fetchFn));
 }
 
-// By seconds from the ride start (the convenient form for #46 and anything that thinks in time).
-export async function getIntervalStatsSecs(env: IntervalsEnv, id: string | number, startSecs: number, endSecs: number, fetchFn?: FetchFn, time?: number[]): Promise<IntervalStats> {
-  const idx = secondsToIndices(startSecs, endSecs, time);
-  if (!idx) throw new Error("window is not usable");
-  return getIntervalStats(env, id, idx.start_index, idx.end_index, fetchFn);
-}
-
 // ---------------------------------------------------------------------------------------------
 // FULL DETAIL (issues #46 and #47): the richer set of numbers intervals.icu works out for a stretch of a ride.
 // Same ONE GET as above, but more fields are kept. Field names are from the OpenAPI `Interval` schema

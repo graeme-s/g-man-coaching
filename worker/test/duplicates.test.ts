@@ -2,7 +2,9 @@
 import { describe, expect, it } from "vitest";
 import { findDuplicates, isHealthFit, isProbableDuplicate, overlapShare, splitDuplicates } from "../src/duplicates";
 import { listActivitiesTool, snapshotTool, toolDescriptions } from "../src/tools";
-import { getSnapshot } from "../src/snapshot";
+import { buildSnapshot } from "../src/snapshot";
+
+const getSnapshot = async (...args: Parameters<typeof buildSnapshot>) => (await buildSnapshot(...args)).snapshot;
 
 const NOW = new Date("2026-11-30T12:00:00Z");
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };

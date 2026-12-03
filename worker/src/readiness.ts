@@ -1,7 +1,7 @@
 // Readiness: should a test or hard session go ahead today? (spec "Readiness", issue #20)
 // Computed on the fly from ONE 60-day wellness fetch. Nothing is stored.
-// The maths is in the pure function computeReadiness() (easy to test); getReadiness() does the fetch.
-import { type FetchFn, type IntervalsEnv, getWellnessRange, shiftDate, todayFor, timezoneOf } from "./intervals";
+// The maths is in the pure function computeReadiness() (easy to test); readinessFromRecords() applies it to wellness records the caller already fetched.
+import { type IntervalsEnv, shiftDate, todayFor, timezoneOf } from "./intervals";
 import { type FormMode, type FormZone, formPercent, formZone, parseFormMode } from "./form";
 import { FIELDS, computeForm, firstNumber } from "./trends";
 import { isoWithOffset } from "./time";
@@ -247,20 +247,8 @@ export function computeReadiness(wellnessDays: any[], today: string, mode: FormM
   };
 }
 
-// One intervals.icu call: the 60 days ending today (athlete's timezone).
-// Also hands back the raw records.
-export async function getReadinessWithRecords(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
-  const today = todayFor(env, now);
-  const records = await getWellnessRange(env, shiftDate(today, -(BASELINE_DAYS - 1)), today, fetchFn);
-  return { readiness: readinessFromRecords(env, records, now), records };
-}
-
 // Readiness from 60-day wellness records that were already fetched (no request).
 export function readinessFromRecords(env: IntervalsEnv, records: unknown, now: Date = new Date()): Readiness {
   if (!Array.isArray(records)) throw new Error("Unexpected response from intervals.icu");
   return computeReadiness(records, todayFor(env, now), parseFormMode(env.FORM_BAND_MODE), overnightPending(now, timezoneOf(env)));
-}
-
-export async function getReadiness(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn): Promise<Readiness> {
-  return (await getReadinessWithRecords(env, now, fetchFn)).readiness;
 }

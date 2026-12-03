@@ -137,11 +137,6 @@ function segmentFromStreams(seg: MappedSegment, streams: Streams): SegmentSummar
   };
 }
 
-// Turn mapped segments + the activity's streams into the numbers. Pure (no fetching).
-export function segmentStats(segments: ReturnType<typeof mapSegments>, streams: Streams): SegmentSummary[] {
-  return segments.slice(0, MAX_SEGMENTS).map((seg) => segmentFromStreams(seg, streams));
-}
-
 // Put intervals.icu's own numbers over a segment (only where it has a value). `base` is the streams version if there
 // is one (it keeps exact start, duration and distance). Without streams the start is start_index (1 Hz, CONFIRMED for
 // Zwift) and the length is the index count (end included). Decoupling only for segments of 10 minutes or more.

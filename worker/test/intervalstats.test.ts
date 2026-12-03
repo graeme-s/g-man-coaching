@@ -1,6 +1,6 @@
 // Interval stats helper (issue #49, reused by #46): seconds -> indices, the call, the mapping.
 import { describe, expect, it } from "vitest";
-import { getIntervalStats, getIntervalStatsSecs, mapIntervalStats, secondsToIndices } from "../src/intervalstats";
+import { getIntervalStats, mapIntervalStats, secondsToIndices } from "../src/intervalstats";
 
 const env = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
 
@@ -27,13 +27,6 @@ describe("getIntervalStats", () => {
     const f = async (u: string) => { urls.push(u); return new Response(JSON.stringify(body)); };
     expect(await getIntervalStats(env, "i1", 10, 69, f)).toEqual({ avg_hr: 160, max_hr: 175, decoupling_pct: 3.1, avg_power_w: 250 });
     expect(urls).toEqual(["https://intervals.icu/api/v1/activity/i1/interval-stats?start_index=10&end_index=69"]);
-  });
-  it("the seconds form converts first", async () => {
-    const urls: string[] = [];
-    const f = async (u: string) => { urls.push(u); return new Response(JSON.stringify(body)); };
-    await getIntervalStatsSecs(env, "i1", 600, 1800, f);
-    expect(urls[0].endsWith("start_index=600&end_index=1799")).toBe(true);
-    await expect(getIntervalStatsSecs(env, "i1", 5, 5, f)).rejects.toThrow();
   });
   it("throws on an HTTP error or an odd answer; zero HR is left out", async () => {
     await expect(getIntervalStats(env, "i1", 0, 9, async () => new Response("x", { status: 500 }))).rejects.toThrow();
