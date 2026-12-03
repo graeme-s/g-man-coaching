@@ -133,13 +133,13 @@ describe("GitHub lookup (mocked)", () => {
 describe("callback allow-list (mocked GitHub)", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  const run = async (githubLogin: string, id: number | null = 7326431, allowedId: string | undefined | "default" = "default") => {
+  const run = async (githubLogin: string, id: number | null = 7326431, allowedId: string | null | "default" = "default") => {
     mockGithub(githubLogin, id);
     const completeAuthorization = vi.fn(async (_: unknown) => ({ redirectTo: "https://claude.ai/done" }));
     const fakeEnv = {
       ...env,
       ALLOWED_GITHUB_LOGIN: "graeme-s",
-      ALLOWED_GITHUB_ID: allowedId === "default" ? "7326431" : allowedId,
+      ALLOWED_GITHUB_ID: allowedId === "default" ? "7326431" : (allowedId ?? undefined),
       OAUTH_PROVIDER: {
         finishUpstream: async () => ({ request: { scope: [] }, data: undefined, headers: new Headers() }),
         completeAuthorization,
@@ -166,7 +166,7 @@ describe("callback allow-list (mocked GitHub)", () => {
     expect(completeAuthorization).not.toHaveBeenCalled();
   });
   it("refuses everyone when ALLOWED_GITHUB_ID is unset or empty", async () => {
-    for (const allowedId of [undefined, ""]) {
+    for (const allowedId of [null, ""]) {
       const { res, completeAuthorization } = await run("graeme-s", 7326431, allowedId);
       expect(res.status).toBe(403);
       expect(completeAuthorization).not.toHaveBeenCalled();
