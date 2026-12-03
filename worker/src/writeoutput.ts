@@ -6,10 +6,13 @@
 // carry a different subset of these fields, so everything except `dry_run` and `summary` is optional.
 import { z } from "zod";
 
-const flag = (d: string) => z.boolean().optional().describe(d);
-const text = (d: string) => z.string().optional().describe(d);
-const obj = (d: string) => z.record(z.string(), z.unknown()).optional().describe(d);
-const list = (d: string) => z.array(z.unknown()).optional().describe(d);
+// The types are deliberately loose: the SDK checks the result AFTER the write has happened, so a too-tight type would turn a
+// successful write into an error reply (and invite a retry). The strict field NAME check in the contract test is what matters.
+// Every field below may be missing or null, and text may also be a number (ids).
+const flag = (d: string) => z.boolean().nullish().describe(d);
+const text = (d: string) => z.union([z.string(), z.number()]).nullish().describe(d);
+const obj = (d: string) => z.record(z.string(), z.unknown()).nullish().describe(d);
+const list = (d: string) => z.array(z.unknown()).nullish().describe(d);
 const any = (d: string) => z.unknown().optional().describe(d);
 
 export const writeOutput = {
