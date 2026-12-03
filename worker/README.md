@@ -148,7 +148,7 @@ The dashboard and Claude's tool descriptions rely on the fields the tools return
 
 ## Deploy
 
-Automatic: after a push to `main`, the `deploy` job in `.github/workflows/ci.yml` runs only once the `test` job (type-check and tests) has passed, and only if the push changed something under `worker/` (it compares the merge with the commit before it). Deploys are serialised by the `deploy-worker` concurrency group (a newer merge waits, nothing is cancelled). The job reads the live version id with `wrangler deployments status --json`, then runs `wrangler deploy`. It needs two GitHub repo secrets: `CLOUDFLARE_API_TOKEN` (Cloudflare token from the "Edit Cloudflare Workers" template) and `CLOUDFLARE_ACCOUNT_ID`.
+Automatic: after a push to `main`, the `deploy` job in `.github/workflows/ci.yml` runs only once the `test` job (type-check and tests) has passed (every merge to `main` deploys, even when `worker/` did not change). Deploys are serialised by the `deploy-worker` concurrency group (a newer merge waits, nothing is cancelled). The job reads the live version id with `wrangler deployments status --json`, then runs `wrangler deploy`. It needs two GitHub repo secrets: `CLOUDFLARE_API_TOKEN` (Cloudflare token from the "Edit Cloudflare Workers" template) and `CLOUDFLARE_ACCOUNT_ID`.
 
 Manual: `npx wrangler login` then `npm run deploy`.
 

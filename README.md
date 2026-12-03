@@ -45,7 +45,7 @@ The `main` branch is production, so nothing is committed to it directly.
 2. **Pull request** - push the branch and open a pull request into `main`.
 3. **Green `test` check** - GitHub automatically runs the `test` check (type-check and tests for the Worker, plus the tests for the smoke script). The pull request can only be merged once it shows green.
 4. **Merge** - merge the pull request.
-5. **Auto-deploy** - once the `test` check has passed on `main`, a `deploy` job in the same workflow (`.github/workflows/ci.yml`) deploys the Worker to Cloudflare if the change touched `worker/`. Deploys run one at a time, in order. It notes the live version first and, if the smoke test fails, rolls back to exactly that version. No manual step.
+5. **Auto-deploy** - once the `test` check has passed on `main`, a `deploy` job in the same workflow (`.github/workflows/ci.yml`) deploys the Worker to Cloudflare after every merge to `main`. Deploys run one at a time, in order. It notes the live version first and, if the smoke test fails, rolls back to exactly that version. No manual step.
 
 ## More detail
 

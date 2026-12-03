@@ -1,7 +1,7 @@
 # Runs the automated checks on every pull request and on every push to main,
 # and deploys the Worker after a push to main whose checks passed.
-# The job named "test" - that exact name is what the branch rule on main
-# requires to be green before a pull request can be merged.
+# The job named "test" is the check the branch rule on main requires to be
+# green before a pull request can be merged.
 name: CI
 
 on:
@@ -40,8 +40,8 @@ jobs:
         working-directory: worker
         run: npm test
 
-  # Deploys the Cloudflare Worker after a merge to main, only when the "test"
-  # job above passed and only when the merge changed something under worker/.
+  # Deploys the Cloudflare Worker after every push to main, only when the "test"
+  # job above passed (redeploying unchanged code is harmless).
   # Deploys run one at a time, in the order they were started; a newer merge
   # waits for the one in progress instead of cancelling it.
   deploy:
@@ -57,34 +57,15 @@ jobs:
       run:
         working-directory: worker
     steps:
-      # Two commits of history so the merge can be compared with the one before.
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-
-      # Only deploy when this merge touched worker/. HEAD^ is the previous
-      # state of main; if it cannot be read (very first commit) deploy anyway.
-      - name: Check whether worker/ changed
-        id: changes
-        working-directory: .
-        run: |
-          if ! git rev-parse --verify --quiet HEAD^ > /dev/null \
-            || ! git diff --quiet HEAD^ HEAD -- worker/; then
-            echo "worker=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "worker=false" >> "$GITHUB_OUTPUT"
-            echo "worker/ did not change, nothing to deploy."
-          fi
 
       - uses: actions/setup-node@v4
-        if: steps.changes.outputs.worker == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: worker/package-lock.json
 
       - name: Install dependencies
-        if: steps.changes.outputs.worker == 'true'
         run: npm ci
 
       # Note the version that is live right now, before anything is deployed,
@@ -92,12 +73,12 @@ jobs:
       # cannot be read (for example the very first deploy) this is left empty.
       - name: Record the live version
         id: previous
-        if: steps.changes.outputs.worker == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          id=$(npx wrangler deployments status --json | node -e '
+          out=$(npx wrangler deployments status --json) || out=""
+          id=$(printf '%s' "$out" | node -e '
             let s = "";
             process.stdin.on("data", (d) => (s += d)).on("end", () => {
               try {
@@ -112,7 +93,6 @@ jobs:
 
       # Secrets are stored in the repo's GitHub settings, never in code.
       - name: Deploy
-        if: steps.changes.outputs.worker == 'true'
         run: npx wrangler deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -123,7 +103,6 @@ jobs:
       # WORKER_URL is an optional repo variable (not a secret); the default is
       # the public Worker address.
       - name: Smoke test (rolls back on failure)
-        if: steps.changes.outputs.worker == 'true'
         env:
           WORKER_URL: ${{ vars.WORKER_URL || 'https://g-man-coaching.graemeshaw.workers.dev' }}
           PREVIOUS_VERSION: ${{ steps.previous.outputs.version }}
