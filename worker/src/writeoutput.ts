@@ -31,6 +31,7 @@ export const writeOutput = {
   not_applied: list("Fields intervals.icu did not keep after the write"),
   unexpected_changes: list("Fields that moved although they were not sent"),
   undoing: obj("undo_last_write only: which earlier write is being reversed"),
+  skipped_non_undoable: list("undo_last_write only: newer writes that cannot be undone (notes) and were skipped"),
 
   // update_threshold_settings
   sport: text("Sport the thresholds belong to"),
