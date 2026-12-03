@@ -40,7 +40,7 @@ Those 12 tools only read data. Nine more tools can change data in intervals.icu,
 - `notes`: `add_activity_note`, `set_activity_feedback`.
 - `plan`: `write_week_plan`, `update_planned_session`, `remove_planned_session`.
 - `wellness`: `set_wellness_notes`.
-- `undo_last_write`: puts back the most recent write (available while at least one group is on).
+- `undo_last_write`: puts back the most recent write it can undo, skipping notes (available while at least one group is on).
 
 **Write tools are ON for: thresholds, calendar, notes, plan, wellness** (set by `WRITE_GROUPS` in `worker/wrangler.toml`). Every write tool defaults to a dry run that changes nothing until the owner confirms.
 
