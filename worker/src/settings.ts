@@ -51,16 +51,16 @@ export const SPORT_SETTINGS_FIELDS = {
   pMax: "p_max", // SCHEMA, watts
   lthr: "lthr", // SCHEMA, bpm
   maxHr: "max_hr", // SCHEMA, bpm
-  // KEPT ASSUMPTION (needs one live look at sport-settings): same reading as the activity fields (CONFIRMED live 1 Dec 2026 for
-  // icu_power_zones / icu_hr_zones): power zones are % of FTP upper bounds (last one 999 = no limit);
+  // Same reading as the activity fields (CONFIRMED live 1 Dec 2026 for icu_power_zones / icu_hr_zones; CONFIRMED live 3 Dec 2026 that
+  // sport-settings power zones end open-ended, consistent with upper bounds and a 999 cap): power zones are % of FTP upper bounds (last one 999 = no limit);
   // hr zones are bpm upper bounds. The OpenAPI spec only says "array of integers".
   powerZones: "power_zones",
   powerZoneNames: "power_zone_names", // SCHEMA, array of text
   hrZones: "hr_zones",
   hrZoneNames: "hr_zone_names", // SCHEMA, array of text
-  sweetSpotMin: "sweet_spot_min", // SCHEMA, KEPT ASSUMPTION: % of FTP (the spec says integer, no unit)
-  sweetSpotMax: "sweet_spot_max", // SCHEMA, KEPT ASSUMPTION: % of FTP
-  thresholdPace: "threshold_pace", // SCHEMA, number. KEPT ASSUMPTION (needs a live look): metres per second (the spec gives no unit; `pace_units` names the display unit)
+  sweetSpotMin: "sweet_spot_min", // SCHEMA, CONFIRMED live 3 Dec 2026: % of FTP (84)
+  sweetSpotMax: "sweet_spot_max", // SCHEMA, CONFIRMED live 3 Dec 2026: % of FTP (97)
+  thresholdPace: "threshold_pace", // SCHEMA, number. KEPT ASSUMPTION (cannot be checked: no Run threshold_pace is set): metres per second (the spec gives no unit; `pace_units` names the display unit)
   paceUnits: "pace_units", // SCHEMA, text
   updated: "updated", // SCHEMA, timestamp of the last edit (shown in local time)
 } as const;

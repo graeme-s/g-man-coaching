@@ -30,10 +30,10 @@ export const MAX_DURATIONS = 10;
 //         spec text, same syntax as power-curves, which answered 200 live on 3 Dec 2026). If "42d,90d" gets a 4xx, the date-range
 //         form "r.<from>.<to>" is tried.
 //   answer { list: [HRCurve], activities: { <id>: Activity } } with one list entry per requested curve, in request order
-//         (KEPT ASSUMPTION, same as power-curves; not seen in a live body).
+//         (CONFIRMED live 3 Dec 2026: 42d vs 90d give different, consistent bests, longer >= shorter).
 //   HRCurve.secs[] (CONFIRMED name) and HRCurve.values[] (CONFIRMED name: bpm) line up by index;
 //   HRCurve.activity_id[i] (CONFIRMED name) is the activity that set values[i].
-//   Date of a best: activities[<id>].start_date_local, first 10 characters (KEPT ASSUMPTION that `activities` is filled in: the spec has the map, no live body seen;
+//   Date of a best: activities[<id>].start_date_local, first 10 characters (CONFIRMED live 3 Dec 2026 that `activities` is filled in, with matching date and activity id;
 //   if not, the best is still returned, just without a date).
 // ---------------------------------------------------------------------------------------------
 export const HR_CURVE = {

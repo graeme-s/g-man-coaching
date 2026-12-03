@@ -41,7 +41,7 @@ export const POWER_CURVE = {
   // Path b: GET /athlete/{id}/power-curves?type=<ONE type>&curves=<id,id> answers
   // { list: [{ id, secs: number[], values: number[], activity_id: string[] }], activities: {...} }. CONFIRMED by the spec (DataCurveSetPowerCurve,
   // PowerCurve) and CONFIRMED live 3 Dec 2026 that `type=VirtualRide&curves=42d,90d` returns 200.
-  // KEPT ASSUMPTION (not seen in a live body): one entry per requested curve, in request order. `activity_id[i]` is the activity that set `values[i]`.
+  // CONFIRMED live 3 Dec 2026 (42d vs 90d give different, consistent bests, longer >= shorter): one entry per requested curve, in request order, and `activities` is filled in. `activity_id[i]` is the activity that set `values[i]`.
   path: "power-curves",
   // CONFIRMED (spec text "42d (past 42 days)"; live 3 Dec 2026, HTTP 200): a curve can be asked for as "<n>d" (the last n days) ...
   relativeCurve: (days: number) => `${days}d`,

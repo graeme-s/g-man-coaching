@@ -25,6 +25,7 @@ export const MIN_MINUTES = 10; // a bucket with less data than this is ignored
 // NOT yet seen in a real response, so the kept ASSUMPTIONS below are what to check first if a bucket comes back empty.
 //   GET /athlete/{id}/power-hr-curve?start=<local date>&end=<local date, inclusive>&type=VirtualRide
 //   Answer: { minWatts, maxWatts, bucketSize, bpm[], cadence[], minutes[], lthr, max_hr, ftp }
+//   (Live 3 Dec 2026: bpm rises with watts, 175 W 136 bpm, 200 W 150 bpm; `minutes` are whole numbers.)
 //   KEPT ASSUMPTION (the spec does not say): bpm[i] and minutes[i] describe the power bucket that STARTS at minWatts + i * bucketSize
 //               (so with minWatts 0 and bucketSize 25, index 6 = 150 to 174 W). The bucket used for a target of
 //               175 W is the one that contains 175 W: index floor((175 - minWatts) / bucketSize).
