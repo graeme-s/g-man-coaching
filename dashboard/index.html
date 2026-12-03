@@ -186,7 +186,7 @@
       form: fm.value ?? null, form_bands: JSON.stringify(fm.bands || []), form_pct: fm.percent ?? null, form_zone: fm.zone ?? null, form_mode: fm.mode ?? null,
       status: r.status ?? null, unknown_flags: r.unknown_flags ?? null,
       hrv_low: flag('hrv_low'), rhr_up: flag('rhr_up'), short_sleep: flag('short_sleep'), form_high_risk: flag('form_high_risk'),
-      hrv: r.hrv?.today ?? w.hrv ?? null, hrv_low_bound: r.hrv?.low ?? null, hrv_high_bound: r.hrv?.high ?? null, hrv_date: r.hrv?.date ?? null,
+      hrv: r.hrv?.today ?? w.hrv ?? null, hrv_low_bound: r.hrv?.low ?? null, hrv_high_bound: r.hrv?.high ?? null,
       rhr: w.restingHR ?? null, rhr_mean: r.restingHR?.mean ?? null, sleep_hours: r.sleep?.last_night_hours ?? null,
       // Last known overnight readings: context only, from an earlier night, never used for the flags.
       hrv_last: r.hrv?.last_known?.value ?? null, hrv_last_date: r.hrv?.last_known?.date ?? null,

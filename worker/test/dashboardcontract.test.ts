@@ -20,7 +20,6 @@ const EXTRA_PINS: Record<string, string[]> = {
 // Fields the dashboard reads that are deliberately not pinned. Each needs a reason.
 const ALLOWED: Record<string, string[]> = {
   get_snapshot: [
-    "readiness.hrv.date", // the dashboard reads it but the Worker never sends it (always empty): nothing to pin
     "calendar_unavailable", // an error signal: only present when the calendar could not be read
   ],
   get_weekly_summary: ["planned_unavailable"], // an error signal: only present when the planned sessions could not be read
