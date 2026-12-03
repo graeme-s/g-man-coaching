@@ -75,8 +75,9 @@
         <li data-flag="form_high_risk" hidden>Form is in the high-risk zone (below <span data-draw="fl-form-th" data-source="today" data-row="0" data-field="th_form_high_risk">—</span>).</li>
         <li data-flag="none" hidden>No flags raised.</li>
       </ul>
-      <p class="cap" data-pending hidden><span data-draw="r-pending" data-source="today" data-row="0" data-field="pending_flags">—</span> pending: overnight readings usually sync by <span data-draw="r-pending-until" data-source="today" data-row="0" data-field="pending_until_text">—</span>.</p>
-      <p class="cap" data-unknown hidden><span data-draw="r-unknown" data-source="today" data-row="0" data-field="unknown_flags">—</span> of 4 flags unknown (missing data), so the status rests on incomplete data.</p>
+      <p class="cap" data-pending="one" hidden>1 reading pending: overnight readings usually sync by <span data-draw="r-pending-until" data-source="today" data-row="0" data-field="pending_until_text">—</span>.</p>
+      <p class="cap" data-pending="many" hidden><span data-draw="r-pending" data-source="today" data-row="0" data-field="pending_flags">—</span> readings pending: overnight readings usually sync by <span data-draw="r-pending-until-n" data-source="today" data-row="0" data-field="pending_until_text">—</span>.</p>
+      <p class="cap" data-unknown hidden><span data-draw="r-unknown" data-source="today" data-row="0" data-field="unknown_flags">—</span> of <span data-draw="r-flags-total" data-source="today" data-row="0" data-field="flags_total">—</span> flags unknown (missing data), so the status rests on incomplete data.</p>
     </section>
 
     <section class="card" id="form">
@@ -160,7 +161,8 @@
   <section class="card" id="activities">
     <h2>Recent activities</h2>
     <p class="cap">Last 14 days, newest first. Load is the training load behind fitness and fatigue (power-based where there is power); HR load is shown under it when it differs. The bar shows time in each heart-rate zone.</p>
-    <p class="note" id="dupnote" hidden><span data-draw="d-dups" data-source="dup_count" data-row="0" data-field="count">—</span> possible duplicate activity found, adding <span data-draw="d-load" data-source="today" data-row="0" data-field="duplicate_load_7d">—</span> load this week. Delete it in Intervals.icu: fitness and fatigue still include it.</p>
+    <p class="note" data-dup="one" hidden>One possible duplicate activity found, adding <span data-draw="d-load-one" data-source="today" data-row="0" data-field="duplicate_load_7d">—</span> load this week. Delete it in Intervals.icu: fitness and fatigue still include it.</p>
+    <p class="note" data-dup="many" hidden><span data-draw="d-dups" data-source="dup_count" data-row="0" data-field="count">—</span> possible duplicate activities found, adding <span data-draw="d-load" data-source="today" data-row="0" data-field="duplicate_load_7d">—</span> load this week. Delete them in Intervals.icu: fitness and fatigue still include them.</p>
     <div class="scroll">
       <table data-source="activities" data-row-key="startLocal">
         <thead><tr><th>Date</th><th>Session</th><th class="n">Time</th><th class="n">km</th><th class="n" data-field="avgPower">Avg W</th><th class="n" data-field="normalisedPower">NP</th><th class="n" data-field="avgHR">Avg HR</th><th class="n" data-field="trainingLoad">Load</th></tr></thead>
@@ -317,6 +319,7 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
   txt('fl-sleep-h', 'today', (r) => fmt(thv(r, 'th_short_sleep_hours'), 0));
   txt('fl-form-th', 'today', (r) => `${fmt(thv(r, 'th_form_high_risk'), 0)}${r.form_mode === 'absolute' ? ' points' : '%'}`);
   txt('r-pending-until', 'today', (r) => thv(r, 'pending_until_text'));
+  txt('r-pending-until-n', 'today', (r) => thv(r, 'pending_until_text'));
   txt('r-hrv', 'today', (r) => (r.hrv == null ? missing(r.hrv_status, r) : fmt(r.hrv, 0)));
   txt('r-hrvlast', 'today', (r) => (r.hrv == null && r.hrv_last != null ? `(last: ${fmt(r.hrv_last, 0)} ms, ${day(r.hrv_last_date)})` : ''));
   txt('r-rhrlast', 'today', (r) => (r.rhr == null && r.rhr_last != null ? `(last: ${fmt(r.rhr_last, 0)} bpm, ${day(r.rhr_last_date)})` : ''));
@@ -332,11 +335,13 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
     ? (r.steps_today == null ? 'So far today: —' : `So far today: ${fmt(r.steps_today, 0)}`)
     : (r.steps_yesterday == null ? 'Yesterday: —' : `Yesterday: ${fmt(r.steps_yesterday, 0)}`)));
   txt('r-unknown', 'today', (r) => fmt(r.unknown_flags, 0));
+  txt('r-flags-total', 'today', (r) => fmt(thv(r, 'flags_total'), 0));
   txt('l-ctl', 'today', (r) => fmt(r.ctl, 1));
   txt('l-atl', 'today', (r) => fmt(r.atl, 1));
   txt('l-ramp', 'today', (r) => signed(r.ramp, 1));
   dash.draw('d-dups', (el) => { const r = one('dup_count'); el.textContent = r ? fmt(r.count, 0) : '—'; });
   txt('d-load', 'today', (r) => fmt(r.duplicate_load_7d, 0));
+  txt('d-load-one', 'today', (r) => fmt(r.duplicate_load_7d, 0));
   txt('t-asof', 'today', (r) => when(r.as_of, r.timezone));
   txt('race-name', 'today', (r) => r.next_race_name ?? '—');
   txt('race-date', 'today', (r) => day(r.next_race_date));
@@ -357,7 +362,7 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
       li.hidden = !r || (k === 'none' ? keys.some((x) => r[x] === true) : r[k] !== true);
     });
     document.querySelectorAll('[data-unknown]').forEach((p) => { p.hidden = !(r && r.unknown_flags > 0); });
-    document.querySelectorAll('[data-pending]').forEach((p) => { p.hidden = !(r && r.pending_flags > 0); });
+    document.querySelectorAll('[data-pending]').forEach((p) => { p.hidden = !(r && (r.pending_flags === 1 ? 'one' : r.pending_flags > 1 ? 'many' : null) === p.getAttribute('data-pending')); });
     // Hide a unit when its reading wasn't recorded.
     document.querySelectorAll('[data-unit]').forEach((u) => { u.hidden = !r || r[u.getAttribute('data-unit')] == null; });
     // Next race: one of three sentences.
@@ -369,7 +374,7 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
     document.querySelectorAll('[data-plan]').forEach((p) => { p.hidden = p.getAttribute('data-plan') !== plan; });
     const sa = one('sync_age');
     document.querySelectorAll('[data-sync]').forEach((p) => { p.hidden = !(sa && sa[p.getAttribute('data-sync')] === true); });
-    const dc = one('dup_count'); document.querySelectorAll('#dupnote').forEach((p) => { p.hidden = !(dc && dc.count > 0); });
+    const dc = one('dup_count'); document.querySelectorAll('[data-dup]').forEach((p) => { p.hidden = !(dc && (dc.count === 1 ? 'one' : dc.count > 1 ? 'many' : null) === p.getAttribute('data-dup')); });
     document.querySelectorAll('.legend i[data-sw]').forEach((i) => { i.style.background = col(+i.getAttribute('data-sw')); });
     document.querySelectorAll('[data-formmode]').forEach((p) => { p.hidden = p.getAttribute('data-formmode') !== (r && r.form_mode === 'absolute' ? 'absolute' : 'percent'); });
   });
