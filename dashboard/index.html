@@ -75,15 +75,9 @@
     <section class="card" id="form">
       <h2>Form</h2>
       <p><span class="big" data-draw="f-form" data-source="today" data-row="0" data-field="form">—</span> <span class="unit">points, <span data-draw="form-pct" data-source="today" data-row="0" data-field="form_pct">—</span>% of fitness</span></p>
-      <p class="cap">Form = fitness (CTL) − fatigue (ATL). Colour bands are judged as a percentage of fitness, last 90 days.</p>
+      <p class="cap">Form = fitness (CTL) − fatigue (ATL). <span data-formmode="percent">Colour bands are judged as a percentage of fitness, last 90 days.</span><span data-formmode="absolute" hidden>Colour bands are judged in points (the chart shows points), last 90 days.</span></p>
       <div class="fig" data-draw="form-chart" data-source="daily today"></div>
-      <ul class="legend">
-        <li><i style="background:var(--color-warn)"></i>Transition &gt;20%</li>
-        <li><i style="background:var(--cds-chart-series-1,#3b82f6)" data-sw="fresh"></i>Fresh 5–20%</li>
-        <li><i style="background:var(--cds-chart-muted)"></i>Grey −10–5%</li>
-        <li><i style="background:var(--color-ok)"></i>Optimal −30 to −10%</li>
-        <li><i style="background:var(--color-bad)"></i>High risk &lt;−30%</li>
-      </ul>
+      <ul class="legend" data-draw="form-legend" data-source="today"></ul>
     </section>
   </div>
 
@@ -179,7 +173,7 @@
     const flag = (k) => (k in fl ? fl[k] : null), sp = a.settings?.sports || {};
     return [{
       as_of: a.as_of ?? null, ctl: f.ctl ?? null, atl: f.atl ?? null, ramp: f.rampRate ?? null,
-      form: fm.value ?? null, form_pct: fm.percent ?? null, form_zone: fm.zone ?? null, form_mode: fm.mode ?? null,
+      form: fm.value ?? null, form_bands: JSON.stringify(fm.bands || []), form_pct: fm.percent ?? null, form_zone: fm.zone ?? null, form_mode: fm.mode ?? null,
       status: r.status ?? null, unknown_flags: r.unknown_flags ?? null,
       hrv_low: flag('hrv_low'), rhr_up: flag('rhr_up'), short_sleep: flag('short_sleep'), form_high_risk: flag('form_high_risk'),
       hrv: r.hrv?.today ?? w.hrv ?? null, hrv_low_bound: r.hrv?.low ?? null, hrv_high_bound: r.hrv?.high ?? null, hrv_date: r.hrv?.date ?? null,
@@ -359,7 +353,8 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
     const plan = !w0 ? null : w0.unavailable ? 'unknown' : (w0.anchors_planned + w0.bonus_planned) > 0 ? 'some' : 'none';
     document.querySelectorAll('[data-plan]').forEach((p) => { p.hidden = p.getAttribute('data-plan') !== plan; });
     const dc = one('dup_count'); document.querySelectorAll('#dupnote').forEach((p) => { p.hidden = !(dc && dc.count > 0); });
-    document.querySelectorAll('.legend i[data-sw]').forEach((i) => { const k = i.getAttribute('data-sw'); i.style.background = k === 'fresh' ? col(0) : col(+k); });
+    document.querySelectorAll('.legend i[data-sw]').forEach((i) => { i.style.background = col(+i.getAttribute('data-sw')); });
+    document.querySelectorAll('[data-formmode]').forEach((p) => { p.hidden = p.getAttribute('data-formmode') !== (r && r.form_mode === 'absolute' ? 'absolute' : 'percent'); });
   });
 
   // This week and streak from the weekly source.
@@ -434,12 +429,26 @@ dash.calc('power_share', {inputs: ['power'], title: '42-day best as a share of t
   };
   const daily = () => { const s = T('daily'); return s.status === 'ok' ? s.data : null; };
 
+  // Form bands, highest first, in the units of the form mode (percent of fitness, or points). The Worker sends them; these are the edges used when it doesn't.
+  const BAND_COLOURS = {transition: () => 'var(--color-warn)', fresh: () => col(0), grey: () => 'var(--cds-chart-muted)', optimal: () => 'var(--color-ok)', high_risk: () => 'var(--color-bad)'};
+  const BAND_FALLBACK = [{zone: 'transition', from: 20, to: null}, {zone: 'fresh', from: 5, to: 20}, {zone: 'grey', from: -10, to: 5}, {zone: 'optimal', from: -30, to: -10}, {zone: 'high_risk', from: null, to: -30}];
+  const bandsOf = (t) => { let b = []; try { b = JSON.parse(t?.form_bands || '[]'); } catch (e) { b = []; } return b.length ? b : BAND_FALLBACK; };
+  const bandText = (b, u) => { const n = (v) => fmt(v, 0).replace('-', '−');
+    return b.from == null ? `<${n(b.to)}${u}` : b.to == null ? `>${n(b.from)}${u}` : b.from < 0 || b.to < 0 ? `${n(b.from)} to ${n(b.to)}${u}` : `${n(b.from)}–${n(b.to)}${u}`; };
+  dash.draw('form-legend', (ul) => {
+    ul.replaceChildren(); const t = one('today'); if (!t) return;
+    const u = t.form_mode === 'absolute' ? ' pts' : '%';
+    bandsOf(t).forEach((b) => { const li = document.createElement('li'), sw = document.createElement('i'); sw.style.background = (BAND_COLOURS[b.zone] || BAND_COLOURS.grey)();
+      li.append(sw, `${String(b.zone).replace('_', ' ').replace(/^./, (c) => c.toUpperCase())} ${bandText(b, u)}`); ul.appendChild(li); });
+  });
   dash.draw('form-chart', (el) => {
     const rows = daily(), t = one('today'); if (!rows) { el.replaceChildren(); el.textContent = '—'; return; }
-    const pct = !t || t.form_mode !== 'absolute', key = pct ? 'form_pct' : 'form';
+    const pct = !t || t.form_mode !== 'absolute', key = pct ? 'form_pct' : 'form', bands = bandsOf(t);
+    // The scale always takes in the band edges; an open end runs off the chart.
+    const edges = bands.flatMap((b) => [b.from, b.to]).filter((v) => v != null);
     chart(el, rows, [{key, c: 'var(--color-fg)', w: 1.8, name: 'Form', unit: pct ? '% of fitness' : ' points', short: pct ? '%' : '', dp: pct ? 0 : 1}], {
-      zero: true, range: [-35, 25], clamp: [-60, 60], label: 'Form over the last 90 days with Intervals form bands; scale capped at plus or minus 60, with values beyond marked at the edge',
-      bands: [{lo: 20, hi: 1e9, c: 'var(--color-warn)'}, {lo: 5, hi: 20, c: col(0)}, {lo: -10, hi: 5, c: 'var(--cds-chart-muted)'}, {lo: -30, hi: -10, c: 'var(--color-ok)'}, {lo: -1e9, hi: -30, c: 'var(--color-bad)'}],
+      zero: true, range: [Math.min(...edges) - 5, Math.max(...edges) + 5], clamp: [-60, 60], label: `Form over the last 90 days in ${pct ? 'percent of fitness' : 'points'} with Intervals form bands; scale capped at plus or minus 60, with values beyond marked at the edge`,
+      bands: bands.map((b) => ({lo: b.from ?? -1e9, hi: b.to ?? 1e9, c: (BAND_COLOURS[b.zone] || BAND_COLOURS.grey)()})),
     });
   });
   dash.draw('load-chart', (el) => {
