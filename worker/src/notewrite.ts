@@ -21,7 +21,7 @@ import { z } from "zod";
 import { IntervalsError, intervalsGetRoot, type FetchFn } from "./intervals";
 import { isStravaSource } from "./duplicates";
 import {
-  FEEL_RANGE, FEEL_WORDS, MAX_NOTE_CHARS, feelNumber, feelWord, type FeelWord, RPE_RANGE, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, dropUndo, newUndoKey, putUndo, undoLogOf,
+  FEEL_RANGE, FEEL_WORDS, MAX_NOTE_CHARS, feelNumber, feelWord, type FeelWord, RPE_RANGE, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, dropUndo, keepUnknownWrite, newUndoKey, provedNotWritten, putUndo, undoLogOf,
   type UndoEntry, type WriteEnv, type WriteRequest,
 } from "./writes";
 
@@ -98,6 +98,7 @@ export async function addActivityNoteTool(
   try {
     saved = await guardedWrite(env, req, fetchFn);
   } catch (err) {
+    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, "the activity note", err);
     await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the note (${err.statusText}); nothing was written and it was not retried.`);
     throw err;
@@ -178,6 +179,7 @@ export async function setActivityFeedbackTool(
   try {
     await guardedWrite(env, req, fetchFn); // ONE attempt. A refusal is reported, never retried.
   } catch (err) {
+    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, `activity ${args.activity_id}`, err);
     await dropUndo(env, key);
     if (err instanceof IntervalsError) {
       throw new Error(`intervals.icu refused the update (${err.statusText}); nothing was changed and it was not retried.`);
@@ -251,6 +253,7 @@ export async function undoActivityFeedback(env: WriteEnv, entry: UndoEntry, dryR
   try {
     await guardedWrite(env, req, fetchFn);
   } catch (err) {
+    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, log, `activity ${id} (the undo)`, err);
     await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the undo (${err.statusText}); nothing was changed and it was not retried.`);
     throw err;

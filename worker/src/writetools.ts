@@ -30,7 +30,7 @@ import { setWellnessNotesTool, undoWellness, wellnessInput } from "./wellnesswri
 import { clearSportSettingsCache, getSportSettings, SPORT_SETTINGS_FIELDS } from "./settings";
 import {
   ALLOWED_WRITES, SPORT_SETTINGS_WRITE_FIELDS, THRESHOLD_SPORTS, WRITE_GROUP_NAMES, WriteRefused,
-  asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, dropUndo, listUndo, markUndone, newUndoKey, putUndo, undoLogOf,
+  asResult, checkWrite, describeRequest, enabledGroups, guardedWrite, dropUndo, keepUnknownWrite, listUndo, markUndone, newUndoKey, provedNotWritten, putUndo, undoLogOf,
   type Tier, type UndoEntry, type WriteEnv, type WriteGroup, type WriteRequest,
 } from "./writes";
 
@@ -103,6 +103,7 @@ async function writeSportSettings(
   try {
     await guardedWrite(env, req, fetchFn);
   } catch (err) {
+    if (!provedNotWritten(err)) return keepUnknownWrite(env, key, entry, `the ${p.sport} settings`, err);
     await dropUndo(env, key);
     if (err instanceof IntervalsError) throw new Error(`intervals.icu refused the update (${err.statusText}); nothing was changed`);
     throw err;
