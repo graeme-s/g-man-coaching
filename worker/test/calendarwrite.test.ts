@@ -205,22 +205,13 @@ describe("add_calendar_event", () => {
     expect(api.events.find((e) => e.id === 3)).toEqual(mine); // untouched
   });
 
-  it("clears the get_calendar cache so the new entry shows at once", async () => {
-    const store = new Map<string, string>();
-    const cache: any = {
-      match: async (k: Request) => (store.has(k.url) ? new Response(store.get(k.url)) : undefined),
-      put: async (k: Request, v: Response) => { store.set(k.url, await v.text()); },
-    };
+  it("a new entry shows up in get_calendar straight away", async () => {
     const env = mkEnv("calendar"), api = fakeCalendar();
     const reader = (url: string) => api.fetchFn(url);
-    const before: any = await getCalendar(env, {}, NOW, reader, cache);
+    const before: any = await getCalendar(env, {}, NOW, reader);
     expect(before.events).toEqual([]);
-    expect(((await getCalendar(env, {}, NOW, reader, cache)) as any).events).toEqual([]);
-    // A real write, with the cache passed through the same clear function the tool uses.
-    const { clearCalendarCache } = await import("../src/calendar");
     await addCalendarEventTool(env, { category: "NOTE", start_date: "2026-12-05", name: "Dentist", dry_run: false }, api.fetchFn, NOW);
-    await clearCalendarCache(env, cache);
-    const after: any = await getCalendar(env, {}, NOW, reader, cache);
+    const after: any = await getCalendar(env, {}, NOW, reader);
     expect(after.events.map((e: any) => e.name)).toEqual(["Dentist"]);
     expect(after.events[0].gman_owned).toBe(true);
   });
@@ -464,7 +455,7 @@ describe("get_calendar identity fields", () => {
   it("shows key (= external_id), keeps uid, and marks the live note as ours", async () => {
     const env = mkEnv("calendar");
     const api = fakeCalendar([LIVE_TEST_NOTE]);
-    const r: any = await getCalendar(env, {}, NOW, (u: string) => api.fetchFn(u), null);
+    const r: any = await getCalendar(env, {}, NOW, (u: string) => api.fetchFn(u));
     expect(r.events[0]).toMatchObject({ key: "gman-note-2026-12-05-test", external_id: "gman-note-2026-12-05-test", uid: LIVE_TEST_NOTE.uid, gman_owned: true });
   });
 });
@@ -643,7 +634,7 @@ describe("get_calendar last_day", () => {
       { id: 3, category: "NOTE", start_date_local: "2026-12-12T00:00:00", end_date_local: "2026-12-13T00:00:00", name: "single", tags: [] },
       { id: 4, category: "HOLIDAY", start_date_local: "2026-12-30T00:00:00", end_date_local: "2027-01-01T00:00:00", name: "year end", tags: [] },
     ]);
-    const r: any = await getCalendar(env, { days_ahead: 60 }, NOW, (u: string) => api.fetchFn(u), null);
+    const r: any = await getCalendar(env, { days_ahead: 60 }, NOW, (u: string) => api.fetchFn(u));
     const byId = (id: number) => r.events.find((e: any) => e.id === id);
     expect(byId(163393051)).toMatchObject({ end_date_local: "2026-12-13T00:00:00", last_day: "2026-12-12" });
     expect(byId(2).last_day).toBeUndefined();

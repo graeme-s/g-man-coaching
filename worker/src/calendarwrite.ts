@@ -42,7 +42,7 @@
 //   - DELETE events/{id} (single id) is used only by undo, after the event's external_id and tag have been checked.
 import { z } from "zod";
 import { IntervalsError, intervalsGet, shiftDate, type FetchFn } from "./intervals";
-import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, clearCalendarCache, slugify } from "./calendar";
+import { CALENDAR_CATEGORIES, GMAN_PREFIX, GMAN_TAG, slugify } from "./calendar";
 import {
   CALENDAR_SPORT_TYPES, CALENDAR_WRITE_FIELDS, WriteRefused, asResult, checkWrite, describeRequest, guardedWrite, isGmanOwned, logThenWrite, undoLogOf,
   type UndoEntry, type WriteEnv, type WriteRequest,
@@ -219,7 +219,6 @@ export async function addCalendarEventTool(
     env, now, entry, () => guardedWrite(env, req, fetchFn), "the calendar entry",
     (result: any) => { const id = asId(result?.id) ?? asId(existing?.id); return id === undefined ? undefined : { event_id: id }; },
   );
-  await clearCalendarCache(env); // so get_calendar shows the new entry at once
   return asResult({
     ...base, dry_run: false, undoable: true, event_id: asId(saved?.id) ?? existing?.id, key,
     summary: `${line} (written, can be undone)`,
@@ -282,6 +281,5 @@ export async function undoCalendarEvent(
     before_record: current, undoable: false,
   };
   await logThenWrite(env, now, log, () => guardedWrite(env, req, fetchFn), "the undo");
-  await clearCalendarCache(env);
   return { markUndone: true, data: { ...answer, dry_run: false, undoable: false, summary: `${line} (written)` } };
 }

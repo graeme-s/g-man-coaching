@@ -1,12 +1,12 @@
 // get_activity_window (issues #26 and #46): stats for part of one ride, picked by seconds from the start or by a distance range.
-// Read-only GETs, no KV; the answer is cached for 1 hour in caches.default.
+// Read-only GETs, no KV.
 //
 // Two layers:
 //   1. PURE MATHS (sliceWindow, windowStats): streams in, numbers out. Measured by test/window.bench.test.ts.
 //   2. getActivityWindow: fetches the streams (always: they give the exact sample positions and are the fallback), then asks
 //      intervals.icu for ITS OWN numbers for that stretch (GET .../interval-stats, src/intervalstats.ts, TWO requests in all).
 //      Where interval-stats has a number it replaces the streams number and `source` is "interval-stats". If that call fails
-//      the streams numbers are returned with `source` "streams (fallback)" (and that answer is not cached).
+//      the streams numbers are returned with `source` "streams (fallback)".
 import { type FetchFn, type IntervalsEnv, intervalsGetRoot } from "./intervals";
 import { type IntervalDetail, getIntervalDetail } from "./intervalstats";
 
@@ -30,7 +30,6 @@ export const STREAMS = {
 export type Unit = "seconds" | "metres";
 export const MIN_WINDOW_SECS = 60; // shorter windows are too noisy for NP and decoupling
 const NP_SECS = 30;                // normalised power uses a 30 s rolling average of power
-const CACHE_SECONDS = 60 * 60;
 
 // A tool error with a clear message for the person asking (shown as "Error: ...").
 export class WindowError extends Error {}
@@ -227,23 +226,15 @@ export function mergeIntervalDetail(base: WindowResult, d: IntervalDetail): Wind
   return out;
 }
 
-type CacheLike = Pick<Cache, "match" | "put"> | null;
-
 export async function getActivityWindow(
   env: IntervalsEnv,
   args: { id: string; start?: number; end?: number; unit?: Unit },
   fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<WindowResult & WindowExtras & { id: string; source: WindowSource }> {
   const id = String(args.id ?? "").trim();
   if (!id || id === "latest") throw new WindowError("An activity id is needed (get_activity with \"latest\" gives the id)");
   const unit: Unit = args.unit === "metres" ? "metres" : "seconds";
   const start = args.start ?? 0;
-
-  // Cache for 1 hour, keyed by activity + window + unit (the key is a made-up URL; nothing is fetched from it).
-  const key = new Request(`https://window.cache.invalid/?id=${encodeURIComponent(id)}&start=${start}&end=${args.end ?? ""}&unit=${unit}`);
-  const hit = await cache?.match(key);
-  if (hit) return hit.json();
 
   const streams = parseStreams(await intervalsGetRoot(env, STREAMS.path(id), fetchFn));
   // The streams give the exact sample positions (a time index is not always a second) and the fallback numbers.
@@ -254,12 +245,9 @@ export async function getActivityWindow(
     // End index is INCLUDED by interval-stats, and slice.hi is one past the last sample, so hi - 1.
     result = { id, ...mergeIntervalDetail(base, await getIntervalDetail(env, id, slice.lo, slice.hi - 1, fetchFn)), source: "interval-stats" };
   } catch {
-    // Any failure (HTTP error, odd answer): today's streams maths. Not cached, so the next call tries interval-stats again.
+    // Any failure (HTTP error, odd answer): today's streams maths.
     return { id, ...base, source: "streams (fallback)" };
   }
 
-  await cache?.put(key, new Response(JSON.stringify(result), {
-    headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
-  }));
   return result;
 }

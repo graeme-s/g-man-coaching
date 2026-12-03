@@ -131,14 +131,15 @@ describe("parseMetrics", () => {
 describe("getTrends", () => {
   it("makes one wellness call (plus one activities call for eftp) with 42 extra days, and returns only the window", async () => {
     const f = fakeFetch();
-    const t = await getTrends(fakeEnv, { days: 30 }, NOW, f.fn, null);
-    expect(f.urls.sort()).toEqual([
+    const t = await getTrends(fakeEnv, { days: 30 }, NOW, f.fn);
+    const noFields = (urls: string[]) => urls.map((u) => u.split("&fields=")[0]); // `fields=` is covered in fields.test.ts
+    expect(noFields(f.urls).sort()).toEqual([
       "https://intervals.icu/api/v1/athlete/i0/activities?oldest=2026-04-05&newest=2026-06-15",
       "https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-04-05&newest=2026-06-15",
     ]);
     const noEftp = fakeFetch();
-    await getTrends(fakeEnv, { days: 30, metrics: ["weight"] }, NOW, noEftp.fn, null);
-    expect(noEftp.urls).toEqual(["https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-04-05&newest=2026-06-15"]);
+    await getTrends(fakeEnv, { days: 30, metrics: ["weight"] }, NOW, noEftp.fn);
+    expect(noFields(noEftp.urls)).toEqual(["https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-04-05&newest=2026-06-15"]);
     expect(t).toMatchObject({ days: 30, from: "2026-05-17", to: "2026-06-15" });
     expect(t.metrics.weight!.series).toHaveLength(30);
     expect(t.metrics.weight!.series.some((p) => p.value === null)).toBe(true);
@@ -151,7 +152,7 @@ describe("getTrends", () => {
   });
   it("hrv uses hrv first, then hrv4TrainingHRV, then hrvSDNN (same order as the snapshot)", async () => {
     const hrvOf = async (rec: any) =>
-      (await getTrends(fakeEnv, { days: 3, metrics: ["hrv"] }, NOW, fakeFetch([{ id: "2026-06-15", ...rec }]).fn, null))
+      (await getTrends(fakeEnv, { days: 3, metrics: ["hrv"] }, NOW, fakeFetch([{ id: "2026-06-15", ...rec }]).fn))
         .metrics.hrv!.current;
     expect(await hrvOf({ hrv: 80, hrv4TrainingHRV: 70, hrvSDNN: 60 })).toBe(80);
     expect(await hrvOf({ hrv4TrainingHRV: 70, hrvSDNN: 60 })).toBe(70);
@@ -159,45 +160,33 @@ describe("getTrends", () => {
   });
   it("counts days in the athlete's timezone (23:30 UTC in summer is the next day in London)", async () => {
     const f = fakeFetch([]);
-    const t = await getTrends(fakeEnv, { days: 3 }, new Date("2026-06-15T23:30:00Z"), f.fn, null);
+    const t = await getTrends(fakeEnv, { days: 3 }, new Date("2026-06-15T23:30:00Z"), f.fn);
     expect(t.to).toBe("2026-06-16");
     expect(f.urls[0]).toContain("newest=2026-06-16");
-    const winter = await getTrends(fakeEnv, { days: 3 }, new Date("2026-01-15T23:30:00Z"), fakeFetch([]).fn, null);
+    const winter = await getTrends(fakeEnv, { days: 3 }, new Date("2026-01-15T23:30:00Z"), fakeFetch([]).fn);
     expect(winter.to).toBe("2026-01-15");
   });
   it("clamps days and defaults to 90", async () => {
-    expect((await getTrends(fakeEnv, { days: 9999 }, NOW, fakeFetch().fn, null)).days).toBe(365);
-    expect((await getTrends(fakeEnv, {}, NOW, fakeFetch().fn, null)).days).toBe(90);
+    expect((await getTrends(fakeEnv, { days: 9999 }, NOW, fakeFetch().fn)).days).toBe(365);
+    expect((await getTrends(fakeEnv, {}, NOW, fakeFetch().fn)).days).toBe(90);
   });
   it("eftp is all null when no sportInfo has one", async () => {
-    const t = await getTrends(fakeEnv, { days: 10, metrics: ["eftp"] }, NOW, fakeFetch([{ id: "2026-06-14", ctl: 1 }]).fn, null);
+    const t = await getTrends(fakeEnv, { days: 10, metrics: ["eftp"] }, NOW, fakeFetch([{ id: "2026-06-14", ctl: 1 }]).fn);
     expect(Object.keys(t.metrics)).toEqual(["eftp"]);
     expect(t.metrics.eftp!.series.every((p) => p.value === null)).toBe(true);
-  });
-  it("uses the cache on the second call", async () => {
-    const store = new Map<string, Response>();
-    const cache = {
-      match: async (r: Request) => store.get(r.url)?.clone(),
-      put: async (r: Request, res: Response) => void store.set(r.url, res),
-    };
-    const f = fakeFetch();
-    const a = await getTrends(fakeEnv, { days: 20, metrics: ["weight", "hrv"] }, NOW, f.fn, cache);
-    const b = await getTrends(fakeEnv, { days: 20, metrics: ["hrv", "weight"] }, NOW, f.fn, cache);
-    expect(f.urls).toHaveLength(1);
-    expect(b).toEqual(a);
   });
 });
 
 describe("get_trends tool", () => {
   it("returns structuredContent matching its schema plus the same JSON as text", async () => {
-    const res: any = await trendsTool(fakeEnv, { days: 14, metrics: ["weight", "form"] }, fakeFetch().fn, NOW, null);
+    const res: any = await trendsTool(fakeEnv, { days: 14, metrics: ["weight", "form"] }, fakeFetch().fn, NOW);
     expect(res.isError).toBeUndefined();
     expect(() => z.object(trendsOutput).parse(res.structuredContent)).not.toThrow();
     expect(JSON.parse(res.content[0].text)).toEqual(res.structuredContent);
     expect(Object.keys(res.structuredContent.metrics)).toEqual(["weight", "form"]);
   });
   it("reports a bad metric as a tool error", async () => {
-    const res: any = await trendsTool(fakeEnv, { metrics: ["nope"] }, fakeFetch().fn, NOW, null);
+    const res: any = await trendsTool(fakeEnv, { metrics: ["nope"] }, fakeFetch().fn, NOW);
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toContain("nope");
   });
@@ -330,7 +319,7 @@ describe("ramp and steps", () => {
   });
   it("reads rampRate and steps from wellness records", async () => {
     const recs = [{ id: "2026-06-15", rampRate: 2.5, steps: 9000 }];
-    const t = await getTrends(fakeEnv, { days: 3, metrics: ["ramp", "steps"] }, NOW, fakeFetch(recs).fn, null);
+    const t = await getTrends(fakeEnv, { days: 3, metrics: ["ramp", "steps"] }, NOW, fakeFetch(recs).fn);
     expect(t.metrics.ramp!.current).toBe(2.5);
     expect(t.metrics.steps!.current).toBe(9000);
   });
@@ -360,7 +349,7 @@ describe("eftp from activities", () => {
       ride({ start_date_local: "2026-06-14T08:00:00", icu_rolling_ftp: 248 }),
     ];
     const fn = async (url: string) => new Response(JSON.stringify(url.includes("/activities") ? acts : records()));
-    const t = await getTrends(fakeEnv, { days: 5, metrics: ["eftp"] }, NOW, fn, null);
+    const t = await getTrends(fakeEnv, { days: 5, metrics: ["eftp"] }, NOW, fn);
     const e = t.metrics.eftp!;
     expect(e.series.map((p) => [p.date, p.value])).toEqual([
       ["2026-06-11", 240], ["2026-06-12", 240], ["2026-06-13", 240], ["2026-06-14", 248], ["2026-06-15", 248],
@@ -371,7 +360,7 @@ describe("eftp from activities", () => {
   });
   it("falls back to sportInfo, flagged, when no activity has a value", async () => {
     const t = await getTrends(fakeEnv, { days: 5, metrics: ["eftp"] }, NOW, async (url: string) =>
-      new Response(JSON.stringify(url.includes("/activities") ? [] : records())), null);
+      new Response(JSON.stringify(url.includes("/activities") ? [] : records())));
     expect(t.metrics.eftp!.current).toBe(250);
     expect(t.metrics.eftp!.source).toMatch(/FALLBACK/);
   });
@@ -469,7 +458,7 @@ describe("z2_efficiency", () => {
     ];
     const urls: string[] = [];
     const fn = async (url: string) => { urls.push(url); return new Response(JSON.stringify(url.includes("/activities") ? acts : [])); };
-    const t = await getTrends(fakeEnv, { days: 10, metrics: ["z2_efficiency"] }, now, fn, null);
+    const t = await getTrends(fakeEnv, { days: 10, metrics: ["z2_efficiency"] }, now, fn);
     const z = t.metrics.z2_efficiency!;
     expect(z.series.find((p) => p.date === "2026-11-29")!.value).toBe(1.38);
     expect(z.series.find((p) => p.date === "2026-11-23")!.value).toBeNull();

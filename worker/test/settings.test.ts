@@ -138,35 +138,22 @@ describe("buildSettings (sport-settings)", () => {
   });
 });
 
-describe("getSportSettings (one cached call, never throws)", () => {
-  const cacheOf = () => {
-    const store = new Map<string, Response>();
-    return {
-      store,
-      match: async (r: Request) => store.get(r.url)?.clone(),
-      put: async (r: Request, res: Response) => void store.set(r.url, res),
-    } as any;
-  };
-
-  it("fetches once, then serves from the cache", async () => {
+describe("getSportSettings (never throws)", () => {
+  it("reads the sport-settings from intervals.icu on every call and returns the usable entries", async () => {
     let calls = 0;
     const f = async () => (calls++, new Response(JSON.stringify(SPORT)));
-    const cache = cacheOf();
-    expect(await getSportSettings(env, f, cache)).toHaveLength(2);
-    expect(await getSportSettings(env, f, cache)).toHaveLength(2);
-    expect(calls).toBe(1);
+    expect(await getSportSettings(env, f)).toHaveLength(2);
+    expect(await getSportSettings(env, f)).toHaveLength(2);
+    expect(calls).toBe(2);
   });
 
-  it("returns undefined (and caches nothing) on an HTTP error, a thrown error or an empty answer", async () => {
-    const cache = cacheOf();
-    expect(await getSportSettings(env, async () => new Response("no", { status: 500 }), cache)).toBeUndefined();
-    expect(await getSportSettings(env, async () => { throw new Error("network"); }, cache)).toBeUndefined();
-    expect(await getSportSettings(env, async () => new Response("[]"), cache)).toBeUndefined();
-    expect(cache.store.size).toBe(0);
+  it("returns undefined on an HTTP error, a thrown error or an empty answer", async () => {
+    expect(await getSportSettings(env, async () => new Response("no", { status: 500 }))).toBeUndefined();
+    expect(await getSportSettings(env, async () => { throw new Error("network"); })).toBeUndefined();
+    expect(await getSportSettings(env, async () => new Response("[]"))).toBeUndefined();
   });
 });
 
-// Each test uses its own athlete id because the real cache (caches.default) may exist in the test runtime and is keyed by athlete.
 describe("get_snapshot settings with sport-settings", () => {
   it("success: sport-settings values, source and updated", async () => {
     const res: any = await snapshotTool({ ...env, INTERVALS_ATHLETE_ID: "i-ok" }, fetchWith(() => new Response(JSON.stringify(SPORT))), NOW);

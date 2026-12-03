@@ -33,11 +33,11 @@ describe("CPU benchmark (90 days)", () => {
       const acts = fixture(withCurves);
       const curves = { list: [42, 90].map(() => ({ secs: SECS, watts: SECS.map((s) => 1000 / Math.log(s + 2)), activity_id: SECS.map(() => "a80") })) };
       const fetchFn = async (url: string) => new Response(JSON.stringify(url.includes("power-curves") ? curves : acts));
-      await powerCurveTool(env, {}, fetchFn, NOW, null); // warm-up
+      await powerCurveTool(env, {}, fetchFn, NOW); // warm-up
       const runs: number[] = [];
       for (let i = 0; i < 5; i++) {
         const t0 = performance.now();
-        const res: any = await powerCurveTool(env, {}, fetchFn, NOW, null);
+        const res: any = await powerCurveTool(env, {}, fetchFn, NOW);
         runs.push(performance.now() - t0);
         expect(res.structuredContent.windows[0].bests.length).toBeGreaterThan(0);
       }

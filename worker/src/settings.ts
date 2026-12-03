@@ -5,7 +5,7 @@
 // recent activities, so they can lag a change made today until the next activity of that sport).
 //
 // Issue #45 (release R1): the PRIMARY source is now the athlete's real sport settings,
-// GET /api/v1/athlete/{id}/sport-settings (one extra read, cached for 1 hour in caches.default, never KV).
+// GET /api/v1/athlete/{id}/sport-settings (one extra read, no KV).
 // That is what intervals.icu itself uses, so it shows today's FTP / indoor FTP / LTHR even before the next ride.
 // The activity-derived settings above are kept as the FALLBACK (and still supply resting HR, weight and
 // source_activity). If the sport-settings call fails or returns nothing usable, get_snapshot still works from
@@ -35,6 +35,9 @@ export const SETTINGS_FIELDS = {
   powerZones: "icu_power_zones",
 } as const;
 
+// The activity fields settingsFromActivities reads (its own, plus `id`, `type` and `start_date_local` for source_activity and sorting).
+export const SETTINGS_ACTIVITY_FIELDS: readonly string[] = [...Object.values(SETTINGS_FIELDS), "id", "type", "start_date_local", "start_date"];
+
 // ---------------------------------------------------------------------------------------------
 // SPORT-SETTINGS FIELDS (issue #45). Names are from the SportSettings schema in docs/intervals-openapi.json.
 // "SCHEMA" = named in the OpenAPI spec; NOT yet seen in a live response (the owner checks after release).
@@ -59,9 +62,6 @@ export const SPORT_SETTINGS_FIELDS = {
   paceUnits: "pace_units", // SCHEMA, text
   updated: "updated", // SCHEMA, timestamp of the last edit (shown in local time)
 } as const;
-
-// How long the sport-settings answer is reused (they change rarely).
-const SPORT_SETTINGS_CACHE_SECONDS = 60 * 60;
 
 // Numbers at or above this in the last power zone mean "open ended" (intervals.icu uses 999).
 const OPEN_ENDED = 900;
@@ -137,48 +137,20 @@ export function settingsFromActivities(activities: any[]) {
 // ---------------------------------------------------------------------------------------------
 // SPORT-SETTINGS (issue #45)
 // ---------------------------------------------------------------------------------------------
-type CacheLike = Pick<Cache, "match" | "put"> | null;
-
 const strList = (v: unknown): string[] | undefined =>
   Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string") ? (v as string[]) : undefined;
-
-// The cache address of the sport-settings answer (shared by the reader and by clearSportSettingsCache).
-const cacheKeyFor = (env: IntervalsEnv) =>
-  new Request(`https://sport-settings.cache.invalid/?athlete=${encodeURIComponent(env.INTERVALS_ATHLETE_ID)}`);
-
-// After a threshold write, forget the cached copy so get_snapshot shows the new values straight away
-// instead of the old ones for up to an hour. Never throws.
-export async function clearSportSettingsCache(env: IntervalsEnv): Promise<void> {
-  try {
-    if (typeof caches !== "undefined") await caches.default.delete(cacheKeyFor(env));
-  } catch { /* nothing cached, or no cache here: fine */ }
-}
 
 // Read the athlete's sport-settings list (one entry per group of sports). Returns the list, or undefined if the
 // call failed or gave nothing usable. NEVER throws: the snapshot must not break because of this call.
 export async function getSportSettings(
   env: IntervalsEnv,
   fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<any[] | undefined> {
-  const key = cacheKeyFor(env);
-  try {
-    const hit = await cache?.match(key);
-    if (hit) return await hit.json();
-  } catch { /* a broken cache just means we ask intervals.icu */ }
   try {
     const data = await intervalsGet(env, "sport-settings", fetchFn);
     // Keep only real entries: objects with a `types` list.
     const list = Array.isArray(data) ? data.filter((e) => strList(e?.[SPORT_SETTINGS_FIELDS.types])) : [];
-    if (list.length === 0) return undefined; // nothing usable: not cached, so the next call tries again
-    try {
-      await cache?.put(
-        key,
-        new Response(JSON.stringify(list), {
-          headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${SPORT_SETTINGS_CACHE_SECONDS}` },
-        }),
-      );
-    } catch { /* not cached this time: fine */ }
+    if (list.length === 0) return undefined; // nothing usable
     return list;
   } catch {
     return undefined; // 401 / 500 / network error / bad JSON: fall back to the activities

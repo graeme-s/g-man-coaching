@@ -6,12 +6,13 @@ import {
   type FetchFn,
   type IntervalsEnv,
   getActivities,
-  getWellnessDay,
   getWellnessRange,
   shiftDate,
   todayFor,
 } from "./intervals";
-import { canEditFeedback, sourceOf } from "./duplicates";
+import { BASELINE_DAYS } from "./readiness";
+import { DUPLICATE_FIELDS, canEditFeedback, sourceOf } from "./duplicates";
+import { SETTINGS_ACTIVITY_FIELDS } from "./settings";
 import { localHour, toLocalTimestamp } from "./time";
 
 // Steps headline cut-off: before this local hour (Europe/London unless TIMEZONE says otherwise) today's step
@@ -37,6 +38,13 @@ const startOf = (a: any): string => a?.start_date_local ?? a?.start_date ?? "";
 export function sortNewestFirst(acts: any[]): any[] {
   return acts.slice().sort((a, b) => startOf(b).localeCompare(startOf(a)));
 }
+
+// The activity fields mapActivity reads, plus `id`; `source` feeds source and can_edit_feedback.
+// Keep in step with mapActivity below. A test runs it on a record that logs every field it touches.
+export const MAP_ACTIVITY_FIELDS: readonly string[] = [
+  "id", "source", "start_date_local", "name", "type", "moving_time", "icu_distance", "average_heartrate", "icu_training_load", "hr_load",
+  "icu_average_watts", "icu_weighted_avg_watts", "icu_rolling_ftp", "calories", "total_elevation_gain", "icu_hr_zone_times",
+];
 
 // Rename intervals.icu activity fields to the names used in the snapshot. Missing fields become null.
 // Shared by the snapshot and the MCP list_activities tool, so both show the same fields.
@@ -221,19 +229,34 @@ export function wellnessWithFallback(
   return { wellness, wellness_dates: dates, wellness_last_known: last_known };
 }
 
+// The wellness fields the snapshot asks intervals.icu for. They cover everything read from the 60-day range:
+// today's record and the 14-day window (snapshot, wellnessWithFallback, sync freshness: `updated`), the extra readings and
+// their availability report (EXTRA_WELLNESS_FIELDS), and the readiness flags (hrv, resting HR, sleep, ctl, atl).
+// A test runs the snapshot on records that log every field read, so a new read that is not listed here fails there.
+export const SNAPSHOT_WELLNESS_FIELDS: readonly string[] = [
+  "id", "updated", "weight", "restingHR", "steps", "sleepSecs", "ctl", "atl", "rampRate", ...HRV_FIELDS, ...EXTRA_WELLNESS_FIELDS,
+];
+
+// The activity fields the snapshot asks for: the mapped summary, duplicate detection, sync freshness and settings.
+// A function (not a constant) because settings.ts and this file import each other.
+export const snapshotActivityFields = (): readonly string[] =>
+  [...new Set([...MAP_ACTIVITY_FIELDS, ...DUPLICATE_FIELDS, ...SYNC_FIELDS.activity, ...SETTINGS_ACTIVITY_FIELDS])];
+
 // Everything the snapshot needs, in one fetch: the basic snapshot (`snapshot`), the raw sorted
-// activities (for MCP tool extras like start time) and the sync freshness. Same 3 requests as before.
+// activities (for MCP tool extras like start time), the sync freshness and the raw 60-day wellness records.
+// Two requests: the 60 days of wellness (today's record and the 14-day window are cut out of it) and 14 days of activities.
 export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), fetchFn?: FetchFn) {
   const { today, ago14 } = window14(env, now);
 
-  // Three requests at once: today's wellness, 14 days of wellness, 14 days of activities.
-  const [w, fd, acts] = await Promise.all([
-    getWellnessDay(env, today, fetchFn),
-    getWellnessRange(env, ago14, today, fetchFn),
-    getActivities(env, ago14, today, fetchFn),
+  const [records, acts] = await Promise.all([
+    getWellnessRange(env, shiftDate(today, -(BASELINE_DAYS - 1)), today, fetchFn, SNAPSHOT_WELLNESS_FIELDS),
+    getActivities(env, ago14, today, fetchFn, snapshotActivityFields()),
   ]);
 
-  const wellnessDays: any[] = Array.isArray(fd) ? fd : [];
+  const wellnessRecords: any[] = Array.isArray(records) ? records : [];
+  // The records are keyed by day (id = YYYY-MM-DD). A day with no record counts as empty, like a 404 on the single-day call.
+  const w: any = wellnessRecords.find((d) => d?.id === today) ?? {};
+  const wellnessDays: any[] = wellnessRecords.filter((d) => typeof d?.id === "string" && d.id >= ago14);
   // Fitness (ctl/atl/rampRate) comes from the last day that has a ctl value (null or missing both skip).
   const latestFitness = wellnessDays.filter((d) => d.ctl != null).slice(-1)[0] ?? null;
   // If today has no weight, fall back to the most recent weight in the 14 days.
@@ -258,9 +281,9 @@ export async function buildSnapshot(env: IntervalsEnv, now: Date = new Date(), f
     },
     recentActivities: rawActivities.map(mapActivity),
   };
-  // Today's record counts too (the range call may not include fresh edits).
-  const sync = syncFreshness(rawActivities, [...wellnessDays, ...(w && typeof w === "object" ? [{ id: today, ...w }] : [])]);
-  return { snapshot, rawActivities, sync, wellnessToday: w, wellnessDays };
+  // wellnessDays already includes today's record (same range), so it is the whole wellness input.
+  const sync = syncFreshness(rawActivities, wellnessDays);
+  return { snapshot, rawActivities, sync, wellnessToday: w, wellnessDays, wellnessRecords: records };
 }
 
 // The basic snapshot: today's wellness, latest fitness numbers, and the last 14 days of activities

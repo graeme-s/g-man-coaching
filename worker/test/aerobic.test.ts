@@ -1,4 +1,4 @@
-// get_aerobic_efficiency: bucket selection, the 10-minute rule, windows, fallback and cache (fake data, no network).
+// get_aerobic_efficiency: bucket selection, the 10-minute rule, windows, fallback (fake data, no network).
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { aerobicOutput, aerobicTool } from "../src/tools";
@@ -14,11 +14,7 @@ const curve = (hr: Record<number, [number, number]>) => {
   return { minWatts: 0, maxWatts: 300, bucketSize: 25, bpm, cadence: Array(12).fill(85), minutes, lthr: 165, max_hr: 190, ftp: 250 };
 };
 
-const fakeCache = () => {
-  const store = new Map<string, Response>();
-  return { store, match: async (r: Request) => store.get(r.url)?.clone(), put: async (r: Request, res: Response) => { store.set(r.url, res); } } as any;
-};
-const run = async (cur: any, prev: any, args: any = {}, cache: any = null) => {
+const run = async (cur: any, prev: any, args: any = {}) => {
   const urls: string[] = [];
   const fn = async (url: string) => {
     urls.push(url);
@@ -26,7 +22,7 @@ const run = async (cur: any, prev: any, args: any = {}, cache: any = null) => {
     const body = isCurrent ? cur : prev;
     return body instanceof Error ? new Response("boom", { status: 500 }) : new Response(JSON.stringify(body));
   };
-  const res: any = await aerobicTool(env, args, fn, NOW, cache);
+  const res: any = await aerobicTool(env, args, fn, NOW);
   expect(res.isError).toBeUndefined();
   expect(() => z.object(aerobicOutput).parse(res.structuredContent)).not.toThrow();
   return { sc: res.structuredContent, urls };
@@ -85,7 +81,7 @@ describe("get_aerobic_efficiency", () => {
   });
   it("honours window_days", async () => {
     const urls: string[] = [];
-    const res: any = await aerobicTool(env, { window_days: 7 }, async (u: string) => { urls.push(u); return new Response(JSON.stringify(curve({}))); }, NOW, null);
+    const res: any = await aerobicTool(env, { window_days: 7 }, async (u: string) => { urls.push(u); return new Response(JSON.stringify(curve({}))); }, NOW);
     expect(res.structuredContent.current_window).toEqual({ from: "2026-11-24", to: "2026-11-30" });
     expect(res.structuredContent.previous_window).toEqual({ from: "2026-11-17", to: "2026-11-23" });
   });
@@ -93,16 +89,5 @@ describe("get_aerobic_efficiency", () => {
     const { sc } = await run(curve({ 175: [140, 30] }), new Error("x"));
     expect(sc.aerobic_efficiency_unavailable).toBe(true);
     expect(sc.buckets).toBeUndefined();
-  });
-  it("caches a good answer for 1 hour, but not a failure", async () => {
-    const cache = fakeCache();
-    const first = await run(curve({ 175: [140, 30] }), curve({ 175: [146, 22] }), {}, cache);
-    expect(first.urls.length).toBe(2);
-    const second = await run(curve({}), curve({}), {}, cache);
-    expect(second.urls.length).toBe(0); // answered from the cache, no request made
-    expect(second.sc.buckets[1].change_bpm).toBe(-6);
-    const cache2 = fakeCache();
-    await run(curve({}), new Error("x"), {}, cache2);
-    expect(cache2.store.size).toBe(0);
   });
 });

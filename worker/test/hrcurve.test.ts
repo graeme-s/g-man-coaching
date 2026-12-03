@@ -1,4 +1,4 @@
-// get_hr_curve: request URL, best per duration with date and id, types, cache, fallbacks (fake data shaped from HRCurve, no network).
+// get_hr_curve: request URL, best per duration with date and id, types, fallbacks (fake data shaped from HRCurve, no network).
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { hrCurveOutput, hrCurveTool } from "../src/tools";
@@ -18,13 +18,9 @@ const answer = () => ({
     a3: { id: "a3", start_date_local: "2026-10-01T18:30:00" }, a4: { id: "a4", start_date_local: "2026-09-15T08:00:00" },
   },
 });
-const fakeCache = () => {
-  const store = new Map<string, Response>();
-  return { store, match: async (r: Request) => store.get(r.url)?.clone(), put: async (r: Request, res: Response) => { store.set(r.url, res); } } as any;
-};
-const run = async (args: any = {}, respond: (url: string) => Response | Promise<Response> = () => new Response(JSON.stringify(answer())), cache: any = null) => {
+const run = async (args: any = {}, respond: (url: string) => Response | Promise<Response> = () => new Response(JSON.stringify(answer()))) => {
   const urls: string[] = [];
-  const res: any = await hrCurveTool(env, args, async (u: string) => { urls.push(u); return respond(u); }, NOW, cache);
+  const res: any = await hrCurveTool(env, args, async (u: string) => { urls.push(u); return respond(u); }, NOW);
   expect(res.isError).toBeUndefined();
   expect(() => z.object(hrCurveOutput).parse(res.structuredContent)).not.toThrow();
   return { sc: res.structuredContent, urls };
@@ -58,23 +54,11 @@ describe("get_hr_curve", () => {
     expect(sc.hr_curve_unavailable).toBeUndefined();
     expect(sc.windows[0].bests.length).toBe(2);
   });
-  it("falls back to hr_curve_unavailable (never an error) on a failure, and does not cache it", async () => {
-    const cache = fakeCache();
-    const { sc } = await run({}, () => new Response("boom", { status: 500 }), cache);
+  it("falls back to hr_curve_unavailable (never an error) on a failure", async () => {
+    const { sc } = await run({}, () => new Response("boom", { status: 500 }));
     expect(sc.hr_curve_unavailable).toBe(true);
     expect(sc.attempts).toEqual([{ query: "type=VirtualRide&curves=42d,90d", status: 500 }]);
-    expect(cache.store.size).toBe(0);
     const net = await run({}, () => { throw new Error("down"); });
     expect(net.sc.hr_curve_unavailable).toBe(true);
-  });
-  it("caches a good answer for 1 hour (key has day, type, windows, durations)", async () => {
-    const cache = fakeCache();
-    const first = await run({}, undefined, cache);
-    const second = await run({}, () => new Response("boom", { status: 500 }), cache);
-    expect(first.urls.length).toBe(1);
-    expect(second.urls.length).toBe(0);
-    expect(second.sc.windows[0].bests.length).toBe(2);
-    expect([...cache.store.keys()][0]).toContain("type=VirtualRide&windows=42,90&durations=300,1200,3600");
-    expect(cache.store.get([...cache.store.keys()][0])!.headers.get("Cache-Control")).toContain("max-age=3600");
   });
 });

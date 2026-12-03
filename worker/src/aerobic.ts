@@ -3,7 +3,7 @@
 // A LOWER heart rate at the same power means better aerobic fitness.
 //
 // Read-only GETs, no KV. TWO requests (one per window, asked in parallel) to intervals.icu
-// GET /athlete/{id}/power-hr-curve. The answer is cached for 1 hour in caches.default (never KV).
+// GET /athlete/{id}/power-hr-curve. (No KV.)
 // If either request fails the tool does NOT error: it answers { aerobic_efficiency_unavailable: true }.
 //
 // INDOOR RULE: the endpoint's own `filters` (ActivityFilter) has no "has a power stream" test, and its operator /
@@ -17,7 +17,6 @@ export const DEFAULT_WINDOW_DAYS = 28;
 export const MAX_WINDOW_DAYS = 180;
 export const BUCKET_WATTS = [150, 175, 200, 225] as const;
 export const MIN_MINUTES = 10; // a bucket with less data than this is ignored
-const CACHE_SECONDS = 60 * 60;
 
 // ---------------------------------------------------------------------------------------------
 // ENDPOINT AND FIELDS USED.
@@ -96,20 +95,17 @@ export function buildBuckets(current: any, previous: any): Bucket[] {
   });
 }
 
-type CacheLike = Pick<Cache, "match" | "put"> | null;
-
 export const cleanWindowDays = (v: unknown) => {
   const n = typeof v === "number" && Number.isFinite(v) ? Math.floor(v) : DEFAULT_WINDOW_DAYS;
   return Math.min(Math.max(n, 1), MAX_WINDOW_DAYS);
 };
 
-// Never throws: a failed request gives { aerobic_efficiency_unavailable: true } (and is not cached).
+// Never throws: a failed request gives { aerobic_efficiency_unavailable: true }.
 export async function getAerobicEfficiency(
   env: IntervalsEnv,
   args: { window_days?: number } = {},
   now: Date = new Date(),
   fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<AerobicResult> {
   const n = cleanWindowDays(args.window_days);
   const today = todayFor(env, now);
@@ -117,26 +113,13 @@ export async function getAerobicEfficiency(
   const previous_window = { from: shiftDate(today, -(2 * n - 1)), to: shiftDate(today, -n) };
   const base = { window_days: n, current_window, previous_window, min_minutes: MIN_MINUTES };
 
-  const key = new Request(`https://aerobic.cache.invalid/?today=${today}&n=${n}`);
-  try {
-    const hit = await cache?.match(key);
-    if (hit) return await hit.json();
-  } catch { /* cache trouble: carry on without it */ }
-
   const ask = (w: WindowRange) =>
     intervalsGet(env, `${CURVE.path}?start=${w.from}&end=${w.to}&type=${CURVE.type}`, fetchFn);
-  let result: AerobicResult;
   try {
     const [cur, prev] = await Promise.all([ask(current_window), ask(previous_window)]);
     if (!cur || typeof cur !== "object" || !prev || typeof prev !== "object") throw new Error("unexpected answer");
-    result = { ...base, buckets: buildBuckets(cur, prev) };
+    return { ...base, buckets: buildBuckets(cur, prev) };
   } catch {
     return { ...base, aerobic_efficiency_unavailable: true };
   }
-  try {
-    await cache?.put(key, new Response(JSON.stringify(result), {
-      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
-    }));
-  } catch { /* not cached this time: fine */ }
-  return result;
 }

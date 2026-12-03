@@ -82,7 +82,7 @@ describe("get_trends form_pct and zone", () => {
   it("getTrends reads FORM_BAND_MODE", async () => {
     const f: any = async () => new Response(JSON.stringify(recs));
     const e = { INTERVALS_API_KEY: "k", INTERVALS_ATHLETE_ID: "i0" };
-    expect((await getTrends(e, { days: 3, metrics: ["form"] }, NOW, f, null)).metrics.form!.zone).toBe("high_risk");
-    expect((await getTrends({ ...e, FORM_BAND_MODE: "absolute" }, { days: 3, metrics: ["form"] }, NOW, f, null)).metrics.form!.zone).toBe("optimal");
+    expect((await getTrends(e, { days: 3, metrics: ["form"] }, NOW, f)).metrics.form!.zone).toBe("high_risk");
+    expect((await getTrends({ ...e, FORM_BAND_MODE: "absolute" }, { days: 3, metrics: ["form"] }, NOW, f)).metrics.form!.zone).toBe("optimal");
   });
 });

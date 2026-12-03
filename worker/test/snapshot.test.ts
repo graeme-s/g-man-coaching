@@ -28,8 +28,11 @@ function fakeFetch(opts: { today?: any; range?: any; acts?: any } = {}) {
   const fn = async (url: string, init?: RequestInit) => {
     calls.push({ url, headers: init?.headers });
     let body: any;
-    if (url.includes("/wellness/")) body = "today" in opts ? opts.today : todayWellness;
-    else if (url.includes("/wellness?")) body = "range" in opts ? opts.range : wellnessDays;
+    // One 60-day wellness request; today's record is the entry with today's id.
+    if (url.includes("/wellness?")) {
+      const range = "range" in opts ? opts.range : wellnessDays;
+      body = Array.isArray(range) ? [...range, { id: "2026-06-15", ...("today" in opts ? opts.today : todayWellness) }] : range;
+    }
     else body = "acts" in opts ? opts.acts : activities;
     return new Response(JSON.stringify(body));
   };
@@ -68,13 +71,21 @@ describe("getSnapshot", () => {
   it("calls intervals.icu with the right URLs and Basic auth", async () => {
     const { fn, calls } = fakeFetch();
     await getSnapshot(fakeEnv, NOW, fn);
-    const urls = calls.map((c) => c.url).sort();
+    // The `fields=` part of each URL is covered in fields.test.ts.
+    const urls = calls.map((c) => c.url.split("&fields=")[0]).sort();
     expect(urls).toEqual([
       "https://intervals.icu/api/v1/athlete/i0/activities?oldest=2026-06-01&newest=2026-06-15",
-      "https://intervals.icu/api/v1/athlete/i0/wellness/2026-06-15",
-      "https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-06-01&newest=2026-06-15",
+      "https://intervals.icu/api/v1/athlete/i0/wellness?oldest=2026-04-17&newest=2026-06-15",
     ]);
     expect(calls[0].headers.Authorization).toBe("Basic " + btoa("API_KEY:k"));
+  });
+
+  it("makes exactly one wellness request (the 60-day range) and one activities request", async () => {
+    const { fn, calls } = fakeFetch();
+    await getSnapshot(fakeEnv, NOW, fn);
+    expect(calls.filter((c) => c.url.includes("/wellness"))).toHaveLength(1);
+    expect(calls.filter((c) => c.url.includes("/activities"))).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 
   it("hrv uses hrv first, then hrv4TrainingHRV, then hrvSDNN", async () => {
@@ -118,7 +129,7 @@ describe("getSnapshot", () => {
     const { fn, calls } = fakeFetch();
     const s = await getSnapshot(fakeEnv, new Date("2026-06-15T23:30:00Z"), fn);
     expect(s.date).toBe("2026-06-16");
-    expect(calls.map((c) => c.url).join(" ")).toContain("wellness/2026-06-16");
+    expect(calls.map((c) => c.url).join(" ")).toContain("wellness?oldest=2026-04-18&newest=2026-06-16");
     expect(calls.map((c) => c.url).join(" ")).toContain("oldest=2026-06-02&newest=2026-06-16");
   });
 

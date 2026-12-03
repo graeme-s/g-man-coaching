@@ -2,11 +2,11 @@
 //   1. Best pace curve: best time and pace (min/km) for 1 km, 5 km and 10 km in each window (default last 42 and 365 days),
 //      with the date and activity id of each best. A distance with no data is left out.
 //   2. Best 5 km efforts: the best 5 km time inside each run, newest first, up to 10 (for parkrun progress).
-//   3. Threshold pace from the Run sport settings (the same cached read get_snapshot uses), shown as min/km.
+//   3. Threshold pace from the Run sport settings (the same read get_snapshot uses), shown as min/km.
 // The athlete runs only occasionally, so EMPTY answers are normal and are written out in plain words
 // ("no runs in this window"), never left as a silent blank.
 //
-// Read-only. Each half is its own request and its own 1 hour cache entry (caches.default, never KV), and each can fail
+// Read-only. Each part is its own request, and each can fail
 // on its own: pace_curve_unavailable / efforts_5k_unavailable / threshold_pace_unavailable. The tool never errors.
 //
 // f1/f2/f3: the spec marks these query parameters "required", but power-curves (which works live) is called without them,
@@ -26,7 +26,6 @@ export const DISTANCES: { metres: number; label: string }[] = [
   { metres: 5000, label: "5 km" },
   { metres: 10000, label: "10 km" },
 ];
-const CACHE_SECONDS = 60 * 60;
 // A running pace outside 1:40 to 20:00 per km is not a real run: it means we misread the unit, so we leave it out.
 const MIN_SECS_PER_KM = 100;
 const MAX_SECS_PER_KM = 1200;
@@ -51,7 +50,7 @@ const MAX_SECS_PER_KM = 1200;
 //    To be forgiving we accept the distance list under `distances` or `distance` and the times under `secs`, `values` or `times`;
 //    with no distance list at all and one distance requested, index 0 is used. Time in seconds, same unit ASSUMPTION and guard as A.
 //
-// C) Run sport settings, via getSportSettings (settings.ts, cached 1 hour, shared with get_snapshot): `threshold_pace` (number,
+// C) Run sport settings, via getSportSettings (settings.ts, shared with get_snapshot): `threshold_pace` (number,
 //    SCHEMA says only "float") and `pace_units` (SCHEMA enum: SECS_100M, SECS_100Y, MINS_KM, MINS_MILE, SECS_500M, SECS_400M,
 //    SECS_250M, NONE). ASSUMPTION (the same as get_snapshot): threshold_pace is METRES PER SECOND whatever pace_units says;
 //    pace_units is only the unit intervals.icu DISPLAYS. We convert m/s to min/km (1000 / v seconds per km). If the number is
@@ -96,8 +95,6 @@ export interface RunPaceResult {
   efforts_5k_unavailable?: true;
   threshold_pace_unavailable?: true;
 }
-
-type CacheLike = Pick<Cache, "match" | "put"> | null;
 
 // ---- formatting (pure) ----
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -180,22 +177,7 @@ export function thresholdPaceFrom(entry: any): ThresholdPace | undefined {
   return { ...base, note: "threshold_pace is not a plausible speed in m/s, so it is NOT converted; read it with pace_units and say the unit is unclear" };
 }
 
-// ---- cached request helpers ----
-async function cached<T>(cache: CacheLike, keyUrl: string, make: () => Promise<T | undefined>): Promise<T | undefined> {
-  const key = new Request(keyUrl);
-  try {
-    const hit = await cache?.match(key);
-    if (hit) return await hit.json();
-  } catch { /* cache trouble: carry on without it */ }
-  const value = await make();
-  if (value === undefined) return undefined; // failures are never cached
-  try {
-    await cache?.put(key, new Response(JSON.stringify(value), {
-      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${CACHE_SECONDS}` },
-    }));
-  } catch { /* not cached this time: fine */ }
-  return value;
-}
+// ---- request helpers ----
 const statusOf = (err: unknown) => (typeof (err as any)?.status === "number" ? (err as any).status : "network error");
 
 async function paceCurveHalf(env: IntervalsEnv, ranges: { days: number; from: string; to: string }[], fetchFn: FetchFn | undefined, attempts: Attempt[]) {
@@ -222,13 +204,12 @@ async function paceCurveHalf(env: IntervalsEnv, ranges: { days: number; from: st
   });
 }
 
-// Never throws: each half that fails is left out and flagged (and is not cached).
+// Never throws: each half that fails is left out and flagged.
 export async function getRunPace(
   env: IntervalsEnv,
   args: { windows?: number[]; days_for_5k?: number } = {},
   now: Date = new Date(),
   fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
 ): Promise<RunPaceResult> {
   const windows = cleanList(args.windows, DEFAULT_WINDOWS, 1, MAX_WINDOW_DAYS, MAX_WINDOWS);
   const days5k = Number.isFinite(args.days_for_5k) ? Math.min(MAX_DAYS_FOR_5K, Math.max(1, Math.floor(args.days_for_5k!))) : DEFAULT_DAYS_FOR_5K;
@@ -240,9 +221,8 @@ export async function getRunPace(
   const result: RunPaceResult = { type: "Run" };
 
   const [curveWindows, efforts, settings] = await Promise.all([
-    cached<PaceWindow[]>(cache, `https://runpace.cache.invalid/curve?today=${today}&windows=${windows.join(",")}`,
-      () => paceCurveHalf(env, ranges, fetchFn, curveAttempts).catch(() => undefined)),
-    cached<Effort5k[]>(cache, `https://runpace.cache.invalid/5k?today=${today}&days=${days5k}`, async () => {
+    paceCurveHalf(env, ranges, fetchFn, curveAttempts).catch(() => undefined),
+    (async (): Promise<Effort5k[] | undefined> => {
       const query = `oldest=${oldest}&newest=${today}&type=Run&distances=5000`;
       try {
         const data = await intervalsGet(env, `${ACTIVITY_PACE.path}?${query}`, fetchFn);
@@ -254,8 +234,8 @@ export async function getRunPace(
         effortAttempts.push({ query, status: statusOf(err) });
         return undefined;
       }
-    }),
-    getSportSettings(env, fetchFn, cache).catch(() => undefined),
+    })(),
+    getSportSettings(env, fetchFn).catch(() => undefined),
   ]);
 
   if (curveWindows) result.windows = curveWindows; else result.pace_curve_unavailable = true;

@@ -56,13 +56,12 @@ describe("wellness_fields_available", () => {
 });
 
 describe("get_snapshot with extra wellness", () => {
-  it("adds the fields and the report from the existing 60-day call (no extra request)", async () => {
+  it("adds the fields and the report from the one 60-day wellness request", async () => {
     const urls: string[] = [];
     const fn = async (url: string) => {
       urls.push(url);
       if (url.includes("/events?")) return new Response("[]");
-      if (url.includes("/wellness/")) return new Response(JSON.stringify({ id: "2026-12-02", sleepScore: 77, mood: 4, comments: "feeling good" }));
-      if (url.includes("/wellness?")) return new Response(JSON.stringify([{ id: day(30), mood: 2 }, { id: "2026-12-02", sleepScore: 77, mood: 4 }]));
+      if (url.includes("/wellness?")) return new Response(JSON.stringify([{ id: day(30), mood: 2 }, { id: "2026-12-02", sleepScore: 77, mood: 4, comments: "feeling good" }]));
       if (url.includes("/sport-settings")) return new Response("[]");
       return new Response("[]");
     };
@@ -73,7 +72,7 @@ describe("get_snapshot with extra wellness", () => {
     expect("spO2" in s.wellness).toBe(false);
     expect(s.wellness_fields_available.days_with_data).toMatchObject({ mood: 2, sleepScore: 1, spO2: 0 });
     expect(() => z.object(snapshotOutput).parse(s)).not.toThrow();
-    // Wellness ranges: exactly the 14-day and 60-day ones that were already made.
-    expect(urls.filter((u) => u.includes("/wellness?"))).toHaveLength(2);
+    // get_snapshot makes exactly one wellness request: the 60-day range. No single-day request.
+    expect(urls.filter((u) => u.includes("/wellness"))).toEqual([expect.stringContaining("/wellness?oldest=")]);
   });
 });

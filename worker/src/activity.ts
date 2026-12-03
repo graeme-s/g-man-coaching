@@ -3,9 +3,9 @@
 // getActivityData does the fetching (the activity, the duplicate check, optionally segments).
 import { feelWord } from "./writes";
 import {
-  type FetchFn, type IntervalsEnv, getActivities, intervalsGetRoot, localDate, shiftDate, todayFor, DEFAULT_TIMEZONE,
+  type FetchFn, type IntervalsEnv, getActivities, intervalsGetRoot, IntervalsError, localDate, shiftDate, todayFor, DEFAULT_TIMEZONE,
 } from "./intervals";
-import { canEditFeedback, findDuplicates, sourceOf } from "./duplicates";
+import { DUPLICATE_FIELDS, canEditFeedback, findDuplicates, sourceOf } from "./duplicates";
 import { sortNewestFirst } from "./snapshot";
 import { type Streams, STREAMS, parseStreams, sliceByIndex, statsForSlice } from "./window";
 import { type IntervalDetail, getIntervalDetail } from "./intervalstats";
@@ -170,12 +170,15 @@ function duplicateInfo(target: any, nearby: any[]): DuplicateInfo {
   return flag ? { isDuplicate: true, duplicateOf: flag.duplicate_of } : { isDuplicate: false };
 }
 
-// Fetch one activity. id "latest" = newest non-duplicate in the last 14 days (one list call).
-// Any other id = GET the activity (ASSUMPTION: GET /activity/{id}) plus a +/-1 day list for the duplicate check.
+// Fetch one activity. id "latest" = newest non-duplicate in the last 14 days (one list call; whole records, because the
+// newest one is then summarised from it).
+// Any other id = GET the activity (ASSUMPTION: GET /activity/{id}) plus a +/-1 day list for the duplicate check (only the
+// fields the duplicate rules read). With `withIntervals` the GET is `activity/{id}?intervals=true`, which brings the
+// intervals in the same answer (returned as `intervals`, taken off the record) so no second request is needed.
 // Returns undefined when there is no activity (latest only).
 export async function getActivityData(
-  env: IntervalsEnv, id: string, now: Date, fetchFn?: FetchFn,
-): Promise<{ raw: any; dup: DuplicateInfo } | undefined> {
+  env: IntervalsEnv, id: string, now: Date, fetchFn?: FetchFn, withIntervals = false,
+): Promise<{ raw: any; dup: DuplicateInfo; intervals?: { icu_intervals: unknown; icu_groups: unknown } } | undefined> {
   if (id === "latest") {
     const today = todayFor(env, now);
     const list = await getActivities(env, shiftDate(today, -14), today, fetchFn);
@@ -184,10 +187,24 @@ export async function getActivityData(
     const raw = sortNewestFirst(list.filter((a) => !flagged.has(String(a?.id))))[0];
     return raw && { raw, dup: duplicateInfo(raw, list) };
   }
-  const raw = await intervalsGetRoot(env, `activity/${encodeURIComponent(id)}`, fetchFn);
+  const path = `activity/${encodeURIComponent(id)}`;
+  let raw: any;
+  let intervals: { icu_intervals: unknown; icu_groups: unknown } | undefined;
+  if (withIntervals) {
+    // Combined GET. If it fails (other than 404 = no such activity) or has no icu_intervals list, the plain GET and the
+    // separate /intervals call (getIntervals) are used instead, as before.
+    try { raw = await intervalsGetRoot(env, `${path}?intervals=true`, fetchFn); }
+    catch (err) { if (err instanceof IntervalsError && err.status === 404) throw err; raw = undefined; }
+    if (raw && typeof raw === "object") {
+      if (Array.isArray(raw.icu_intervals)) intervals = { icu_intervals: raw.icu_intervals, icu_groups: raw.icu_groups };
+      delete raw.icu_intervals;
+      delete raw.icu_groups;
+    }
+  }
+  if (raw === undefined) raw = await intervalsGetRoot(env, path, fetchFn);
   const day = typeof raw?.start_date_local === "string" ? raw.start_date_local.slice(0, 10) : localDate(now, env.TIMEZONE || DEFAULT_TIMEZONE);
-  const nearby = await getActivities(env, shiftDate(day, -1), shiftDate(day, 1), fetchFn);
-  return { raw, dup: duplicateInfo(raw, Array.isArray(nearby) ? nearby : []) };
+  const nearby = await getActivities(env, shiftDate(day, -1), shiftDate(day, 1), fetchFn, DUPLICATE_FIELDS);
+  return { raw, dup: duplicateInfo(raw, Array.isArray(nearby) ? nearby : []), ...(intervals ? { intervals } : {}) };
 }
 
 // Segments, only if the record says it has segments. REQUEST BUDGET (free plan: 50 per call; get_activity itself
@@ -237,8 +254,8 @@ export async function getSegments(env: IntervalsEnv, raw: any, fetchFn?: FetchFn
 
 // ---------------------------------------------------------------------------------------------
 // Full interval detail (issue #48): get_activity with include_intervals = true.
-// ONE read-only GET: /api/v1/activity/{id}/intervals, which answers { icu_intervals: [...], icu_groups: [...] }.
-// The answer is cached for 1 hour in caches.default (no KV; nothing is stored anywhere else).
+// ONE read-only GET: /api/v1/activity/{id}?intervals=true (or /api/v1/activity/{id}/intervals for "latest"), which gives { icu_intervals: [...], icu_groups: [...] }.
+// Nothing is stored anywhere (no KV, no cache).
 //
 // FIELD TABLE. Names come from the intervals.icu OpenAPI file (docs/intervals-openapi.json, Interval and
 // IntervalGroup). NOT yet confirmed against a real record, so all of them are ASSUMPTIONS until the coach has
@@ -251,7 +268,6 @@ export async function getSegments(env: IntervalsEnv, raw: any, fetchFn?: FetchFn
 // ---------------------------------------------------------------------------------------------
 export const INTERVALS_PATH = (id: string | number) => `activity/${encodeURIComponent(String(id))}/intervals`;
 export const MAX_INTERVALS = 40;           // keeps the answer small (a 20x30s session fits)
-export const INTERVALS_CACHE_SECONDS = 3600;
 const INTERVAL_FIELDS = [
   "label", "type", "start_time", "end_time", "moving_time", "elapsed_time", "distance",
   "average_watts", "max_watts", "weighted_average_watts", "intensity",
@@ -281,24 +297,15 @@ export function mapIntervals(data: any) {
   return out;
 }
 
-type CacheLike = Pick<Cache, "match" | "put"> | null;
-
-// Fetch + map, with the 1 hour cache. Never throws: any failure (HTTP error, odd answer) gives
-// { intervals_unavailable: true } so the rest of get_activity still works. Only successes are cached.
+// Fetch + map. Never throws: any failure (HTTP error, odd answer) gives
+// { intervals_unavailable: true } so the rest of get_activity still works.
+// `inline` = intervals already fetched with the activity (getActivityData withIntervals): no request is made.
 export async function getIntervals(
-  env: IntervalsEnv, raw: any, fetchFn?: FetchFn,
-  cache: CacheLike = typeof caches !== "undefined" ? caches.default : null,
+  env: IntervalsEnv, raw: any, fetchFn?: FetchFn, inline?: { icu_intervals: unknown; icu_groups: unknown },
 ): Promise<Record<string, unknown>> {
   if (raw?.id === undefined || raw?.id === null) return { intervals_unavailable: true };
   try {
-    const key = new Request(`https://intervals.cache.invalid/?id=${encodeURIComponent(String(raw.id))}`);
-    const hit = await cache?.match(key);
-    if (hit) return await hit.json();
-    const mapped = mapIntervals(await intervalsGetRoot(env, INTERVALS_PATH(raw.id), fetchFn));
-    await cache?.put(key, new Response(JSON.stringify(mapped), {
-      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${INTERVALS_CACHE_SECONDS}` },
-    }));
-    return mapped;
+    return mapIntervals(inline ?? await intervalsGetRoot(env, INTERVALS_PATH(raw.id), fetchFn));
   } catch {
     return { intervals_unavailable: true };
   }
