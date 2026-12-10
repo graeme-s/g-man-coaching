@@ -12,16 +12,16 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.10.2",
-    "@cloudflare/workers-types": "^5.20261201.1",
+    "@cloudflare/vitest-plugin": "^1.10.4",
+    "@cloudflare/workers-types": "^5.20261203.1",
     "typescript": "^7.0.2",
     "vitest": "^4.1.12",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.171.1"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "^1.4.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "agents": "^0.34.1",
+    "agents": "^0.35.0",
     "zod": "^4.6.7"
   },
   "overrides": {
